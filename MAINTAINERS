@@ -12269,6 +12269,7 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/mfd/samsung,hamcop.yaml
 F:	Documentation/devicetree/bindings/mmc/samsung,hamcop-sdi.yaml
 F:	arch/arm/mach-pxa/h2200*
+F:	drivers/leds/leds-hamcop.c
 F:	drivers/mfd/hamcop.c
 F:	include/linux/mfd/hamcop.h
 
