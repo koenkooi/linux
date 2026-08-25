@@ -14101,6 +14101,12 @@ S:	Maintained
 F:	io_uring/bpf-ops.*
 F:	io_uring/loop.*
 
+IPAQ EXPANSION PACK (SLEEVE) BUS DRIVERS
+M:	Koen Kooi <koen@dominion.thruhere.net>
+S:	Maintained
+F:	drivers/misc/ipaq-sleeve.c
+F:	include/linux/ipaq-sleeve.h
+
 IPC
 M:	Andrew Morton <akpm@linux-foundation.org>
 R:	Manfred Spraul <manfred@colorfullife.com>
