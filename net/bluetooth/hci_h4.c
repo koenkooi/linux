@@ -112,6 +112,10 @@ struct sk_buff *h4_recv_skb(struct hci_dev *hdev, u8 *alignment, u8 *padding,
 				hci_skb_expect(skb) += dlen;
 
 				if (skb_tailroom(skb) < dlen) {
+					bt_dev_err_ratelimited(hdev,
+							       "type 0x%02x length %u exceeds the %u-byte receive buffer",
+							       hci_skb_pkt_type(skb), dlen,
+							       skb_tailroom(skb));
 					kfree_skb(skb);
 					return ERR_PTR(-EMSGSIZE);
 				}
@@ -123,6 +127,10 @@ struct sk_buff *h4_recv_skb(struct hci_dev *hdev, u8 *alignment, u8 *padding,
 				hci_skb_expect(skb) += dlen;
 
 				if (skb_tailroom(skb) < dlen) {
+					bt_dev_err_ratelimited(hdev,
+							       "type 0x%02x length %u exceeds the %u-byte receive buffer",
+							       hci_skb_pkt_type(skb), dlen,
+							       skb_tailroom(skb));
 					kfree_skb(skb);
 					return ERR_PTR(-EMSGSIZE);
 				}
