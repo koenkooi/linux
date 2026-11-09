@@ -36,10 +36,12 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
 #include <sound/core.h>
 #include <sound/jack.h>
 #include <sound/pcm.h>
 #include <sound/soc.h>
+#include <sound/soc-card.h>
 
 static struct gpio_desc *gpiod_codec_power, *gpiod_audio_power;
 
@@ -163,11 +165,59 @@ static struct snd_soc_dai_link h5000_dai = {
 	SND_SOC_DAILINK_REG(ak4535),
 };
 
+/*
+ * Board wiring fixes these codec switches: the speaker amp is fed from MOUT2
+ * through the stereo mixer and nothing else, and the AK4535 resets with all
+ * of them off. WinCE sets the SIG1 bit that the codec driver exposes as
+ * "ALC2 Switch" together with the MOUT2 bit for every speaker stream, and
+ * without both the speaker stays silent. They go through the kcontrols so
+ * that DAPM sees the paths; a plain register write leaves its graph
+ * disconnected and the DAC never powers up.
+ */
+static const char * const h5000_default_on[] = {
+	"Stereo Mixer Playback Switch",
+	"Mono 2 Enable Switch",
+	"ALC2 Switch",
+	"Left HP Enable Switch",
+	"Right HP Enable Switch",
+};
+
+static int h5000_late_probe(struct snd_soc_card *card)
+{
+	struct snd_ctl_elem_value *val;
+	int ret = 0;
+
+	val = kzalloc(sizeof(*val), GFP_KERNEL);
+	if (!val)
+		return -ENOMEM;
+	val->value.integer.value[0] = 1;
+
+	/* The mixer controls are created with the widgets, after this hook is called. */
+	snd_soc_dapm_new_widgets(card);
+
+	for (size_t i = 0; i < ARRAY_SIZE(h5000_default_on); i++) {
+		struct snd_kcontrol *kctl = snd_soc_card_get_kcontrol(card, h5000_default_on[i]);
+
+		if (!kctl) {
+			dev_warn(card->dev, "no control \"%s\"\n", h5000_default_on[i]);
+			continue;
+		}
+		ret = kctl->put(kctl, val);
+		if (ret < 0) {
+			dev_warn(card->dev, "cannot set \"%s\": %d\n", h5000_default_on[i], ret);
+			ret = 0;
+		}
+	}
+	kfree(val);
+	return 0;
+}
+
 static struct snd_soc_card snd_soc_h5000 = {
 	.name = "iPAQ h5xxx",
 	.owner = THIS_MODULE,
 	.dai_link = &h5000_dai,
 	.num_links = 1,
+	.late_probe = h5000_late_probe,
 
 	.dapm_widgets = h5000_dapm_widgets,
 	.num_dapm_widgets = ARRAY_SIZE(h5000_dapm_widgets),
