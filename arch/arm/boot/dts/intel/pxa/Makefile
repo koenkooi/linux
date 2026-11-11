@@ -8,6 +8,7 @@ dtb-$(CONFIG_ARCH_PXA) += \
 	pxa255-sharp-husky.dtb \
 	pxa255-sharp-shepherd.dtb \
 	pxa255-sharp-tosa.dtb \
+	pxa270-hp-ipaq-hx2755.dtb \
 	pxa270-hp-ipaq-hx4700.dtb \
 	pxa300-raumfeld-connector.dtb \
 	pxa300-raumfeld-controller.dtb \
