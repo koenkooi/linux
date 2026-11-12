@@ -3121,6 +3121,7 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/arm/marvell,pxa2xx.yaml
 F:	Documentation/devicetree/bindings/net/bluetooth/hp,ipaq-hx4700-bt.yaml
 F:	Documentation/devicetree/bindings/pcmcia/hp,ipaq-hx4700-pcmcia.yaml
+F:	arch/arm/boot/dts/intel/pxa/pxa270-hp-ipaq-hx4700.dts
 F:	arch/arm/mach-pxa/hx4700*
 F:	drivers/pcmcia/pxa2xx_h4700.c
 
