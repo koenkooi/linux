@@ -3117,6 +3117,7 @@ M:	Koen Kooi <koen@dominion.thruhere.net>
 L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
 S:	Maintained
 F:	Documentation/devicetree/bindings/arm/marvell,pxa2xx.yaml
+F:	Documentation/devicetree/bindings/pcmcia/hp,ipaq-hx4700-pcmcia.yaml
 F:	arch/arm/mach-pxa/hx4700*
 
 ARM/HP JORNADA 7XX MACHINE SUPPORT
