@@ -43,6 +43,7 @@ struct driver_data {
 	atomic_t dma_running;
 
 	/* Current transfer state info */
+	struct spi_transfer *cur_xfer;
 	void *tx;
 	void *tx_end;
 	void *rx;
@@ -56,6 +57,10 @@ struct driver_data {
 
 	/* Optional slave FIFO ready signal */
 	struct gpio_desc *gpiod_ready;
+
+	/* Receive-only target whose SSP is left running between transfers */
+	struct spi_device *rx_stream;
+	u32 rx_stream_cr0;
 };
 
 static inline u32 pxa2xx_spi_read(const struct driver_data *drv_data, u32 reg)
