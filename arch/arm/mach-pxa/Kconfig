@@ -141,6 +141,15 @@ config H2200_BT
 	  powers the module through three GPIOs described in the device
 	  tree. Without it the module stays unpowered.
 
+config HX4700_BT
+	bool "HP iPAQ hx4700 Bluetooth power control"
+	depends on MACH_H4700 && NET
+	default y
+	select RFKILL
+	help
+	  rfkill switch for the BRF6150 Bluetooth module of the hx4700.
+	  Without it the module stays unpowered.
+
 config H5000_BT
 	bool "HP iPAQ h5000 Bluetooth power control"
 	depends on MACH_H5000 && NET
