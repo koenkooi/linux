@@ -86,7 +86,8 @@ config MACH_H5000
 	  Say Y here for the HP iPAQ h51xx/h54xx/h55xx family (h5150,
 	  h5450/h5455, h5550/h5555 and siblings). Boots as a generic
 	  PXA25x device tree machine from pxa250-hp-ipaq-h5000.dts; this
-	  adds the pin muxing and the static memory timings.
+	  adds the pin muxing, the static memory timings and Bluetooth
+	  power sequencing.
 
 	  The bundled bootldr bootloader is ATAGS-only and cannot be
 	  updated to pass a real DTB, so this also selects the appended-DTB
@@ -102,6 +103,15 @@ config H2200_BT
 	  rfkill switch for the Zeevo Bluetooth module of the h2200, which
 	  powers the module through three GPIOs described in the device
 	  tree. Without it the module stays unpowered.
+
+config H5000_BT
+	bool "HP iPAQ h5000 Bluetooth power control"
+	depends on MACH_H5000 && NET
+	default y
+	select RFKILL
+	help
+	  rfkill switch for the LMX9814 Bluetooth module of the h5000
+	  family. Without it the module stays unpowered.
 
 if ATAGS
 
