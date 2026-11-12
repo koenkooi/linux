@@ -3097,6 +3097,7 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/arm/marvell,pxa2xx.yaml
 F:	Documentation/devicetree/bindings/display/panel/hp,ipaq-h3900-panel.yaml
 F:	arch/arm/mach-pxa/h3900*
+F:	drivers/gpu/drm/panel/panel-ipaq-h3900.c
 F:	drivers/gpu/drm/tiny/pxa-lcdc.c
 
 ARM/HP IPAQ H5000 SUPPORT
