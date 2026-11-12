@@ -574,6 +574,7 @@ static struct platform_driver pxa27x_pinctrl_driver = {
 	.driver	= {
 		.name		= "pxa27x-pinctrl",
 		.of_match_table	= pxa27x_pinctrl_match,
+		.pm		= pm_sleep_ptr(&pxa2xx_pinctrl_pm_ops),
 	},
 };
 module_platform_driver(pxa27x_pinctrl_driver);
