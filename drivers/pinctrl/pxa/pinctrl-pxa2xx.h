@@ -57,6 +57,9 @@ struct pxa_pinctrl {
 	void __iomem			**base_gafr;
 	void __iomem			**base_gpdr;
 	void __iomem			**base_pgsr;
+	void __iomem			*base_gplr[4];
+	u32				keep_level[4];
+	unsigned int			nbanks;
 	struct device			*dev;
 	struct pinctrl_desc		desc;
 	struct pinctrl_dev		*pctl_dev;
@@ -73,5 +76,7 @@ int pxa2xx_pinctrl_init(struct platform_device *pdev,
 			const struct pxa_desc_pin *ppins, int npins,
 			void __iomem *base_gafr[], void __iomem *base_gpdr[],
 			void __iomem *base_gpsr[]);
+
+extern const struct dev_pm_ops pxa2xx_pinctrl_pm_ops;
 
 #endif /* __PINCTRL_PXA_H */
