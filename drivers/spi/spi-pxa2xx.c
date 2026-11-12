@@ -415,6 +415,13 @@ static void lpss_ssp_cs_control(struct spi_device *spi, bool enable)
 	}
 }
 
+static bool pxa2xx_spi_rx_only_target(const struct driver_data *drv_data,
+				      const struct spi_device *spi)
+{
+	return spi_controller_is_target(drv_data->controller) &&
+	       (spi->mode & SPI_NO_TX);
+}
+
 static void cs_assert(struct spi_device *spi)
 {
 	struct driver_data *drv_data =
@@ -450,6 +457,17 @@ static void cs_deassert(struct spi_device *spi)
 
 static void pxa2xx_spi_set_cs(struct spi_device *spi, bool level)
 {
+	struct driver_data *drv_data =
+		spi_controller_get_devdata(spi->controller);
+
+	/*
+	 * The remote owns the frame signal. Waiting for the SSP to go idle
+	 * at the end of every message would stall a remote that keeps
+	 * clocking, for up to 10 ms each time.
+	 */
+	if (pxa2xx_spi_rx_only_target(drv_data, spi))
+		return;
+
 	if (level)
 		cs_deassert(spi);
 	else
@@ -469,8 +487,22 @@ int pxa2xx_spi_flush(struct driver_data *drv_data)
 	return limit;
 }
 
+/*
+ * Unlike pxa2xx_spi_flush(), do not wait for SSSR_BSY: it need not drop
+ * while the remote of a receive-only target clocks, and the data is
+ * discarded anyway.
+ */
+static void pxa2xx_spi_rx_drain(struct driver_data *drv_data)
+{
+	while (read_SSSR_bits(drv_data, SSSR_RNE))
+		pxa2xx_spi_read(drv_data, SSDR);
+	write_SSSR_CS(drv_data, SSSR_ROR);
+}
+
 static void pxa2xx_spi_off(struct driver_data *drv_data)
 {
+	drv_data->rx_stream = NULL;
+
 	/* On MMP, disabling SSE seems to corrupt the Rx FIFO */
 	if (is_mmp2_ssp(drv_data))
 		return;
@@ -627,6 +659,27 @@ static void int_transfer_complete(struct driver_data *drv_data)
 	spi_finalize_current_transfer(drv_data->controller);
 }
 
+/*
+ * A receive-only target cannot know how long the remote's burst is, so
+ * the transfer ends with whatever an interrupt delivered. Its SSP keeps
+ * running, so the rest of the burst waits in the FIFO for the next
+ * transfer. Nothing received yet means the burst has not started.
+ */
+static bool pxa2xx_spi_rx_only_done(struct driver_data *drv_data)
+{
+	struct spi_transfer *xfer = drv_data->cur_xfer;
+
+	if (!xfer || !drv_data->rx || drv_data->rx == xfer->rx_buf ||
+	    !pxa2xx_spi_rx_only_target(drv_data,
+				       drv_data->controller->cur_msg->spi))
+		return false;
+
+	xfer->len = drv_data->rx - xfer->rx_buf;
+	int_transfer_complete(drv_data);
+
+	return true;
+}
+
 static irqreturn_t interrupt_transfer(struct driver_data *drv_data)
 {
 	u32 irq_status;
@@ -651,6 +704,8 @@ static irqreturn_t interrupt_transfer(struct driver_data *drv_data)
 			int_transfer_complete(drv_data);
 			return IRQ_HANDLED;
 		}
+		if (pxa2xx_spi_rx_only_done(drv_data))
+			return IRQ_HANDLED;
 	}
 
 	/* Drain Rx FIFO, Fill Tx FIFO and prevent overruns */
@@ -665,6 +720,13 @@ static irqreturn_t interrupt_transfer(struct driver_data *drv_data)
 		int_transfer_complete(drv_data);
 		return IRQ_HANDLED;
 	}
+
+	/*
+	 * A burst that is a multiple of the Rx threshold leaves the FIFO
+	 * empty here, and the receive timeout never fires on an empty FIFO.
+	 */
+	if (pxa2xx_spi_rx_only_done(drv_data))
+		return IRQ_HANDLED;
 
 	if (drv_data->tx == drv_data->tx_end) {
 		u32 bytes_left;
@@ -925,9 +987,34 @@ static bool pxa2xx_spi_can_dma(struct spi_controller *controller,
 {
 	struct driver_data *drv_data = spi_controller_get_devdata(controller);
 
+	/* DMA would feed the dummy Tx buffer into the Tx FIFO. */
+	if (pxa2xx_spi_rx_only_target(drv_data, spi))
+		return false;
+
 	return drv_data->controller_info->enable_dma &&
 	       xfer->len <= MAX_DMA_LEN &&
 	       xfer->len >= drv_data->controller_info->dma_burst_size;
+}
+
+/*
+ * A remote that drives the clock keeps sending while the next transfer is
+ * queued, and the Rx FIFO is the only place that data can wait. The SSP
+ * of a receive-only target is therefore left enabled between its
+ * transfers, with the overrun interrupt masked because no transfer is
+ * there to take it. An overrun in that gap is reported here instead.
+ */
+static int pxa2xx_spi_rx_stream_check(struct driver_data *drv_data,
+				      struct spi_device *spi)
+{
+	if (drv_data->rx_stream != spi ||
+	    !read_SSSR_bits(drv_data, SSSR_ROR))
+		return 0;
+
+	pxa2xx_spi_rx_drain(drv_data);
+
+	dev_err_ratelimited(&spi->dev, "receive overrun between transfers\n");
+
+	return -EIO;
 }
 
 static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
@@ -936,6 +1023,7 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 {
 	struct driver_data *drv_data = spi_controller_get_devdata(controller);
 	struct chip_data *chip = spi_get_ctldata(spi);
+	bool rx_only = pxa2xx_spi_rx_only_target(drv_data, spi);
 	u32 change_mask = pxa2xx_spi_get_ssrc1_change_mask(drv_data);
 	u32 dma_thresh;
 	u32 clk_div;
@@ -955,10 +1043,15 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 	}
 
 	/* Setup the transfer state based on the type of transfer */
-	if (pxa2xx_spi_flush(drv_data) == 0) {
+	if (rx_only) {
+		err = pxa2xx_spi_rx_stream_check(drv_data, spi);
+		if (err)
+			return err;
+	} else if (pxa2xx_spi_flush(drv_data) == 0) {
 		dev_err(&spi->dev, "Flush failed\n");
 		return -EIO;
 	}
+	drv_data->cur_xfer = transfer;
 	drv_data->tx = (void *)transfer->tx_buf;
 	drv_data->tx_end = drv_data->tx + transfer->len;
 	drv_data->rx = transfer->rx_buf;
@@ -984,6 +1077,14 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 		drv_data->write = drv_data->tx ? u32_writer : null_writer;
 	}
 
+	/*
+	 * The core still hands in its dummy Tx buffer. With RWOT nothing is
+	 * shifted out, and loading it would fire the ready strobe, which
+	 * tells the remote that the host has data for it.
+	 */
+	if (rx_only)
+		drv_data->tx = drv_data->tx_end;
+
 	dma_thresh = SSCR1_RxTresh(RX_THRESH_DFLT) | SSCR1_TxTresh(TX_THRESH_DFLT);
 	dma_mapped = spi_xfer_is_dma_mapped(controller, spi, transfer);
 	if (dma_mapped) {
@@ -1005,11 +1106,19 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 
 		/* Clear status  */
 		cr1 = chip->cr1 | chip->threshold | drv_data->int_cr1;
+		/*
+		 * PXA25x keeps TIE: its first Tx interrupt is what sets the Rx
+		 * threshold for the remaining words.
+		 */
+		if (rx_only && !pxa25x_ssp_comp(drv_data))
+			cr1 &= ~SSCR1_TIE;
 		write_SSSR_CS(drv_data, drv_data->clear_sr);
 	}
 
 	/* NOTE:  PXA25x_SSP _could_ use external clocking ... */
 	cr0 = pxa2xx_configure_sscr0(drv_data, clk_div, bits);
+	if (rx_only && !pxa25x_ssp_comp(drv_data))
+		cr0 |= SSCR0_RIM;
 	if (!pxa25x_ssp_comp(drv_data))
 		dev_dbg(&spi->dev, "%u Hz actual, %s\n",
 			controller->max_speed_hz
@@ -1039,9 +1148,21 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 	if (is_quark_x1000_ssp(drv_data))
 		pxa2xx_spi_update(drv_data, DDS_RATE, GENMASK(23, 0), chip->dds_rate);
 
+	if (rx_only && drv_data->rx_stream == spi &&
+	    drv_data->rx_stream_cr0 == cr0 &&
+	    (pxa2xx_spi_read(drv_data, SSCR0) & SSCR0_SSE)) {
+		if (!pxa25x_ssp_comp(drv_data))
+			pxa2xx_spi_write(drv_data, SSTO, TIMOUT_DFLT);
+		pxa2xx_spi_write(drv_data, SSCR1, cr1);
+		return 1;
+	}
+
 	/* Stop the SSP */
 	if (!is_mmp2_ssp(drv_data))
 		pxa_ssp_disable(drv_data->ssp);
+
+	if (rx_only)
+		pxa2xx_spi_rx_drain(drv_data);
 
 	if (!pxa25x_ssp_comp(drv_data))
 		pxa2xx_spi_write(drv_data, SSTO, TIMOUT_DFLT);
@@ -1054,6 +1175,11 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 
 	/* Restart the SSP */
 	pxa_ssp_enable(drv_data->ssp);
+
+	if (rx_only) {
+		drv_data->rx_stream = spi;
+		drv_data->rx_stream_cr0 = cr0;
+	}
 
 	if (is_mmp2_ssp(drv_data)) {
 		u8 tx_level = read_SSSR_bits(drv_data, SSSR_TFL_MASK) >> 8;
@@ -1068,9 +1194,11 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 	}
 
 	if (spi_controller_is_target(controller)) {
+		void *tx_start = drv_data->tx;
+
 		while (drv_data->write(drv_data))
 			;
-		if (drv_data->gpiod_ready) {
+		if (drv_data->gpiod_ready && drv_data->tx != tx_start) {
 			gpiod_set_value(drv_data->gpiod_ready, 1);
 			udelay(1);
 			gpiod_set_value(drv_data->gpiod_ready, 0);
@@ -1089,6 +1217,10 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 static int pxa2xx_spi_target_abort(struct spi_controller *controller)
 {
 	struct driver_data *drv_data = spi_controller_get_devdata(controller);
+
+	/* Between messages there is nothing to abort and no status to set. */
+	if (!controller->cur_msg)
+		return -EINVAL;
 
 	int_error_stop(drv_data, "transfer aborted", -EINTR);
 
@@ -1194,6 +1326,22 @@ static int setup(struct spi_device *spi)
 		chip->cr1 |= SSCR1_SCLKDIR;
 		chip->cr1 |= SSCR1_SFRMDIR;
 		chip->cr1 |= SSCR1_SPH;
+		/*
+		 * Without RWOT every word clocked in by the remote needs a
+		 * word in the Tx FIFO, or the transfer dies with an underrun.
+		 */
+		if (spi->mode & SPI_NO_TX) {
+			chip->cr1 |= SSCR1_RWOT;
+			/*
+			 * Every interrupt that drains data completes the
+			 * transfer, so a threshold of one word delivers each
+			 * burst at once, without depending on the receive
+			 * timeout. PXA25x sets its Rx threshold per transfer
+			 * from the Tx interrupt instead.
+			 */
+			if (!pxa25x_ssp_comp(drv_data))
+				rx_thres = 1;
+		}
 	}
 
 	if (is_lpss_ssp(drv_data)) {
@@ -1490,6 +1638,7 @@ static int pxa2xx_spi_suspend(struct device *dev)
 		return status;
 
 	pxa_ssp_disable(ssp);
+	drv_data->rx_stream = NULL;
 
 	if (!pm_runtime_suspended(dev))
 		clk_disable_unprepare(ssp->clk);
