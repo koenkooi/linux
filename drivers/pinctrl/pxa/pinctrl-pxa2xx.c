@@ -16,6 +16,7 @@
 #include <linux/pinctrl/pinmux.h>
 #include <linux/pinctrl/pinctrl.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/slab.h>
 
 #include "../pinctrl-utils.h"
@@ -190,6 +191,13 @@ static int pxa2xx_pconf_group_get(struct pinctrl_dev *pctldev,
 	void __iomem *pgsr = pctl->base_pgsr[pin / 32];
 	u32 val;
 
+	if (pinconf_to_config_param(*config) == PIN_CONFIG_PERSIST_STATE) {
+		if (!(pctl->keep_level[pin / 32] & BIT(pin % 32)))
+			return -EINVAL;
+		*config = pinconf_to_config_packed(PIN_CONFIG_PERSIST_STATE, 1);
+		return 0;
+	}
+
 	spin_lock_irqsave(&pctl->lock, flags);
 	val = readl_relaxed(pgsr) & BIT(pin % 32);
 	*config = val ? PIN_CONFIG_MODE_LOW_POWER : 0;
@@ -210,26 +218,45 @@ static int pxa2xx_pconf_group_set(struct pinctrl_dev *pctldev,
 	unsigned int pin = g->pins[0];
 	unsigned long flags;
 	void __iomem *pgsr = pctl->base_pgsr[pin / 32];
-	int i, is_set = 0;
+	int i, is_set = -1, keep = -1;
 	u32 val;
 
 	for (i = 0; i < num_configs; i++) {
 		switch (pinconf_to_config_param(configs[i])) {
 		case PIN_CONFIG_MODE_LOW_POWER:
-			is_set = pinconf_to_config_argument(configs[i]);
+			is_set = !!pinconf_to_config_argument(configs[i]);
+			break;
+		case PIN_CONFIG_PERSIST_STATE:
+			keep = !!pinconf_to_config_argument(configs[i]);
 			break;
 		default:
 			return -EINVAL;
 		}
 	}
 
-	dev_dbg(pctl->dev, "set sleep gpio state(pin=%d) %d\n",
-		pin, is_set);
+	if (keep > 0 && !pctl->base_gplr[pin / 32]) {
+		dev_err(pctl->dev,
+			"no GPIO level register, cannot keep P%u in sleep\n",
+			pin);
+		return -EINVAL;
+	}
+
+	dev_dbg(pctl->dev, "set sleep gpio state(pin=%d) level %d keep %d\n",
+		pin, is_set, keep);
 
 	spin_lock_irqsave(&pctl->lock, flags);
-	val = readl_relaxed(pgsr);
-	val = (val & ~BIT(pin % 32)) | (is_set ? BIT(pin % 32) : 0);
-	writel_relaxed(val, pgsr);
+	if (is_set >= 0) {
+		pctl->keep_level[pin / 32] &= ~BIT(pin % 32);
+		val = readl_relaxed(pgsr);
+		val = (val & ~BIT(pin % 32)) | (is_set ? BIT(pin % 32) : 0);
+		writel_relaxed(val, pgsr);
+	}
+	if (keep >= 0) {
+		if (keep)
+			pctl->keep_level[pin / 32] |= BIT(pin % 32);
+		else
+			pctl->keep_level[pin / 32] &= ~BIT(pin % 32);
+	}
 	spin_unlock_irqrestore(&pctl->lock, flags);
 
 	return 0;
@@ -241,10 +268,21 @@ static const struct pinconf_ops pxa2xx_pconf_ops = {
 	.is_generic		= true,
 };
 
+static const struct pinconf_generic_params pxa2xx_custom_params[] = {
+	{ "marvell,low-power-keep-level", PIN_CONFIG_PERSIST_STATE, 1 },
+};
+
+static const struct pin_config_item pxa2xx_conf_items[] = {
+	PCONFDUMP(PIN_CONFIG_PERSIST_STATE, "low power keep level", NULL, false),
+};
+
 static struct pinctrl_desc pxa2xx_pinctrl_desc = {
-	.confops	= &pxa2xx_pconf_ops,
-	.pctlops	= &pxa2xx_pctl_ops,
-	.pmxops		= &pxa2xx_pinmux_ops,
+	.confops		= &pxa2xx_pconf_ops,
+	.pctlops		= &pxa2xx_pctl_ops,
+	.pmxops			= &pxa2xx_pinmux_ops,
+	.num_custom_params	= ARRAY_SIZE(pxa2xx_custom_params),
+	.custom_params		= pxa2xx_custom_params,
+	.custom_conf_items	= pxa2xx_conf_items,
 };
 
 static const struct pinfunction *pxa2xx_find_function(struct pxa_pinctrl *pctl,
@@ -366,6 +404,40 @@ static int pxa2xx_build_state(struct pxa_pinctrl *pctl,
 	return 0;
 }
 
+/*
+ * The GPIO pin level registers sit in the GPIO controller's register block,
+ * which gpio-pxa claims exclusively, so map them without reserving them.
+ * They are optional: without them no pad can keep its level in sleep.
+ */
+static int pxa2xx_map_gplr(struct platform_device *pdev,
+			   struct pxa_pinctrl *pctl)
+{
+	struct resource *res;
+	void __iomem *base;
+	int i;
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 4);
+	if (!res)
+		return 0;
+	base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
+	if (!base)
+		return -ENOMEM;
+	for (i = 0; i < min(pctl->nbanks, 3U); i++)
+		pctl->base_gplr[i] = base + 4 * i;
+
+	if (pctl->nbanks < 4)
+		return 0;
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 5);
+	if (!res)
+		return 0;
+	pctl->base_gplr[3] = devm_ioremap(&pdev->dev, res->start,
+					  resource_size(res));
+	if (!pctl->base_gplr[3])
+		return -ENOMEM;
+
+	return 0;
+}
+
 int pxa2xx_pinctrl_init(struct platform_device *pdev,
 			const struct pxa_desc_pin *ppins, int npins,
 			void __iomem *base_gafr[], void __iomem *base_gpdr[],
@@ -403,6 +475,11 @@ int pxa2xx_pinctrl_init(struct platform_device *pdev,
 		pctl->base_gpdr[i / 32] = base_gpdr[i / 32];
 		pctl->base_pgsr[i / 32] = base_pgsr[i / 32];
 	}
+	pctl->nbanks = roundup(maxpin, 32) / 32;
+
+	ret = pxa2xx_map_gplr(pdev, pctl);
+	if (ret)
+		return ret;
 
 	ret = pxa2xx_build_state(pctl, ppins, npins);
 	if (ret)
@@ -419,6 +496,36 @@ int pxa2xx_pinctrl_init(struct platform_device *pdev,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(pxa2xx_pinctrl_init);
+
+/*
+ * This runs before the mach-pxa syscore suspend, which drives every pad to
+ * its PGSR level when the SoC enters sleep, so a kept pad sees no change.
+ * Only outputs are copied: PGSR has no effect on an input.
+ */
+static int pxa2xx_pinctrl_suspend_noirq(struct device *dev)
+{
+	struct pxa_pinctrl *pctl = dev_get_drvdata(dev);
+	unsigned long flags;
+	unsigned int b;
+	u32 mask, val;
+
+	spin_lock_irqsave(&pctl->lock, flags);
+	for (b = 0; b < pctl->nbanks; b++) {
+		if (!pctl->keep_level[b])
+			continue;
+		mask = pctl->keep_level[b] & readl_relaxed(pctl->base_gpdr[b]);
+		val = readl_relaxed(pctl->base_pgsr[b]) & ~mask;
+		val |= readl_relaxed(pctl->base_gplr[b]) & mask;
+		writel_relaxed(val, pctl->base_pgsr[b]);
+	}
+	spin_unlock_irqrestore(&pctl->lock, flags);
+
+	return 0;
+}
+
+EXPORT_GPL_DEV_SLEEP_PM_OPS(pxa2xx_pinctrl_pm_ops) = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(pxa2xx_pinctrl_suspend_noirq, NULL)
+};
 
 MODULE_AUTHOR("Robert Jarzmik <robert.jarzmik@free.fr>");
 MODULE_DESCRIPTION("Marvell PXA2xx pinctrl driver");
