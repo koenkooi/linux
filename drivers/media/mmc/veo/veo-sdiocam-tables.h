@@ -16,6 +16,7 @@
 #define VEO_WB_PRESETS		4
 #define VEO_BAND_LIMITS		14
 #define VEO_IND_TABLE_LEN	17
+#define VEO_INIT_BLOB_LEN	1620
 
 struct veo_pair {
 	u8 reg;
@@ -77,6 +78,7 @@ extern const struct veo_pair veo_sensor_init[VEO_SENSOR_INIT_LEN];
 extern const u16 veo_wb_presets[VEO_WB_PRESETS][4];
 extern const u16 veo_band_limits[VEO_BAND_LIMITS];
 extern const u8 veo_ind_table[VEO_IND_TABLE_LEN];
+extern const u8 veo_init_blob[VEO_INIT_BLOB_LEN];
 extern const struct veo_pair veo_ind_script1[10];
 extern const struct veo_pair veo_ind_script3[29];
 extern const struct veo_mode veo_modes[];
