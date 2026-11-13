@@ -12,7 +12,6 @@
  */
 
 #include <linux/delay.h>
-#include <linux/firmware.h>
 #include <linux/jiffies.h>
 #include <linux/ktime.h>
 #include <linux/mmc/sdio.h>
@@ -348,34 +347,6 @@ static void veo_bridge_defaults(struct veo_dev *dev, int *err)
 	veo_wr_pairs(dev, veo_ind_script3, ARRAY_SIZE(veo_ind_script3), err);
 }
 
-static int veo_load_firmware(struct veo_dev *dev)
-{
-	const struct firmware *fw;
-	int err;
-
-	if (dev->fw)
-		return 0;
-
-	err = request_firmware(&fw, VEO_FW_NAME, &dev->func->dev);
-	if (err) {
-		dev_err(&dev->func->dev, "cannot load %s (%d)\n", VEO_FW_NAME,
-			err);
-		return err;
-	}
-	if (fw->size != VEO_FW_LEN) {
-		dev_err(&dev->func->dev, "%s is %zu bytes, expected %u\n",
-			VEO_FW_NAME, fw->size, VEO_FW_LEN);
-		err = -EINVAL;
-	} else {
-		/* Kept so that a re-init after resume needs no file system. */
-		dev->fw = kmemdup(fw->data, fw->size, GFP_KERNEL);
-		if (!dev->fw)
-			err = -ENOMEM;
-	}
-	release_firmware(fw);
-	return err;
-}
-
 int veo_hw_link_check(struct veo_dev *dev, u8 *strap)
 {
 	int err;
@@ -402,10 +373,6 @@ int veo_hw_init(struct veo_dev *dev)
 	u8 val;
 
 	dev->initialised = false;
-
-	err = veo_load_firmware(dev);
-	if (err)
-		return err;
 
 	sdio_claim_host(func);
 
@@ -443,8 +410,8 @@ int veo_hw_init(struct veo_dev *dev)
 
 	veo_wr(dev, 0x84, 0x0f, &err);
 	veo_wr(dev, 0x88, 0x00, &err);
-	for (i = 0; i < VEO_FW_LEN && !err; i++)
-		veo_wr(dev, 0x89, dev->fw[i], &err);
+	for (i = 0; i < VEO_INIT_BLOB_LEN && !err; i++)
+		veo_wr(dev, 0x89, veo_init_blob[i], &err);
 	veo_wr(dev, 0x84, 0x00, &err);
 	veo_wr(dev, 0x88, 0x00, &err);
 	veo_clock_settle(dev, &err);

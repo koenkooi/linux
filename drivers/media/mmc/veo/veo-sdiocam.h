@@ -22,8 +22,6 @@ struct dentry;
 struct sdio_func;
 
 #define VEO_DRIVER_NAME		"veo_sdiocam"
-#define VEO_FW_NAME		"veo/hpcamera-init.bin"
-#define VEO_FW_LEN		1620
 
 #define VEO_PREROLL_MAX		256
 #define VEO_BLKSZ		64
@@ -140,7 +138,6 @@ struct veo_dev {
 	unsigned int cccr_misses;
 	u8 irq5e;
 	u8 irqa7;
-	u8 *fw;
 	struct veo_hwcfg cfg;
 
 	/* exposure and gains in effect, under @slock */

@@ -866,7 +866,6 @@ static void veo_release(struct v4l2_device *v4l2_dev)
 	v4l2_ctrl_handler_free(&dev->hdl);
 	v4l2_device_unregister(&dev->v4l2_dev);
 	destroy_workqueue(dev->wq);
-	kfree(dev->fw);
 	kfree(dev);
 }
 
@@ -1051,7 +1050,6 @@ static struct sdio_driver veo_driver = {
 
 module_sdio_driver(veo_driver);
 
-MODULE_FIRMWARE(VEO_FW_NAME);
 MODULE_DESCRIPTION("HP Photosmart Mobile / Veo SDIO camera driver");
 MODULE_AUTHOR("Koen Kooi <koen@dominion.thruhere.net>");
 MODULE_LICENSE("GPL");
