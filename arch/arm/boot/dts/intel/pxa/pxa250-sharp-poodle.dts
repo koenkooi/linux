@@ -342,6 +342,29 @@
 		gpios = <&gpio 1 GPIO_ACTIVE_HIGH>;
 	};
 
+	/*
+	 * No board line switches the codec rails, and no source gives
+	 * their voltage.
+	 */
+	audio_vcc: regulator-audio-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "AUDIO_VCC";
+		regulator-always-on;
+	};
+
+	/*
+	 * AMP_ON on the LoCoMo enables the speaker amplifier when low;
+	 * MUTE_L and MUTE_R mute the headphone outputs when low.
+	 */
+	sound {
+		compatible = "sharp,poodle-audio";
+		cpu-dai = <&i2s>;
+		audio-codec = <&wm8731>;
+		speaker-gpios = <&locomo 8 GPIO_ACTIVE_LOW>;
+		mute-gpios = <&locomo 10 GPIO_ACTIVE_LOW>,
+			     <&locomo 11 GPIO_ACTIVE_LOW>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -383,6 +406,11 @@
 	status = "okay";
 };
 
+/* The I2S pads are muxed in the default state of the pin controller. */
+&i2s {
+	status = "okay";
+};
+
 &lcdc {
 	memory-region = <&lcdc_pool>;
 	pinctrl-0 = <&lcdc_pins>;
@@ -419,6 +447,20 @@
 &pxa25x_udc {
 	pullup-gpios = <&gpio 20 GPIO_ACTIVE_HIGH>;
 	status = "okay";
+};
+
+&pxai2c1 {
+	status = "okay";
+
+	wm8731: audio-codec@1b {
+		compatible = "wlf,wm8731";
+		reg = <0x1b>;
+		#sound-dai-cells = <0>;
+		AVDD-supply = <&audio_vcc>;
+		HPVDD-supply = <&audio_vcc>;
+		DBVDD-supply = <&audio_vcc>;
+		DCVDD-supply = <&audio_vcc>;
+	};
 };
 
 /*
@@ -535,9 +577,10 @@
 		};
 
 		/*
-		 * The I2S link to the audio codec and the IrDA pads have no
-		 * consumer node. They are muxed as the board code did, which
-		 * also gives their outputs a defined sleep level.
+		 * The I2S link to the audio codec and the IrDA pads are
+		 * muxed here as the board code did, which also gives their
+		 * outputs a defined sleep level. The IrDA pads have no
+		 * consumer node.
 		 */
 		i2s-bitclk-pins {
 			groups = "P28";
