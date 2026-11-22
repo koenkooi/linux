@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/toshiba,tc6393xb.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Toshiba TC6393XB mobile I/O controller
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  The TC6393XB is a companion chip on a host static memory bus. It holds
+  an LCD controller with 1 MiB of video memory, a NAND flash controller,
+  an OHCI USB host, an SD/MMC host, 16 general purpose outputs and an
+  interrupt controller that merges the interrupts of its functions onto
+  one line to the host. Its functions run from a 3.6864 MHz input clock.
+
+  Bringing the chip up takes the suspend and reset inputs low, then
+  releases suspend after 1 ms and reset 10 ms later, after which the
+  switched 3.3 V rail (L3V) is turned on.
+
+properties:
+  compatible:
+    const: toshiba,tc6393xb
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 1
+    description:
+      The function interrupt number, 0 for NAND, 1 for SD/MMC, 2 for USB
+      and 4 for the LCD controller.
+
+  gpio-controller: true
+
+  "#gpio-cells":
+    const: 2
+
+  gpio-line-names:
+    maxItems: 16
+
+  clocks:
+    maxItems: 1
+    description: The 3.6864 MHz input clock.
+
+  vcc-supply:
+    description: The switched 3.3 V (L3V) rail.
+
+  reset-gpios:
+    maxItems: 1
+    description: The active-low reset input (PCLR).
+
+  suspend-gpios:
+    maxItems: 1
+    description: The active-low suspend input.
+
+  toshiba,pll2cr:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 0xffff
+    description: Board specific value of the PLL2 control register.
+
+  toshiba,gper:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 0xffff
+    description:
+      Board specific value of the general purpose enable register.
+
+  lcd-controller:
+    $ref: /schemas/display/toshiba,tc6393xb-lcdc.yaml#
+
+patternProperties:
+  "-hog(-[0-9]+)?$":
+    type: object
+    required:
+      - gpio-hog
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - interrupt-controller
+  - "#interrupt-cells"
+  - gpio-controller
+  - "#gpio-cells"
+  - clocks
+  - toshiba,pll2cr
+  - toshiba,gper
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    tc6393xb: companion@10000000 {
+        compatible = "toshiba,tc6393xb";
+        reg = <0x10000000 0x200000>;
+        interrupt-parent = <&gpio>;
+        interrupts = <15 IRQ_TYPE_EDGE_FALLING>;
+        interrupt-controller;
+        #interrupt-cells = <1>;
+        gpio-controller;
+        #gpio-cells = <2>;
+        clocks = <&clk_3p6m>;
+        vcc-supply = <&tc6393xb_l3v>;
+        reset-gpios = <&scoop0 1 GPIO_ACTIVE_LOW>;
+        suspend-gpios = <&scoop1 4 GPIO_ACTIVE_LOW>;
+        toshiba,pll2cr = <0x0cc1>;
+        toshiba,gper = <0x3300>;
+
+        card-vcc-hog {
+            gpio-hog;
+            gpios = <4 GPIO_ACTIVE_HIGH>;
+            output-high;
+        };
+
+        lcd-controller {
+            compatible = "toshiba,tc6393xb-lcdc";
+
+            port {
+                endpoint {
+                    remote-endpoint = <&panel_in>;
+                };
+            };
+        };
+    };
+...
