@@ -12,6 +12,9 @@
 #include <linux/kernel.h>
 #include <linux/errno.h>
 #include <linux/interrupt.h>
+#include <linux/of.h>
+#include <linux/of_irq.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 
 #include <asm/mach-types.h>
@@ -21,6 +24,7 @@
 #include <pcmcia/soc_common.h>
 
 #define	NO_KEEP_VS 0x0001
+#define SHARPSL_MAX_SOCKETS 2
 #define SCOOP_DEV sharpsl_cfg->devs
 
 static struct scoop_pcmcia_config *sharpsl_cfg;
@@ -202,6 +206,120 @@ static struct pcmcia_low_level sharpsl_pcmcia_ops = {
 	.nr                     = 0,
 };
 
+#ifndef CONFIG_SA1100_COLLIE
+static void sharpsl_pcmcia_put_device(void *data)
+{
+	put_device(data);
+}
+
+static void sharpsl_pcmcia_clear_cfg(void *data)
+{
+	sharpsl_cfg = NULL;
+}
+
+static int sharpsl_pcmcia_of_socket(struct device *dev,
+				    struct device_node *np, unsigned int nr,
+				    struct scoop_pcmcia_dev *sdev)
+{
+	struct platform_device *scoop;
+	struct device_node *scoop_np;
+	int ret;
+
+	scoop_np = of_parse_phandle(np, "sharp,scoop", 0);
+	if (!scoop_np)
+		return dev_err_probe(dev, -EINVAL, "%pOF: no sharp,scoop\n", np);
+
+	scoop = of_find_device_by_node(scoop_np);
+	of_node_put(scoop_np);
+	if (!scoop)
+		return -EPROBE_DEFER;
+
+	ret = devm_add_action_or_reset(dev, sharpsl_pcmcia_put_device,
+				       &scoop->dev);
+	if (ret)
+		return ret;
+
+	/* The socket operations use the SCOOP's driver data directly. */
+	if (!platform_get_drvdata(scoop))
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "%pOF: SCOOP not ready\n", np);
+
+	/* The SCOOP must resume before the socket is reinitialised. */
+	if (!device_link_add(dev, &scoop->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
+		return dev_err_probe(dev, -EINVAL,
+				     "%pOF: cannot link to the SCOOP\n", np);
+
+	sdev->dev = &scoop->dev;
+
+	sdev->irq = of_irq_get_byname(np, "ready");
+	if (sdev->irq <= 0)
+		return dev_err_probe(dev, sdev->irq ?: -EINVAL,
+				     "%pOF: no ready interrupt\n", np);
+
+	/* Without a card change interrupt the socket is only polled. */
+	sdev->cd_irq = -1;
+	if (of_property_match_string(np, "interrupt-names", "detect") >= 0) {
+		sdev->cd_irq = of_irq_get_byname(np, "detect");
+		if (sdev->cd_irq <= 0)
+			return dev_err_probe(dev, sdev->cd_irq ?: -EINVAL,
+					     "%pOF: bad detect interrupt\n", np);
+		sdev->cd_irq_str = devm_kasprintf(dev, GFP_KERNEL,
+						  "PCMCIA%u CD", nr);
+		if (!sdev->cd_irq_str)
+			return -ENOMEM;
+	}
+
+	return 0;
+}
+
+static int sharpsl_pcmcia_of_parse(struct device *dev)
+{
+	struct scoop_pcmcia_config *cfg;
+	struct scoop_pcmcia_dev *devs;
+	unsigned int found = 0;
+	int ret;
+
+	if (sharpsl_cfg)
+		return -EBUSY;
+
+	cfg = devm_kzalloc(dev, sizeof(*cfg), GFP_KERNEL);
+	devs = devm_kcalloc(dev, SHARPSL_MAX_SOCKETS, sizeof(*devs),
+			    GFP_KERNEL);
+	if (!cfg || !devs)
+		return -ENOMEM;
+
+	for_each_available_child_of_node_scoped(dev->of_node, np) {
+		u32 nr;
+
+		if (!of_node_name_eq(np, "socket"))
+			continue;
+
+		if (of_property_read_u32(np, "reg", &nr) ||
+		    nr >= SHARPSL_MAX_SOCKETS || found & BIT(nr))
+			return dev_err_probe(dev, -EINVAL,
+					     "%pOF: bad socket number\n", np);
+
+		ret = sharpsl_pcmcia_of_socket(dev, np, nr, &devs[nr]);
+		if (ret)
+			return ret;
+
+		found |= BIT(nr);
+	}
+
+	/* The SoC numbers its sockets from 0 without gaps. */
+	if (!found || found & (found + 1))
+		return dev_err_probe(dev, -EINVAL,
+				     "sockets must be numbered from 0 up\n");
+
+	cfg->devs = devs;
+	cfg->num_devs = hweight32(found);
+
+	sharpsl_cfg = cfg;
+
+	return devm_add_action_or_reset(dev, sharpsl_pcmcia_clear_cfg, NULL);
+}
+#endif
+
 #ifdef CONFIG_SA1100_COLLIE
 #include "sa11xx_base.h"
 
@@ -221,12 +339,71 @@ int pcmcia_collie_init(struct device *dev)
 
 static struct platform_device *sharpsl_pcmcia_device;
 
+static void sharpsl_pcmcia_unregister(void *data)
+{
+	platform_device_unregister(data);
+}
+
+static int sharpsl_pcmcia_probe(struct platform_device *pdev)
+{
+	struct pcmcia_low_level ops = sharpsl_pcmcia_ops;
+	struct device *dev = &pdev->dev;
+	struct platform_device *socket;
+	int ret;
+
+	ret = sharpsl_pcmcia_of_parse(dev);
+	if (ret)
+		return ret;
+
+	ops.nr = sharpsl_cfg->num_devs;
+
+	/*
+	 * The socket device is named and given its operations like the one
+	 * board code registers, and has no node of its own, so it finds
+	 * the PC Card clock by its device name and no other driver can
+	 * match it.
+	 */
+	socket = platform_device_alloc("pxa2xx-pcmcia", PLATFORM_DEVID_NONE);
+	if (!socket)
+		return -ENOMEM;
+
+	socket->dev.parent = dev;
+	ret = platform_device_add_data(socket, &ops, sizeof(ops));
+	if (!ret)
+		ret = platform_device_add(socket);
+	if (ret) {
+		platform_device_put(socket);
+		return ret;
+	}
+
+	return devm_add_action_or_reset(dev, sharpsl_pcmcia_unregister, socket);
+}
+
+static const struct of_device_id sharpsl_pcmcia_of_match[] = {
+	{ .compatible = "sharp,scoop-pcmcia" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, sharpsl_pcmcia_of_match);
+
+static struct platform_driver sharpsl_pcmcia_driver = {
+	.probe = sharpsl_pcmcia_probe,
+	.driver = {
+		.name = "sharpsl-pcmcia",
+		.of_match_table = sharpsl_pcmcia_of_match,
+	},
+};
+
+static bool sharpsl_pcmcia_driver_registered;
+
 static int __init sharpsl_pcmcia_init(void)
 {
 	int ret;
 
-	if (!platform_scoop_config)
-		return -ENODEV;
+	if (!platform_scoop_config) {
+		ret = platform_driver_register(&sharpsl_pcmcia_driver);
+		sharpsl_pcmcia_driver_registered = !ret;
+		return ret;
+	}
 
 	sharpsl_cfg = platform_scoop_config;
 	sharpsl_pcmcia_ops.nr = sharpsl_cfg->num_devs;
@@ -250,7 +427,10 @@ static int __init sharpsl_pcmcia_init(void)
 
 static void __exit sharpsl_pcmcia_exit(void)
 {
-	platform_device_unregister(sharpsl_pcmcia_device);
+	if (sharpsl_pcmcia_driver_registered)
+		platform_driver_unregister(&sharpsl_pcmcia_driver);
+	else
+		platform_device_unregister(sharpsl_pcmcia_device);
 }
 
 fs_initcall(sharpsl_pcmcia_init);
