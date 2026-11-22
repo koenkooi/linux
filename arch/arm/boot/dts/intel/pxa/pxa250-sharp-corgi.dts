@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for the Sharp Zaurus SL-C700 (corgi).
+ *
+ * The charge-full line has no interrupt on this model: the battery
+ * driver samples it at every poll.
+ */
+
+/dts-v1/;
+
+#include "pxa25x-sharp-corgi.dtsi"
+
+/ {
+	model = "Sharp Zaurus SL-C700";
+	compatible = "sharp,corgi", "marvell,pxa250";
+
+	memory@a0000000 {
+		device_type = "memory";
+		reg = <0xa0000000 0x02000000>;
+	};
+};
