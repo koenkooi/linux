@@ -28,6 +28,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 
 /* Register offsets, from the SA-1110 Developer's Manual. */
 #define PPC_PPDR	0x00	/* pin direction: 0=input, 1=output */
@@ -88,6 +89,47 @@ static void sa1100_ppc_free(struct gpio_chip *gc, unsigned int offset)
 	writel_relaxed((val & ~flag) | (ppc->saved_ppfr & flag), ppc->ppfr);
 }
 
+/*
+ * sa11x0_pm_enter() saves and restores PSDR around sleep, so setting it
+ * once here holds for every suspend. PSDR bits above SFRM are reserved
+ * and are written back as they were read.
+ */
+static int sa1100_ppc_set_sleep_dir(struct device *dev, void __iomem *regs)
+{
+	static const char prop[] = "intel,sleep-low-lines";
+	u32 lines[PPC_NR_GPIO];
+	u32 low = 0, psdr;
+	int n, i, ret;
+
+	if (!device_property_present(dev, prop))
+		return 0;
+
+	n = device_property_count_u32(dev, prop);
+	if (n < 0)
+		return dev_err_probe(dev, n, "cannot read %s\n", prop);
+	if (n == 0 || n > PPC_NR_GPIO)
+		return dev_err_probe(dev, -EINVAL, "%s has %d entries\n",
+				     prop, n);
+
+	ret = device_property_read_u32_array(dev, prop, lines, n);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot read %s\n", prop);
+
+	for (i = 0; i < n; i++) {
+		if (lines[i] >= PPC_NR_GPIO)
+			return dev_err_probe(dev, -EINVAL,
+					     "%s: there is no line %u\n",
+					     prop, lines[i]);
+		low |= BIT(lines[i]);
+	}
+
+	psdr = readl_relaxed(regs + PPC_PSDR);
+	psdr |= GENMASK(PPC_NR_GPIO - 1, 0);
+	writel_relaxed(psdr & ~low, regs + PPC_PSDR);
+
+	return 0;
+}
+
 static int sa1100_ppc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -118,6 +160,10 @@ static int sa1100_ppc_probe(struct platform_device *pdev)
 				     res);
 
 	ppc->ppfr = regs + PPC_PPFR;
+
+	ret = sa1100_ppc_set_sleep_dir(dev, regs);
+	if (ret)
+		return ret;
 
 	config = (struct gpio_generic_chip_config) {
 		.dev = dev,
