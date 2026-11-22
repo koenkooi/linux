@@ -240,6 +240,16 @@ static int pxa2xx_ac97_dev_probe(struct platform_device *pdev)
 	pxa2xx_ac97_pcm_aux_mono_in.addr = regs->start + MODR;
 	pxa2xx_ac97_pcm_mic_mono_in.addr = regs->start + MCDR;
 
+	/*
+	 * A devicetree-probed DMA controller registers no slave map, so
+	 * the channels come from dma-names. Only the stereo stream has
+	 * request lines there.
+	 */
+	if (dev_of_node(&pdev->dev)) {
+		pxa2xx_ac97_pcm_stereo_in.chan_name = "rx";
+		pxa2xx_ac97_pcm_stereo_out.chan_name = "tx";
+	}
+
 	ret = pxa2xx_ac97_hw_probe(pdev);
 	if (ret) {
 		dev_err(&pdev->dev, "PXA2xx AC97 hw probe error (%d)\n", ret);
