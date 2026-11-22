@@ -296,12 +296,28 @@ static struct platform_device *sa11x0_devices[] __initdata = {
 	&sa11x0dma_device,
 };
 
+/*
+ * sa11x0_pm_enter() leaves PCFR alone, so the value written here is the
+ * one every suspend uses.
+ */
+static void __init sa1100_init_sleep_config(void)
+{
+	struct device_node *np;
+
+	np = of_find_compatible_node(NULL, NULL, "intel,sa1110-pm");
+	if (np && of_property_read_bool(np, "intel,stop-oscillator-in-sleep"))
+		PCFR |= PCFR_OPDE;
+	of_node_put(np);
+}
+
 static int __init sa1100_init(void)
 {
 	struct resource wdt_res = DEFINE_RES_MEM(0x90000000, 0x20);
 	register_platform_power_off(sa1100_power_off);
 
 	regulator_has_full_constraints();
+
+	sa1100_init_sleep_config();
 
 	/*
 	 * A devicetree-booted machine describes its on-chip devices in the
