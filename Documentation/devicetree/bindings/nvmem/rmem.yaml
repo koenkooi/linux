@@ -19,6 +19,7 @@ properties:
           - mobileye,eyeq5-bootloader-config
           - raspberrypi,bootloader-config
           - raspberrypi,bootloader-public-key
+          - sharp,sl-bootloader-param
       - const: nvmem-rmem
 
   reg:
@@ -32,7 +33,22 @@ properties:
 
 required:
   - compatible
-  - no-map
+
+if:
+  properties:
+    compatible:
+      contains:
+        const: sharp,sl-bootloader-param
+then:
+  description:
+    The Sharp boot loader puts the block in the first page of RAM. A
+    32-bit ARM kernel does not boot with that page removed from its
+    linear mapping, so the region stays mapped.
+  properties:
+    no-map: false
+else:
+  required:
+    - no-map
 
 unevaluatedProperties: false
 
