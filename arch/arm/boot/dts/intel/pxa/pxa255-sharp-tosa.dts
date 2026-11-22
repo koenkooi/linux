@@ -9,8 +9,8 @@
  * timings the boot loader programmed: nCS_2 carries the internal SCOOP2,
  * nCS_4 the TC6393XB and nCS_5 the SCOOP2 of the expansion jacket.
  *
- * The TC6393XB NAND, OHCI and SD/MMC functions, audio, IrDA, Bluetooth,
- * Wi-Fi and the PC Card sockets have no node here. Their pads are muxed
+ * The TC6393XB NAND, OHCI and SD/MMC functions, IrDA, Bluetooth, Wi-Fi
+ * and the PC Card sockets have no node here. Their pads are muxed
  * as the removed board support muxed them, and the radios are held off
  * the way that board support left them.
  *
@@ -615,6 +615,60 @@
 		compatible = "gpio-usb-b-connector", "usb-b-connector";
 		vbus-gpios = <&gpio 5 GPIO_ACTIVE_LOW>;
 	};
+
+	/*
+	 * L_MUTE on the TC6393XB is driven high while the headphone path
+	 * is powered and low otherwise, so it is the enable of an
+	 * amplifier between the codec headphone outputs and the jack.
+	 */
+	hp_amp: audio-amplifier-headphone {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&tc6393xb 1 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "HP Amp";
+	};
+
+	/*
+	 * The WM9712 HiFi DAI on the AC97 link. The auxiliary DAC and the
+	 * microphone stream of the controller have no DMA request lines in
+	 * the controller node, so only the HiFi link is described. The
+	 * headset shares the jack: its microphone is on LINEINR and its
+	 * earpiece on HPOUTR.
+	 */
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "Tosa";
+		simple-audio-card,format = "ac97";
+		simple-audio-card,widgets =
+			"Headphone", "Headphone Jack",
+			"Headphone", "Headset Jack",
+			"Microphone", "Mic (Internal)",
+			"Speaker", "Speaker";
+		simple-audio-card,routing =
+			"HP Amp INL", "HPOUTL",
+			"HP Amp INR", "HPOUTR",
+			"Headphone Jack", "HP Amp OUTL",
+			"Headphone Jack", "HP Amp OUTR",
+			"Speaker", "LOUT2",
+			"Speaker", "ROUT2",
+			"MIC1", "Mic Bias",
+			"MIC2", "Mic Bias",
+			"Mic Bias", "Mic (Internal)",
+			"Headset Jack", "HPOUTR",
+			"LINEINR", "Mic Bias",
+			"Mic Bias", "Headset Jack";
+		simple-audio-card,pin-switches = "Headphone Jack",
+						 "Headset Jack",
+						 "Mic (Internal)", "Speaker";
+		simple-audio-card,aux-devs = <&hp_amp>;
+
+		simple-audio-card,cpu {
+			sound-dai = <&ac97 0>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&wm9712 0>;
+		};
+	};
 };
 
 &ac97 {
@@ -623,8 +677,9 @@
 	status = "okay";
 
 	/*
-	 * WM9712: touchscreen, polled since the removed board support gave
-	 * it no pen interrupt, and the auxiliary ADC for the batteries.
+	 * WM9712: audio, the touchscreen, polled since the removed board
+	 * support gave it no pen interrupt, and the auxiliary ADC for the
+	 * batteries.
 	 */
 	wm9712: audio-codec@0 {
 		compatible = "ac97,574d,4c12";
@@ -633,6 +688,7 @@
 		clock-names = "ac97_clk";
 		vref-supply = <&wm9712_vref>;
 		#io-channel-cells = <1>;
+		#sound-dai-cells = <1>;
 	};
 };
 
