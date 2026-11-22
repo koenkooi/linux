@@ -140,6 +140,9 @@ struct ucb1x00 {
 	struct list_head	node;
 	struct list_head	devs;
 	struct gpio_chip 	gpio;
+	struct irq_domain	*domain;
+	struct gpio_desc	*reset;
+	bool			can_wakeup;
 };
 
 struct ucb1x00_driver;
