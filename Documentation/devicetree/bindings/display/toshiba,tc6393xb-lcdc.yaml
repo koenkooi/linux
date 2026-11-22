@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/toshiba,tc6393xb-lcdc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Toshiba TC6393XB LCD controller
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description:
+  The LCD controller block of the Toshiba TC6393XB companion chip. It
+  scans RGB565 pixels out of the 1 MiB of video memory inside the chip
+  through its own pixel clock PLL and drives a parallel RGB panel. It is
+  a function of the TC6393XB and takes its registers, clocks and video
+  memory from the parent node.
+
+properties:
+  compatible:
+    const: toshiba,tc6393xb-lcdc
+
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description:
+      Parallel RGB output to the panel or the device that powers it.
+
+required:
+  - compatible
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    lcd-controller {
+        compatible = "toshiba,tc6393xb-lcdc";
+
+        port {
+            lcdc_out: endpoint {
+                remote-endpoint = <&panel_in>;
+            };
+        };
+    };
+...
