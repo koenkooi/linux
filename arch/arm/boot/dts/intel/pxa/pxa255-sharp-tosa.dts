@@ -9,10 +9,10 @@
  * timings the boot loader programmed: nCS_2 carries the internal SCOOP2,
  * nCS_4 the TC6393XB and nCS_5 the SCOOP2 of the expansion jacket.
  *
- * The TC6393XB NAND, OHCI and SD/MMC functions, IrDA, Bluetooth, Wi-Fi
- * and the PC Card sockets have no node here. Their pads are muxed
- * as the removed board support muxed them, and the radios are held off
- * the way that board support left them.
+ * The TC6393XB NAND, OHCI and SD/MMC functions, IrDA, Bluetooth and
+ * Wi-Fi have no node here. Their pads are muxed as the removed board
+ * support muxed them, and the radios are held off the way that board
+ * support left them.
  *
  * Build-tested only: not run on a board.
  */
@@ -222,6 +222,34 @@
 			gpios = <8 GPIO_ACTIVE_HIGH>;
 			output-low;
 			line-name = "CARD_LIMIT_SEL";
+		};
+	};
+
+	/*
+	 * Socket 0 is the internal CompactFlash slot, controlled by the
+	 * internal SCOOP2, with CF_IRQ on GPIO21 and CF_CD on GPIO13.
+	 * Socket 1 is the slot of the expansion jacket, controlled by the
+	 * jacket SCOOP2, with JC_CF_IRQ on GPIO36 and no card detect line.
+	 */
+	pcmcia {
+		compatible = "sharp,scoop-pcmcia";
+		clocks = <&clks CLK_MEMC>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		socket@0 {
+			reg = <0>;
+			sharp,scoop = <&scoop0>;
+			interrupts-extended = <&gpio 21 IRQ_TYPE_EDGE_FALLING>,
+					      <&gpio 13 IRQ_TYPE_EDGE_BOTH>;
+			interrupt-names = "ready", "detect";
+		};
+
+		socket@1 {
+			reg = <1>;
+			sharp,scoop = <&scoop1>;
+			interrupts-extended = <&gpio 36 IRQ_TYPE_EDGE_FALLING>;
+			interrupt-names = "ready";
 		};
 	};
 
