@@ -296,10 +296,11 @@ config LEDS_LM3692X
 config LEDS_LOCOMO
 	tristate "LED Support for Locomo device"
 	depends on LEDS_CLASS
-	depends on SHARP_LOCOMO
+	depends on MFD_SHARP_LOCOMO
 	help
-	  This option enables support for the LEDs on Sharp Locomo.
-	  Zaurus models SL-5500 and SL-5600.
+	  This option enables support for the two LED outputs of the Sharp
+	  LoCoMo companion chip, as found on the Sharp Zaurus SL-5500 and
+	  SL-5600.
 
 config LEDS_HAMCOP
 	tristate "LED Support for Samsung HAMCOP companion ASIC"
