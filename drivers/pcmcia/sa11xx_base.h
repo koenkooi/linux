@@ -122,4 +122,6 @@ int sa11xx_drv_pcmcia_add_one(struct soc_pcmcia_socket *skt);
 void sa11xx_drv_pcmcia_ops(struct pcmcia_low_level *ops);
 extern int sa11xx_drv_pcmcia_probe(struct device *dev, struct pcmcia_low_level *ops, int first, int nr);
 
+int pcmcia_sharpsl_of_init(struct device *dev);
+
 #endif  /* !defined(_PCMCIA_SA1100_H) */

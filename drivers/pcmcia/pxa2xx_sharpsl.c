@@ -206,7 +206,6 @@ static struct pcmcia_low_level sharpsl_pcmcia_ops = {
 	.nr                     = 0,
 };
 
-#ifndef CONFIG_SA1100_COLLIE
 static void sharpsl_pcmcia_put_device(void *data)
 {
 	put_device(data);
@@ -318,7 +317,6 @@ static int sharpsl_pcmcia_of_parse(struct device *dev)
 
 	return devm_add_action_or_reset(dev, sharpsl_pcmcia_clear_cfg, NULL);
 }
-#endif
 
 #ifdef CONFIG_SA1100_COLLIE
 #include "sa11xx_base.h"
@@ -333,6 +331,18 @@ int pcmcia_collie_init(struct device *dev)
 	}
 
 	return ret;
+}
+
+int pcmcia_sharpsl_of_init(struct device *dev)
+{
+	int ret;
+
+	ret = sharpsl_pcmcia_of_parse(dev);
+	if (ret)
+		return ret;
+
+	return sa11xx_drv_pcmcia_probe(dev, &sharpsl_pcmcia_ops, 0,
+				       sharpsl_cfg->num_devs);
 }
 
 #else

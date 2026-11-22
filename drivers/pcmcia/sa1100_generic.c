@@ -128,9 +128,22 @@ static int (*sa11x0_pcmcia_legacy_hw_init[])(struct device *dev) = {
 
 static const struct of_device_id sa11x0_pcmcia_dt_ids[] = {
 	{ .compatible = "intel,sa1110-pcmcia" },
+#ifdef CONFIG_SA1100_COLLIE
+	{ .compatible = "sharp,scoop-pcmcia" },
+#endif
 	{ }
 };
 MODULE_DEVICE_TABLE(of, sa11x0_pcmcia_dt_ids);
+
+/*
+ * One node carries all SCOOP sockets, which are then added and removed
+ * together the way board code sockets are.
+ */
+static bool sa11x0_pcmcia_is_sharpsl(struct device *dev)
+{
+	return IS_ENABLED(CONFIG_SA1100_COLLIE) &&
+	       of_device_is_compatible(dev->of_node, "sharp,scoop-pcmcia");
+}
 
 /*
  * The socket's identity is its fixed 256 MiB window, not a board-assigned
@@ -181,6 +194,9 @@ static int sa11x0_drv_pcmcia_probe(struct platform_device *pdev)
 	u32 min_io_ns = 0;
 	int nr;
 
+	if (sa11x0_pcmcia_is_sharpsl(dev))
+		return pcmcia_sharpsl_of_init(dev);
+
 	if (dev_of_node(dev)) {
 		struct resource *res;
 
@@ -222,7 +238,8 @@ static void sa11x0_drv_pcmcia_remove(struct platform_device *dev)
 {
 	struct soc_pcmcia_socket *skt;
 
-	if (!dev_of_node(&dev->dev) && dev->id == -1) {
+	if (sa11x0_pcmcia_is_sharpsl(&dev->dev) ||
+	    (!dev_of_node(&dev->dev) && dev->id == -1)) {
 		sa11x0_drv_pcmcia_legacy_remove(dev);
 		return;
 	}
