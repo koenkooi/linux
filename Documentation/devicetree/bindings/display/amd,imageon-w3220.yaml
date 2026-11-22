@@ -4,14 +4,15 @@
 $id: http://devicetree.org/schemas/display/amd,imageon-w3220.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: ATI/AMD Imageon W3220 display controller
+title: ATI/AMD Imageon W100 and W3220 display controllers
 
 maintainers:
   - Koen Kooi <koen@dominion.thruhere.net>
 
 description:
-  The W3220 ("w32xx") is one of the ATI/AMD Imageon family of external
-  display controllers used on several mid-2000s PDAs (HP iPAQ hx4700),
+  The W100 and the W3220 ("w32xx") are members of the ATI/AMD Imageon
+  family of external display controllers used on several mid-2000s PDAs
+  (Sharp Zaurus SL-C7x0 with the W100, HP iPAQ hx4700 with the W3220),
   hanging off a static-memory chip select as a plain memory-mapped 32-bit
   device -- there is no host LCD controller involved at all, this chip
   drives the panel's own parallel RGB interface directly out of its own
@@ -23,9 +24,15 @@ description:
   existing "amd,imageon-<part>" shape for the standalone companion-chip
   side of the same family rather than inventing an unrelated prefix.
 
+  The panel is either powered by board GPIOs listed in this node (the
+  hx4700 W3220 wiring) or is a separate device, such as an LCD timing
+  generator on an SPI bus, linked through the OF graph port.
+
 properties:
   compatible:
-    const: amd,imageon-w3220
+    enum:
+      - amd,imageon-w100
+      - amd,imageon-w3220
 
   reg:
     minItems: 3
@@ -110,18 +117,50 @@ properties:
       The backlight that illuminates the attached panel, switched off
       whenever the display is blanked.
 
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description:
+      Parallel RGB output to the panel or the device that powers it.
+
 required:
   - compatible
   - reg
   - reg-names
-  - reset-gpios
-  - sqn-gpios
-  - lvdd-gpios
-  - avdd-gpios
-  - slin1-gpios
-  - panel-reset-gpios
-  - pc1-gpios
-  - n2v7-gpios
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: amd,imageon-w100
+    then:
+      properties:
+        reg:
+          maxItems: 3
+        reg-names:
+          maxItems: 3
+        sqn-gpios: false
+        lvdd-gpios: false
+        avdd-gpios: false
+        slin1-gpios: false
+        panel-reset-gpios: false
+        pc1-gpios: false
+        n2v7-gpios: false
+        backlight: false
+      required:
+        - port
+    else:
+      properties:
+        port: false
+      required:
+        - reset-gpios
+        - sqn-gpios
+        - lvdd-gpios
+        - avdd-gpios
+        - slin1-gpios
+        - panel-reset-gpios
+        - pc1-gpios
+        - n2v7-gpios
 
 additionalProperties: false
 
@@ -145,4 +184,17 @@ examples:
         pc1-gpios = <&gpio 59 GPIO_ACTIVE_HIGH>;
         n2v7-gpios = <&gpio 112 GPIO_ACTIVE_HIGH>;
         backlight = <&backlight>;
+    };
+
+  - |
+    display@8000000 {
+        compatible = "amd,imageon-w100";
+        reg = <0x08000000 0x10>, <0x08010000 0x2000>, <0x08800000 0x200000>;
+        reg-names = "cfg", "reg", "fb";
+
+        port {
+            w100_out: endpoint {
+                remote-endpoint = <&panel_in>;
+            };
+        };
     };
