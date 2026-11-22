@@ -90,20 +90,24 @@ config DRM_MQ11XX
 	  If M is selected the module will be called mq11xx.
 
 config DRM_W100
-	tristate "DRM support for the ATI Imageon W3220 (HP iPAQ hx4700)"
-	depends on DRM && ARCH_PXA && MMU
+	tristate "DRM support for the ATI Imageon W100 and W3220"
+	depends on DRM && ARCH_PXA && MMU && OF
 	select BACKLIGHT_CLASS_DEVICE
+	select DRM_BRIDGE_CONNECTOR
 	select DRM_CLIENT_SELECTION
+	select DRM_DISPLAY_HELPER
 	select DRM_KMS_HELPER
 	select DRM_GEM_SHMEM_HELPER
+	select DRM_PANEL_BRIDGE
 	select FW_LOADER
 	help
-	  DRM driver for the ATI Imageon W3220 ("w32xx"), the external
-	  display controller on the HP iPAQ hx4700. The PXA27x's own LCD
-	  controller is unwired, this chip drives the Sony panel's parallel
-	  RGB interface itself. It is memory-mapped off a PXA static memory
-	  bank and uses its own 2 MiB on-chip SDRAM as video memory. Two
-	  panel timings are supported: 480x640 and 240x320. The chip's
+	  DRM driver for the ATI Imageon W100 and W3220 ("w32xx") external
+	  display controllers, found on the Sharp Zaurus SL-C7x0 (W100) and
+	  the HP iPAQ hx4700 (W3220). The SoC's own LCD controller is
+	  unwired, the chip drives the panel's parallel RGB interface
+	  itself. It is memory-mapped off a PXA static memory bank and uses
+	  2 MiB of its own SDRAM as video memory. Two panel timings are
+	  supported: 480x640 and 240x320. On the W3220 the chip's
 	  fixed-function video overlay is exposed as a second KMS plane:
 	  planar YUV420/YUV422 with hardware YUV to RGB conversion, 1x to
 	  4x integer upscaling and a colour keyer.
