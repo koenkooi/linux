@@ -134,6 +134,26 @@
 			status = "disabled";
 		};
 
+		/*
+		 * The AC97 controller. A board enables it and adds its codec
+		 * as a child named by AC97 vendor ID, which sound/ac97/bus.c
+		 * matches to the codec it finds in slot "reg".
+		 */
+		ac97: sound@40500000 {
+			compatible = "marvell,pxa250-ac97";
+			reg = <0x40500000 0x1000>;
+			interrupts = <14>;
+			clocks = <&clks CLK_AC97>;
+			clock-names = "AC97CLK";
+			dmas = <&pdma 11 3
+				&pdma 12 3>;
+			dma-names = "rx", "tx";
+			#sound-dai-cells = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		pxa25x_udc: usb@40600000 {
 			compatible = "marvell,pxa250-udc";
 			reg = <0x40600000 0x10000>;
