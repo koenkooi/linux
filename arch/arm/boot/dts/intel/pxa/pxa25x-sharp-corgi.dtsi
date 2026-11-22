@@ -118,25 +118,40 @@
 				  "MIC_BIAS", "", "", "";
 
 		/*
-		 * Headphone outputs unmuted, since a muted output draws
-		 * more current, and the speaker amplifier, jack detect
-		 * pull-up and microphone bias off. No audio driver is
-		 * described here.
+		 * The jack detect pull-up is an output that no driver
+		 * sets, so it is held off.
 		 */
-		headphone-unmute-hog {
+		akin-pullup-hog {
 			gpio-hog;
-			gpios = <3 GPIO_ACTIVE_HIGH>, <4 GPIO_ACTIVE_HIGH>;
-			output-high;
-			line-name = "MUTE";
-		};
-
-		audio-off-hog {
-			gpio-hog;
-			gpios = <5 GPIO_ACTIVE_HIGH>, <6 GPIO_ACTIVE_HIGH>,
-				<8 GPIO_ACTIVE_HIGH>;
+			gpios = <5 GPIO_ACTIVE_HIGH>;
 			output-low;
-			line-name = "AUDIO_OFF";
+			line-name = "AKIN_PULLUP";
 		};
+	};
+
+	/*
+	 * No board line switches the codec rails, and no source gives
+	 * their voltage.
+	 */
+	audio_vcc: regulator-audio-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "AUDIO_VCC";
+		regulator-always-on;
+	};
+
+	/*
+	 * MUTE_L and MUTE_R on the SCOOP mute the headphone outputs when
+	 * low; APM_ON enables the speaker amplifier and MIC_BIAS the
+	 * external microphone bias when high.
+	 */
+	sound {
+		compatible = "sharp,corgi-audio";
+		cpu-dai = <&i2s>;
+		audio-codec = <&wm8731>;
+		speaker-gpios = <&scoop 6 GPIO_ACTIVE_HIGH>;
+		mute-gpios = <&scoop 3 GPIO_ACTIVE_LOW>,
+			     <&scoop 4 GPIO_ACTIVE_LOW>;
+		mic-gpios = <&scoop 8 GPIO_ACTIVE_HIGH>;
 	};
 
 	sd_vmmc: regulator-sd-vmmc {
@@ -467,6 +482,12 @@
 	status = "okay";
 };
 
+&i2s {
+	pinctrl-0 = <&i2s_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
 &mmc0 {
 	pinctrl-0 = <&mmc_pins>;
 	pinctrl-names = "default";
@@ -490,6 +511,20 @@
 	pinctrl-names = "default";
 	pullup-gpios = <&gpio 45 GPIO_ACTIVE_HIGH>;
 	status = "okay";
+};
+
+&pxai2c1 {
+	status = "okay";
+
+	wm8731: audio-codec@1b {
+		compatible = "wlf,wm8731";
+		reg = <0x1b>;
+		#sound-dai-cells = <0>;
+		AVDD-supply = <&audio_vcc>;
+		HPVDD-supply = <&audio_vcc>;
+		DBVDD-supply = <&audio_vcc>;
+		DCVDD-supply = <&audio_vcc>;
+	};
 };
 
 /*
@@ -702,6 +737,38 @@
 	bat_cover_pins: bat-cover-pins {
 		groups = "P11";
 		function = "gpio_in";
+	};
+
+	/* The outputs are driven low in sleep, as the board code set them. */
+	i2s_pins: i2s-pins {
+		i2s-bitclk-pins {
+			groups = "P28";
+			function = "I2S_BITCLK_OUT";
+			low-power-disable;
+		};
+
+		i2s-sdata-in-pins {
+			groups = "P29";
+			function = "I2S_SDATA_IN";
+		};
+
+		i2s-sdata-out-pins {
+			groups = "P30";
+			function = "I2S_SDATA_OUT";
+			low-power-disable;
+		};
+
+		i2s-sync-pins {
+			groups = "P31";
+			function = "I2S_SYNC";
+			low-power-disable;
+		};
+
+		i2s-sysclk-pins {
+			groups = "P32";
+			function = "I2S_SYSCLK";
+			low-power-disable;
+		};
 	};
 
 	headphone_pins: headphone-pins {
