@@ -46,6 +46,17 @@ config SND_PXA2XX_SOC_SPITZ
 	  Say Y if you want to add support for SoC audio on Sharp
 	  Zaurus SL-Cxx00 models (Spitz, Borzoi and Akita).
 
+config SND_PXA2XX_SOC_CORGI
+	tristate "SoC Audio support for Sharp Zaurus SL-C7x0 and SL-5600"
+	depends on SND_PXA2XX_SOC && ARCH_PXA && I2C && OF
+	select SND_PXA2XX_SOC_I2S
+	select SND_SOC_WM8731_I2C
+	help
+	  Say Y if you want to add support for SoC audio on the Sharp
+	  Zaurus SL-C700, SL-C750, SL-C760 and SL-C860 (corgi, shepherd,
+	  husky) and the SL-5600 (poodle), with a WM8731 codec on I2C and
+	  the PXA I2S controller.
+
 config SND_PXA2XX_SOC_H2200
 	tristate "SoC Audio support for HP iPAQ h2200"
 	depends on SND_PXA2XX_SOC && ARCH_PXA && I2C
