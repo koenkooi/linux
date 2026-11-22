@@ -7,9 +7,11 @@
  * exactly one bit per pin (a boolean "alt function enabled", not a 2-bit
  * mux-select field like PXA's GAFRn_x), paired with one bit per pin in GPDR
  * @ 0x90040004 for direction. 28 pins (P0-P27); bits 28-31 of both registers
- * are reserved. There is no PGSR-equivalent sleep-state register anywhere in
- * this block, so unlike pinctrl-pxa2xx.c this driver implements no
- * pinconf_ops at all -- there is nothing for one to configure.
+ * are reserved. The sleep levels of the output pins are PGSR in the power
+ * manager, which is the optional third register window; with it the driver
+ * takes low-power-enable/-disable, as pinctrl-pxa2xx.c does. The sleep
+ * direction of the PPC pins (PSDR) belongs to the PPC block and is not
+ * handled here.
  *
  * Most SA-1100 pins have exactly one fixed alternate peripheral function,
  * so most pins carry a single named function besides "gpio_in"/"gpio_out".
@@ -46,6 +48,7 @@
 #include <linux/spinlock.h>
 #include <linux/string.h>
 
+#include <linux/pinctrl/pinconf.h>
 #include <linux/pinctrl/pinconf-generic.h>
 #include <linux/pinctrl/pinctrl.h>
 #include <linux/pinctrl/pinmux.h>
@@ -150,6 +153,7 @@ struct sa1100_pinctrl {
 	spinlock_t lock;	/* serialises GAFR/GPDR read-modify-write */
 	void __iomem *gafr;
 	void __iomem *gpdr;
+	void __iomem *pgsr;
 	struct device *dev;
 	struct pinctrl_desc desc;
 	struct pinctrl_dev *pctl_dev;
@@ -290,15 +294,84 @@ static const struct pinmux_ops sa1100_pinmux_ops = {
 	.set_mux		= sa1100_pmx_set_mux,
 };
 
+static int sa1100_pconf_get(struct pinctrl_dev *pctldev, unsigned int pin,
+			    unsigned long *config)
+{
+	struct sa1100_pinctrl *pctl = pinctrl_dev_get_drvdata(pctldev);
+	u32 val;
+
+	if (!pctl->pgsr ||
+	    pinconf_to_config_param(*config) != PIN_CONFIG_MODE_LOW_POWER)
+		return -ENOTSUPP;
+
+	val = readl_relaxed(pctl->pgsr) & BIT(pin);
+	*config = pinconf_to_config_packed(PIN_CONFIG_MODE_LOW_POWER, !!val);
+
+	return 0;
+}
+
+static int sa1100_pconf_set(struct pinctrl_dev *pctldev, unsigned int pin,
+			    unsigned long *configs, unsigned int num_configs)
+{
+	struct sa1100_pinctrl *pctl = pinctrl_dev_get_drvdata(pctldev);
+	unsigned long flags;
+	unsigned int i;
+	u32 val;
+
+	if (!pctl->pgsr) {
+		dev_err(pctl->dev, "no PGSR window, cannot set sleep level of P%u\n",
+			pin);
+		return -ENOTSUPP;
+	}
+
+	for (i = 0; i < num_configs; i++) {
+		if (pinconf_to_config_param(configs[i]) != PIN_CONFIG_MODE_LOW_POWER)
+			return -ENOTSUPP;
+
+		spin_lock_irqsave(&pctl->lock, flags);
+		val = readl_relaxed(pctl->pgsr);
+		if (pinconf_to_config_argument(configs[i]))
+			val |= BIT(pin);
+		else
+			val &= ~BIT(pin);
+		writel_relaxed(val, pctl->pgsr);
+		spin_unlock_irqrestore(&pctl->lock, flags);
+	}
+
+	return 0;
+}
+
+/* Every group holds exactly one pin, named after it. */
+static int sa1100_pconf_group_get(struct pinctrl_dev *pctldev,
+				  unsigned int group, unsigned long *config)
+{
+	struct sa1100_pinctrl *pctl = pinctrl_dev_get_drvdata(pctldev);
+
+	return sa1100_pconf_get(pctldev, pctl->groups[group].pins[0], config);
+}
+
+static int sa1100_pconf_group_set(struct pinctrl_dev *pctldev,
+				  unsigned int group, unsigned long *configs,
+				  unsigned int num_configs)
+{
+	struct sa1100_pinctrl *pctl = pinctrl_dev_get_drvdata(pctldev);
+
+	return sa1100_pconf_set(pctldev, pctl->groups[group].pins[0],
+				configs, num_configs);
+}
+
+static const struct pinconf_ops sa1100_pconf_ops = {
+	.pin_config_get		= sa1100_pconf_get,
+	.pin_config_set		= sa1100_pconf_set,
+	.pin_config_group_get	= sa1100_pconf_group_get,
+	.pin_config_group_set	= sa1100_pconf_group_set,
+	.is_generic		= true,
+};
+
 static struct pinctrl_desc sa1100_pinctrl_desc = {
 	.pctlops	= &sa1100_pctrl_ops,
 	.pmxops		= &sa1100_pinmux_ops,
-	/*
-	 * No .confops: there is no PGSR-equivalent sleep-state register
-	 * anywhere in this 8-register block (GPLR/GPDR/GPSR/GPCR/GRER/GFER/
-	 * GEDR/GAFR and nothing else), so there is no PIN_CONFIG_* parameter
-	 * this driver could implement.
-	 */
+	.confops	= &sa1100_pconf_ops,
 };
 
 static const struct pinfunction *
@@ -447,6 +520,15 @@ static int sa1100_pinctrl_probe(struct platform_device *pdev)
 	pctl->gpdr = devm_ioremap(&pdev->dev, res->start, resource_size(res));
 	if (!pctl->gpdr)
 		return -ENOMEM;
+
+	/* PGSR is a power manager register that board code also writes. */
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pgsr");
+	if (res) {
+		pctl->pgsr = devm_ioremap(&pdev->dev, res->start,
+					  resource_size(res));
+		if (!pctl->pgsr)
+			return -ENOMEM;
+	}
 
 	pctl->dev = &pdev->dev;
 	spin_lock_init(&pctl->lock);
