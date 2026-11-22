@@ -48,11 +48,20 @@ config ASSABET_NEPONSET
 config SA1100_COLLIE
 	bool "Sharp Zaurus SL5500"
 	# FIXME: select ARM_SA11x0_CPUFREQ
+	select GPIO_SA1100_PPC
+	select MEMORY
+	select PINCTRL
+	select PINCTRL_SA1100
+	select SA1110_SMC
 	select SHARP_LOCOMO
 	select SHARP_PARAM
 	select SHARP_SCOOP
+	select USE_OF
 	help
-	  Say Y here to support the Sharp Zaurus SL5500 PDAs.
+	  Say Y here to support the Sharp Zaurus SL5500 PDAs. The kernel
+	  boots either from the boot loader's ATAGs with the legacy board
+	  code, or with a devicetree blob whose root compatible is
+	  "sharp,collie".
 
 config SA1100_H3600
 	bool "Compaq iPAQ H3600/H3700"
