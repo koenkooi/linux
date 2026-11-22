@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/adc/maxim,max1111.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Maxim MAX1110, MAX1111, MAX1112 and MAX1113 8-bit ADCs
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  Low-power, multichannel, serial 8-bit ADCs with an SPI-compatible
+  interface. The MAX1110 and MAX1112 have eight single-ended inputs, the
+  MAX1111 and MAX1113 four. The MAX1110 and MAX1111 have an internal
+  2.048 V reference, the MAX1112 and MAX1113 an internal 4.096 V
+  reference; an external reference on REFIN overrides it.
+
+  The channel number used in io-channels specifiers is the value of the
+  channel select field of the control byte: SEL2..SEL0 on the eight-input
+  parts, SEL2..SEL1 on the four-input parts (SEL0 is ignored there).
+
+properties:
+  compatible:
+    enum:
+      - maxim,max1110
+      - maxim,max1111
+      - maxim,max1112
+      - maxim,max1113
+
+  reg:
+    maxItems: 1
+
+  vref-supply:
+    description:
+      External reference on REFIN. Without it the internal reference of
+      the part sets the input scale.
+
+  "#io-channel-cells":
+    const: 1
+
+required:
+  - compatible
+  - reg
+
+allOf:
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        adc@2 {
+            compatible = "maxim,max1111";
+            reg = <2>;
+            spi-max-frequency = <450000>;
+            #io-channel-cells = <1>;
+        };
+    };
+...
