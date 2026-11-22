@@ -401,6 +401,23 @@ config DRM_PANEL_INNOLUX_P079ZCA
 	  24 bit RGB per pixel. It provides a MIPI DSI interface to
 	  the host and has a built-in LED backlight.
 
+config DRM_PANEL_SHARP_LOCOMO
+	tristate "Sharp LoCoMo TFT panel"
+	depends on OF
+	depends on GPIOLIB
+	depends on BACKLIGHT_CLASS_DEVICE
+	depends on IIO
+	depends on MFD_SHARP_LOCOMO
+	select VIDEOMODE_HELPERS
+	help
+	  DRM panel driver for the TFT panel powered through the Sharp
+	  LoCoMo companion chip, as fitted to the Sharp Zaurus SL-5500 and
+	  SL-5600. The driver runs the panel's supply and charge pump
+	  sequence and sets its common electrode voltage through a DAC;
+	  the timings come from the devicetree.
+
+	  If M is selected the module will be called panel-sharp-locomo.
+
 config DRM_PANEL_IPAQ_H3800
 	tristate "HP iPAQ h3800 320x240 TFT panel"
 	depends on OF
