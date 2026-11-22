@@ -119,6 +119,15 @@
 		};
 
 		/*
+		 * PMCR to PCFR only: PPCR and PGSR, right after PCFR, are
+		 * part of the clock and pinctrl nodes.
+		 */
+		pm: power-management@90020000 {
+			compatible = "intel,sa1110-pm", "intel,sa1100-pm";
+			reg = <0x90020000 0x14>;
+		};
+
+		/*
 		 * PPCR of the power manager and TUCR of the reset controller,
 		 * the only two clock controls of the chip, each a single word
 		 * in a block that has other owners.
