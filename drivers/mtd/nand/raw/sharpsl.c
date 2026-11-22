@@ -14,6 +14,8 @@
 #include <linux/mtd/partitions.h>
 #include <linux/mtd/sharpsl.h>
 #include <linux/interrupt.h>
+#include <linux/mod_devicetable.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/io.h>
 
@@ -22,6 +24,7 @@ struct sharpsl_nand {
 	struct nand_chip	chip;
 
 	void __iomem		*io;
+	struct device_node	*flash_np;
 };
 
 static inline struct sharpsl_nand *mtd_to_sharpsl(struct mtd_info *mtd)
@@ -114,6 +117,28 @@ static const struct nand_controller_ops sharpsl_ops = {
 	.attach_chip = sharpsl_attach_chip,
 };
 
+static u8 sharpsl_scan_ff_pattern[] = { 0xff, 0xff };
+
+/* Bad block marker of the boot loader and the vendor FTL. */
+static struct nand_bbt_descr sharpsl_default_bbt = {
+	.options = 0,
+	.offs = 4,
+	.len = 2,
+	.pattern = sharpsl_scan_ff_pattern,
+};
+
+static const char * const sharpsl_default_parsers[] = {
+	"cmdlinepart",
+	"ofpart",
+	"sharpslpart",
+	NULL,
+};
+
+static const struct sharpsl_nand_platform_data sharpsl_default_data = {
+	.badblock_pattern = &sharpsl_default_bbt,
+	.part_parsers = sharpsl_default_parsers,
+};
+
 /*
  * Main initialization routine
  */
@@ -124,11 +149,16 @@ static int sharpsl_nand_probe(struct platform_device *pdev)
 	struct resource *r;
 	int err = 0;
 	struct sharpsl_nand *sharpsl;
-	struct sharpsl_nand_platform_data *data = dev_get_platdata(&pdev->dev);
+	const struct sharpsl_nand_platform_data *data = dev_get_platdata(&pdev->dev);
+	struct device_node *flash_np = NULL;
 
 	if (!data) {
-		dev_err(&pdev->dev, "no platform data!\n");
-		return -EINVAL;
+		if (!pdev->dev.of_node) {
+			dev_err(&pdev->dev, "no platform data!\n");
+			return -EINVAL;
+		}
+		data = &sharpsl_default_data;
+		flash_np = of_get_next_available_child(pdev->dev.of_node, NULL);
 	}
 
 	/* Allocate memory for MTD device structure and private data */
@@ -162,6 +192,9 @@ static int sharpsl_nand_probe(struct platform_device *pdev)
 	mtd = nand_to_mtd(this);
 	mtd->dev.parent = &pdev->dev;
 	mtd_set_ooblayout(mtd, data->ecc_layout);
+	if (flash_np)
+		nand_set_flash_node(this, flash_np);
+	sharpsl->flash_np = flash_np;
 
 	platform_set_drvdata(pdev, sharpsl);
 
@@ -204,6 +237,7 @@ err_scan:
 err_ioremap:
 err_get_res:
 	kfree(sharpsl);
+	of_node_put(flash_np);
 	return err;
 }
 
@@ -224,14 +258,22 @@ static void sharpsl_nand_remove(struct platform_device *pdev)
 	nand_cleanup(chip);
 
 	iounmap(sharpsl->io);
+	of_node_put(sharpsl->flash_np);
 
 	/* Free the driver's structure */
 	kfree(sharpsl);
 }
 
+static const struct of_device_id sharpsl_nand_of_match[] = {
+	{ .compatible = "sharp,sharpsl-nand" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, sharpsl_nand_of_match);
+
 static struct platform_driver sharpsl_nand_driver = {
 	.driver = {
 		.name	= "sharpsl-nand",
+		.of_match_table = sharpsl_nand_of_match,
 	},
 	.probe		= sharpsl_nand_probe,
 	.remove		= sharpsl_nand_remove,
