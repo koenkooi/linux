@@ -75,6 +75,15 @@
 			clocks = <&clks CLK_NONE>;
 		};
 
+		/*
+		 * PMCR to PCFR only: PGSR0-2, right after PCFR, are part of
+		 * the pinctrl node.
+		 */
+		pm: power-management@40f00000 {
+			compatible = "marvell,pxa250-pm";
+			reg = <0x40f00000 0x20>;
+		};
+
 		pwm0: pwm@40b00000 {
 			compatible = "marvell,pxa250-pwm";
 			reg = <0x40b00000 0x10>;
