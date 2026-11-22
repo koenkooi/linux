@@ -1176,6 +1176,21 @@ config DRM_PANEL_SHARP_LQ079L1SX01
 	  To compile this driver as a module, choose M here: the module
 	  will be called panel-sharp-lq079l1sx01.
 
+config DRM_PANEL_SHARP_CORGI
+	tristate "Sharp SL-C7x0 LCD timing generator and panel"
+	depends on OF && SPI
+	depends on ARCH_PXA || COMPILE_TEST
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_KMS_HELPER
+	help
+	  Say Y here to enable the LCD timing generator of the Sharp Zaurus
+	  SL-C700/C750/C760/C860, which powers the 480x640 panel, selects
+	  VGA or QVGA scanning and controls the backlight over SPI. It is
+	  exposed as a DRM bridge with a backlight device.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called panel-sharp-corgi.
+
 config DRM_PANEL_SHARP_LQ101R1SX01
 	tristate "Sharp LQ101R1SX01 panel"
 	depends on OF
