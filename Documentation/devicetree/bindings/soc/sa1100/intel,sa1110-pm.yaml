@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/sa1100/intel,sa1110-pm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Intel SA-1110 power manager
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description:
+  The power manager of the SA-1100 and SA-1110 controls how the SoC enters
+  and leaves sleep. Its first five registers are the control register
+  PMCR, the status and scratch-pad registers PSSR and PSPR, the wake-up
+  enable register PWER and the general configuration register PCFR. The
+  registers that follow, PPCR (the core clock) and PGSR (the GPIO sleep
+  levels), belong to the clock and pin controller nodes.
+
+properties:
+  compatible:
+    items:
+      - const: intel,sa1110-pm
+      - const: intel,sa1100-pm
+
+  reg:
+    maxItems: 1
+    description: PMCR to PCFR, 0x14 bytes, ending before PPCR.
+
+  intel,stop-oscillator-in-sleep:
+    type: boolean
+    description:
+      Stop the 3.6864 MHz oscillator while the SoC is in sleep (PCFR.OPDE).
+      Set this when nothing on the board needs the 3.6864 MHz clock during
+      sleep.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    power-management@90020000 {
+        compatible = "intel,sa1110-pm", "intel,sa1100-pm";
+        reg = <0x90020000 0x14>;
+        intel,stop-oscillator-in-sleep;
+    };
+...
