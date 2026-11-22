@@ -260,6 +260,19 @@ config BATTERY_COLLIE
 	  Say Y to enable support for the battery on the Sharp Zaurus
 	  SL-5500 (collie) models.
 
+config BATTERY_SHARPSL
+	tristate "Sharp SL series battery charge control"
+	depends on ARCH_PXA || ARCH_SA1100 || COMPILE_TEST
+	depends on GPIOLIB && IIO && OF
+	help
+	  Say Y to enable charge control and monitoring of the main
+	  battery of Sharp SL series handhelds described in devicetree.
+	  The driver switches the charger on and off from the AC state,
+	  the charge-complete signal and the cell voltage and temperature.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called sharpsl_battery.
+
 config BATTERY_INGENIC
 	tristate "Ingenic JZ47xx SoCs battery driver"
 	depends on MIPS || COMPILE_TEST
