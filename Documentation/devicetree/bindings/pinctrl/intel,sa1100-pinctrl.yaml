@@ -18,11 +18,14 @@ description: >-
   one fixed alternate function, so no per-pin multi-way function selection
   exists on this silicon.
 
-  No PIN_CONFIG_* parameter of any kind is supported: the eight registers
-  at this block's fixed offset (GPLR/GPDR/GPSR/GPCR/GRER/GFER/GEDR/GAFR)
-  are all there is -- unlike PXA's equivalent block, there is no
-  PGSR-style sleep-state register anywhere in it. In particular there is
-  no "low-power-mode" property on this binding.
+  The level an output pin is driven to in sleep mode is set in PGSR, a
+  register of the power manager, given as the optional third register
+  window. With it, a pin node takes low-power-enable (high in sleep) or
+  low-power-disable (low in sleep); the usual place is the "sleep" state
+  of a consumer or of the pin controller's own hog. Inputs are not
+  affected by PGSR. The sleep direction of the peripheral pin controller
+  pins (PSDR) is not part of this block and is left as the boot firmware
+  set it.
 
   P21 and P22's several named functions below all share one GAFR bit
   each -- which real pad function a board actually gets is selected by
@@ -39,17 +42,24 @@ properties:
 
   reg:
     minItems: 2
-    maxItems: 2
+    items:
+      - description: GAFR
+      - description: GPDR
+      - description: PGSR, in the power manager
 
   reg-names:
+    minItems: 2
     items:
       - const: gafr
       - const: gpdr
+      - const: pgsr
 
 patternProperties:
   "-pins$":
     type: object
-    $ref: pinmux-node.yaml#
+    allOf:
+      - $ref: pincfg-node.yaml#
+      - $ref: pinmux-node.yaml#
     additionalProperties: false
 
     properties:
@@ -65,9 +75,24 @@ patternProperties:
                UART_SCLK3, MCP_CLK, TIC_ACK, MBGNT, TREQA, MBREQ, TREQB,
                1Hz, RCLK, 32_768kHz]
 
+      low-power-enable:
+        description:
+          Drive the pins high in sleep mode, if they are outputs.
+
+      low-power-disable:
+        description:
+          Drive the pins low in sleep mode, if they are outputs.
+
     required:
       - pins
-      - function
+
+    anyOf:
+      - required:
+          - function
+      - required:
+          - low-power-enable
+      - required:
+          - low-power-disable
 
 required:
   - compatible
@@ -80,12 +105,17 @@ examples:
   - |
     pinctrl@9004001c {
         compatible = "intel,sa1110-pinctrl", "intel,sa1100-pinctrl";
-        reg = <0x9004001c 0x4>, <0x90040004 0x4>;
-        reg-names = "gafr", "gpdr";
+        reg = <0x9004001c 0x4>, <0x90040004 0x4>, <0x90020018 0x4>;
+        reg-names = "gafr", "gpdr", "pgsr";
 
         lcd-data-pins {
             pins = "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9";
             function = "LDD";
+        };
+
+        remocon-sleep-pins {
+            pins = "P18";
+            low-power-enable;
         };
     };
 
