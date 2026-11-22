@@ -29,8 +29,10 @@
 #include <linux/slab.h>
 #include <linux/kthread.h>
 #include <linux/mfd/ucb1x00.h>
+#include <linux/gpio/consumer.h>
+#include <linux/input/touchscreen.h>
+#include <linux/of.h>
 
-#include <mach/collie.h>
 #include <asm/mach-types.h>
 
 
@@ -47,7 +49,22 @@ struct ucb1x00_ts {
 	u16			y_res;
 
 	unsigned int		adcsync:1;
+	/* external pressure circuit, selected by the TBL_CHK line */
+	bool			ext_pressure;
+	struct gpio_desc	*tbl_chk;
+	struct device_node	*np;
+	struct touchscreen_properties prop;
 };
+
+static void ucb1x00_ts_tbl_chk(struct ucb1x00_ts *ts, int on)
+{
+	if (ts->tbl_chk)
+		gpiod_set_value_cansleep(ts->tbl_chk, on);
+	else if (on)
+		ucb1x00_io_write(ts->ucb, UCB_IO_1, 0);
+	else
+		ucb1x00_io_write(ts->ucb, 0, UCB_IO_1);
+}
 
 static int adcsync;
 
@@ -55,8 +72,12 @@ static inline void ucb1x00_ts_evt_add(struct ucb1x00_ts *ts, u16 pressure, u16 x
 {
 	struct input_dev *idev = ts->idev;
 
-	input_report_abs(idev, ABS_X, x);
-	input_report_abs(idev, ABS_Y, y);
+	if (ts->np) {
+		touchscreen_report_pos(idev, &ts->prop, x, y, false);
+	} else {
+		input_report_abs(idev, ABS_X, x);
+		input_report_abs(idev, ABS_Y, y);
+	}
 	input_report_abs(idev, ABS_PRESSURE, pressure);
 	input_report_key(idev, BTN_TOUCH, 1);
 	input_sync(idev);
@@ -88,8 +109,8 @@ static inline void ucb1x00_ts_mode_int(struct ucb1x00_ts *ts)
  */
 static inline unsigned int ucb1x00_ts_read_pressure(struct ucb1x00_ts *ts)
 {
-	if (machine_is_collie()) {
-		ucb1x00_io_write(ts->ucb, COLLIE_TC35143_GPIO_TBL_CHK, 0);
+	if (ts->ext_pressure) {
+		ucb1x00_ts_tbl_chk(ts, 1);
 		ucb1x00_reg_write(ts->ucb, UCB_TS_CR,
 				  UCB_TS_CR_TSPX_POW | UCB_TS_CR_TSMX_POW |
 				  UCB_TS_CR_MODE_POS | UCB_TS_CR_BIAS_ENA);
@@ -115,8 +136,8 @@ static inline unsigned int ucb1x00_ts_read_pressure(struct ucb1x00_ts *ts)
  */
 static inline unsigned int ucb1x00_ts_read_xpos(struct ucb1x00_ts *ts)
 {
-	if (machine_is_collie())
-		ucb1x00_io_write(ts->ucb, 0, COLLIE_TC35143_GPIO_TBL_CHK);
+	if (ts->ext_pressure)
+		ucb1x00_ts_tbl_chk(ts, 0);
 	else {
 		ucb1x00_reg_write(ts->ucb, UCB_TS_CR,
 				  UCB_TS_CR_TSMX_GND | UCB_TS_CR_TSPX_POW |
@@ -142,8 +163,8 @@ static inline unsigned int ucb1x00_ts_read_xpos(struct ucb1x00_ts *ts)
  */
 static inline unsigned int ucb1x00_ts_read_ypos(struct ucb1x00_ts *ts)
 {
-	if (machine_is_collie())
-		ucb1x00_io_write(ts->ucb, 0, COLLIE_TC35143_GPIO_TBL_CHK);
+	if (ts->ext_pressure)
+		ucb1x00_ts_tbl_chk(ts, 0);
 	else {
 		ucb1x00_reg_write(ts->ucb, UCB_TS_CR,
 				  UCB_TS_CR_TSMY_GND | UCB_TS_CR_TSPY_POW |
@@ -190,7 +211,7 @@ static inline int ucb1x00_ts_pen_down(struct ucb1x00_ts *ts)
 {
 	unsigned int val = ucb1x00_reg_read(ts->ucb, UCB_TS_CR);
 
-	if (machine_is_collie())
+	if (ts->ext_pressure)
 		return (!(val & (UCB_TS_CR_TSPX_LOW)));
 	else
 		return (val & (UCB_TS_CR_TSPX_LOW | UCB_TS_CR_TSMX_LOW));
@@ -306,7 +327,7 @@ static int ucb1x00_ts_open(struct input_dev *idev)
 
 	BUG_ON(ts->rtask);
 
-	if (machine_is_collie())
+	if (ts->ext_pressure)
 		flags = IRQF_TRIGGER_RISING;
 	else
 		flags = IRQF_TRIGGER_FALLING;
@@ -359,19 +380,68 @@ static void ucb1x00_ts_close(struct input_dev *idev)
 
 
 /*
+ * touchscreen_parse_properties() reads the parent device of the input
+ * device, which is the codec class device, not the touchscreen node.
+ */
+static void ucb1x00_ts_parse_properties(struct ucb1x00_ts *ts,
+					struct device_node *np)
+{
+	struct input_dev *idev = ts->idev;
+	u32 val;
+
+	if (!of_property_read_u32(np, "touchscreen-size-x", &val) && val)
+		input_set_abs_params(idev, ABS_X, 0, val - 1, 0, 0);
+	if (!of_property_read_u32(np, "touchscreen-size-y", &val) && val)
+		input_set_abs_params(idev, ABS_Y, 0, val - 1, 0, 0);
+
+	ts->prop.max_x = input_abs_get_max(idev, ABS_X);
+	ts->prop.max_y = input_abs_get_max(idev, ABS_Y);
+	ts->prop.invert_x = of_property_read_bool(np, "touchscreen-inverted-x");
+	ts->prop.invert_y = of_property_read_bool(np, "touchscreen-inverted-y");
+	ts->prop.swap_x_y = of_property_read_bool(np, "touchscreen-swapped-x-y");
+	if (ts->prop.swap_x_y)
+		swap(idev->absinfo[ABS_X], idev->absinfo[ABS_Y]);
+}
+
+/*
  * Initialisation.
  */
 static int ucb1x00_ts_add(struct ucb1x00_dev *dev)
 {
+	struct device_node *np = dev_of_node(&dev->ucb->mcp->attached_device);
+	struct device_node *tsnp = NULL;
 	struct ucb1x00_ts *ts;
 	struct input_dev *idev;
 	int err;
+
+	/* On a devicetree system the touchscreen exists only if described. */
+	if (np) {
+		tsnp = of_get_available_child_by_name(np, "touchscreen");
+		if (!tsnp)
+			return -ENODEV;
+	}
 
 	ts = kzalloc_obj(struct ucb1x00_ts);
 	idev = input_allocate_device();
 	if (!ts || !idev) {
 		err = -ENOMEM;
 		goto fail;
+	}
+
+	ts->np = tsnp;
+	if (tsnp) {
+		ts->tbl_chk = fwnode_gpiod_get_index(of_fwnode_handle(tsnp),
+						     "sharp,tbl-chk", 0,
+						     GPIOD_OUT_LOW, "tbl-chk");
+		if (IS_ERR(ts->tbl_chk)) {
+			err = PTR_ERR(ts->tbl_chk);
+			ts->tbl_chk = NULL;
+			if (err != -ENOENT)
+				goto fail;
+		}
+		ts->ext_pressure = !!ts->tbl_chk;
+	} else {
+		ts->ext_pressure = machine_is_collie();
 	}
 
 	ts->ucb = dev->ucb;
@@ -399,6 +469,9 @@ static int ucb1x00_ts_add(struct ucb1x00_dev *dev)
 	input_set_abs_params(idev, ABS_Y, 0, ts->y_res, 0, 0);
 	input_set_abs_params(idev, ABS_PRESSURE, 0, 0, 0, 0);
 
+	if (tsnp)
+		ucb1x00_ts_parse_properties(ts, tsnp);
+
 	err = input_register_device(idev);
 	if (err)
 		goto fail;
@@ -409,7 +482,10 @@ static int ucb1x00_ts_add(struct ucb1x00_dev *dev)
 
  fail:
 	input_free_device(idev);
+	if (ts && ts->tbl_chk)
+		gpiod_put(ts->tbl_chk);
 	kfree(ts);
+	of_node_put(tsnp);
 	return err;
 }
 
@@ -418,6 +494,9 @@ static void ucb1x00_ts_remove(struct ucb1x00_dev *dev)
 	struct ucb1x00_ts *ts = dev->priv;
 
 	input_unregister_device(ts->idev);
+	if (ts->tbl_chk)
+		gpiod_put(ts->tbl_chk);
+	of_node_put(ts->np);
 	kfree(ts);
 }
 
