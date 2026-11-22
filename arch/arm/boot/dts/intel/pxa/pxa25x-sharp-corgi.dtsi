@@ -1,0 +1,778 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Common device tree for the Sharp Zaurus SL-C700 (corgi), SL-C750
+ * (shepherd), SL-C760 (husky) and SL-C860 handhelds.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
+#include "pxa25x.dtsi"
+
+/ {
+	chosen {
+		bootargs = "console=ttyS0,115200n8 console=tty1";
+		stdout-path = "serial0:115200n8";
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Calibration records the boot loader leaves in RAM. The
+		 * region stays mapped: the kernel does not boot with the first
+		 * page of RAM removed from its linear mapping.
+		 */
+		nvram@a0000a00 {
+			compatible = "sharp,sl-bootloader-param", "nvmem-rmem";
+			reg = <0xa0000a00 0x40>;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				param_comadj: comadj@0 {
+					reg = <0x0 0x8>;
+				};
+
+				param_phadadj: phadadj@38 {
+					reg = <0x38 0x8>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * NOR boot ROM on nCS0. Only the area after the boot loader is
+	 * exposed, read-only, so it cannot be overwritten. It is mapped as ROM
+	 * because no source names the part.
+	 */
+	flash@0 {
+		compatible = "mtd-rom";
+		reg = <0x00000000 0x00800000>;
+		bank-width = <2>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@120000 {
+				label = "Boot PROM Filesystem";
+				reg = <0x00120000 0x006e0000>;
+				read-only;
+			};
+		};
+	};
+
+	nand_controller: nand-controller@c000000 {
+		compatible = "sharp,sharpsl-nand";
+		reg = <0x0c000000 0x1000>;
+		pinctrl-0 = <&nand_pins>;
+		pinctrl-names = "default";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		nand: nand@0 {
+			reg = <0>;
+		};
+	};
+
+	/*
+	 * ATI Imageon W100 on nCS2 with 2 MiB of external SDRAM. The
+	 * chip-select timing is left as the boot loader programmed it.
+	 */
+	display@8000000 {
+		compatible = "amd,imageon-w100";
+		reg = <0x08000000 0x10>, <0x08010000 0x2000>,
+		      <0x08800000 0x200000>;
+		reg-names = "cfg", "reg", "fb";
+		pinctrl-0 = <&w100_pins>;
+		pinctrl-names = "default";
+
+		port {
+			w100_out: endpoint {
+				remote-endpoint = <&panel_in>;
+			};
+		};
+	};
+
+	/*
+	 * SCOOP on nCS4. Offset n is SCOOP port PA(n + 11). The PCMCIA
+	 * part of the chip is not described.
+	 */
+	scoop: gpio@10800000 {
+		compatible = "sharp,scoop";
+		reg = <0x10800000 0x1000>;
+		pinctrl-0 = <&scoop_pins>;
+		pinctrl-names = "default";
+		gpio-controller;
+		#gpio-cells = <2>;
+		ngpios = <12>;
+		gpio-line-names = "LED_GREEN", "SWA", "SWB", "MUTE_L", "MUTE_R",
+				  "AKIN_PULLUP", "APM_ON", "BACKLIGHT_CONT",
+				  "MIC_BIAS", "", "", "";
+
+		/*
+		 * Headphone outputs unmuted, since a muted output draws
+		 * more current, and the speaker amplifier, jack detect
+		 * pull-up and microphone bias off. No audio driver is
+		 * described here.
+		 */
+		headphone-unmute-hog {
+			gpio-hog;
+			gpios = <3 GPIO_ACTIVE_HIGH>, <4 GPIO_ACTIVE_HIGH>;
+			output-high;
+			line-name = "MUTE";
+		};
+
+		audio-off-hog {
+			gpio-hog;
+			gpios = <5 GPIO_ACTIVE_HIGH>, <6 GPIO_ACTIVE_HIGH>,
+				<8 GPIO_ACTIVE_HIGH>;
+			output-low;
+			line-name = "AUDIO_OFF";
+		};
+	};
+
+	sd_vmmc: regulator-sd-vmmc {
+		compatible = "regulator-fixed";
+		regulator-name = "SD_PWR";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpios = <&gpio 33 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&sd_power_pins>;
+		pinctrl-names = "default";
+	};
+
+	keyboard {
+		compatible = "gpio-matrix-keypad";
+		pinctrl-0 = <&keypad_pins>;
+		pinctrl-names = "default";
+
+		row-gpios = <&gpio 58 GPIO_ACTIVE_HIGH>, <&gpio 59 GPIO_ACTIVE_HIGH>,
+			    <&gpio 60 GPIO_ACTIVE_HIGH>, <&gpio 61 GPIO_ACTIVE_HIGH>,
+			    <&gpio 62 GPIO_ACTIVE_HIGH>, <&gpio 63 GPIO_ACTIVE_HIGH>,
+			    <&gpio 64 GPIO_ACTIVE_HIGH>, <&gpio 65 GPIO_ACTIVE_HIGH>;
+		col-gpios = <&gpio 66 GPIO_ACTIVE_HIGH>, <&gpio 67 GPIO_ACTIVE_HIGH>,
+			    <&gpio 68 GPIO_ACTIVE_HIGH>, <&gpio 69 GPIO_ACTIVE_HIGH>,
+			    <&gpio 70 GPIO_ACTIVE_HIGH>, <&gpio 71 GPIO_ACTIVE_HIGH>,
+			    <&gpio 72 GPIO_ACTIVE_HIGH>, <&gpio 73 GPIO_ACTIVE_HIGH>,
+			    <&gpio 74 GPIO_ACTIVE_HIGH>, <&gpio 75 GPIO_ACTIVE_HIGH>,
+			    <&gpio 76 GPIO_ACTIVE_HIGH>, <&gpio 77 GPIO_ACTIVE_HIGH>;
+		col-scan-delay-us = <10>;
+		debounce-delay-ms = <10>;
+
+		linux,keymap = <
+			MATRIX_KEY(0, 1, KEY_1)
+			MATRIX_KEY(0, 2, KEY_3)
+			MATRIX_KEY(0, 3, KEY_5)
+			MATRIX_KEY(0, 4, KEY_6)
+			MATRIX_KEY(0, 5, KEY_7)
+			MATRIX_KEY(0, 6, KEY_9)
+			MATRIX_KEY(0, 7, KEY_0)
+			MATRIX_KEY(0, 8, KEY_BACKSPACE)
+			MATRIX_KEY(1, 1, KEY_2)
+			MATRIX_KEY(1, 2, KEY_4)
+			MATRIX_KEY(1, 3, KEY_R)
+			MATRIX_KEY(1, 4, KEY_Y)
+			MATRIX_KEY(1, 5, KEY_8)
+			MATRIX_KEY(1, 6, KEY_I)
+			MATRIX_KEY(1, 7, KEY_O)
+			MATRIX_KEY(1, 8, KEY_P)
+			MATRIX_KEY(2, 0, KEY_TAB)
+			MATRIX_KEY(2, 1, KEY_Q)
+			MATRIX_KEY(2, 2, KEY_E)
+			MATRIX_KEY(2, 3, KEY_T)
+			MATRIX_KEY(2, 4, KEY_G)
+			MATRIX_KEY(2, 5, KEY_U)
+			MATRIX_KEY(2, 6, KEY_J)
+			MATRIX_KEY(2, 7, KEY_K)
+			MATRIX_KEY(3, 0, KEY_F1)	/* Calendar */
+			MATRIX_KEY(3, 1, KEY_W)
+			MATRIX_KEY(3, 2, KEY_S)
+			MATRIX_KEY(3, 3, KEY_F)
+			MATRIX_KEY(3, 4, KEY_V)
+			MATRIX_KEY(3, 5, KEY_H)
+			MATRIX_KEY(3, 6, KEY_M)
+			MATRIX_KEY(3, 7, KEY_L)
+			MATRIX_KEY(3, 9, KEY_RIGHTSHIFT)
+			MATRIX_KEY(4, 0, KEY_F2)	/* Address */
+			MATRIX_KEY(4, 1, KEY_A)
+			MATRIX_KEY(4, 2, KEY_D)
+			MATRIX_KEY(4, 3, KEY_C)
+			MATRIX_KEY(4, 4, KEY_B)
+			MATRIX_KEY(4, 5, KEY_N)
+			MATRIX_KEY(4, 6, KEY_DOT)
+			MATRIX_KEY(4, 8, KEY_ENTER)
+			MATRIX_KEY(4, 10, KEY_LEFTSHIFT)
+			MATRIX_KEY(5, 0, KEY_F10)	/* Mail */
+			MATRIX_KEY(5, 1, KEY_Z)
+			MATRIX_KEY(5, 2, KEY_X)
+			MATRIX_KEY(5, 3, KEY_MINUS)
+			MATRIX_KEY(5, 4, KEY_SPACE)
+			MATRIX_KEY(5, 5, KEY_COMMA)
+			MATRIX_KEY(5, 7, KEY_UP)
+			MATRIX_KEY(5, 11, KEY_F3)	/* Fn */
+			MATRIX_KEY(6, 0, KEY_SYSRQ)
+			MATRIX_KEY(6, 1, KEY_LEFTCTRL)
+			MATRIX_KEY(6, 2, KEY_LEFTALT)
+			MATRIX_KEY(6, 3, KEY_F4)	/* Cancel */
+			MATRIX_KEY(6, 4, KEY_F11)	/* OK */
+			MATRIX_KEY(6, 5, KEY_F12)	/* Menu */
+			MATRIX_KEY(6, 6, KEY_LEFT)
+			MATRIX_KEY(6, 7, KEY_DOWN)
+			MATRIX_KEY(6, 8, KEY_RIGHT)
+			MATRIX_KEY(7, 0, KEY_SUSPEND)	/* Off */
+			MATRIX_KEY(7, 1, KEY_F5)	/* Ext OK */
+			MATRIX_KEY(7, 2, KEY_F6)	/* Ext Cancel */
+			MATRIX_KEY(7, 3, KEY_F7)	/* Ext jog down */
+			MATRIX_KEY(7, 4, KEY_F8)	/* Ext jog up */
+		>;
+	};
+
+	/*
+	 * The PXA25x wakes only from GPIO0-15, not from the keyboard rows.
+	 * KEY_INT (GPIO0) goes low when a key in a driven column is
+	 * pressed and WAKEUP (GPIO3) was in the vendor wake mask too.
+	 * Both only wake the system: KEY_RESERVED is never reported, the
+	 * keys themselves come from the keyboard node.
+	 */
+	wake_keys: gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&wake_pins>;
+		pinctrl-names = "default";
+
+		key-int {
+			label = "Keyboard wake";
+			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESERVED>;
+			wakeup-source;
+		};
+
+		key-wakeup {
+			label = "System wake";
+			gpios = <&gpio 3 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESERVED>;
+			wakeup-source;
+		};
+	};
+
+	switches {
+		compatible = "gpio-keys-polled";
+		pinctrl-0 = <&headphone_pins>;
+		pinctrl-names = "default";
+		poll-interval = <250>;
+
+		switch-lid {
+			label = "Lid close switch";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			gpios = <&scoop 1 GPIO_ACTIVE_HIGH>;
+			debounce-interval = <500>;
+		};
+
+		switch-tablet-mode {
+			label = "Tablet mode switch";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_TABLET_MODE>;
+			gpios = <&scoop 2 GPIO_ACTIVE_HIGH>;
+			debounce-interval = <500>;
+		};
+
+		switch-headphone {
+			label = "Headphone insert";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_HEADPHONE_INSERT>;
+			gpios = <&gpio 4 GPIO_ACTIVE_HIGH>;
+			debounce-interval = <500>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-0 = <&charge_led_pins>;
+		pinctrl-names = "default";
+
+		led-charge {
+			color = <LED_COLOR_ID_AMBER>;
+			function = LED_FUNCTION_CHARGING;
+			gpios = <&gpio 13 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "battery-charging";
+		};
+
+		led-mail {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_MAIL;
+			gpios = <&scoop 0 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "nand-disk";
+		};
+	};
+
+	/*
+	 * ADC_TEMP_ON (GPIO21) connects the battery thermistor to MAX1111
+	 * AIN1. The vendor code waited 10 ms after switching it.
+	 */
+	adc_temp_mux: mux-controller {
+		compatible = "gpio-mux";
+		pinctrl-0 = <&adc_temp_pins>;
+		pinctrl-names = "default";
+		#mux-control-cells = <0>;
+		mux-gpios = <&gpio 21 GPIO_ACTIVE_HIGH>;
+		idle-state = <0>;
+	};
+
+	battery_temp: adc-mux-temperature {
+		compatible = "io-channel-mux";
+		io-channels = <&adc 1>;
+		io-channel-names = "parent";
+		#io-channel-cells = <1>;
+		mux-controls = <&adc_temp_mux>;
+		settle-time-us = <10000>;
+		channels = "", "temperature";
+	};
+
+	/*
+	 * Battery voltage on MAX1111 AIN2. No schematic gives the divider.
+	 * The ratio (INFERRED) reproduces the vendor comments that put
+	 * count 0x99 at 2.9 V and count 182 at 3.45 V, about 18.955 mV per
+	 * count, assuming the ADC runs from its internal 2.048 V reference
+	 * (8 mV per count).
+	 */
+	battery_voltage: voltage-divider-battery {
+		compatible = "voltage-divider";
+		io-channels = <&adc 2>;
+		#io-channel-cells = <1>;
+		output-ohms = <10000>;
+		full-ohms = <23694>;
+	};
+
+	/*
+	 * Capacity points are the vendor no-AC level table (sharpsl_pm.c)
+	 * converted with the INFERRED divider above, so they depend on it.
+	 * The minimum is the vendor low threshold without AC (count 175);
+	 * below it the battery driver suspends the system, as the vendor
+	 * code does. The maximum is the 100 % point of that table (count
+	 * 213). Neither is a cell data sheet value.
+	 */
+	main_cell: battery-cell {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		voltage-min-design-microvolt = <3317000>;
+		voltage-max-design-microvolt = <4037000>;
+		ocv-capacity-celsius = <20>;
+		ocv-capacity-table-0 =
+			<4037000 100>, <4019000 98>, <4000000 95>, <3981000 93>,
+			<3962000 90>, <3943000 88>, <3924000 85>, <3905000 83>,
+			<3886000 80>, <3867000 78>, <3848000 75>, <3829000 73>,
+			<3810000 70>, <3791000 68>, <3772000 65>, <3753000 63>,
+			<3734000 60>, <3715000 58>, <3696000 55>, <3677000 53>,
+			<3658000 50>, <3639000 48>, <3620000 45>, <3601000 43>,
+			<3583000 40>, <3564000 38>, <3545000 35>, <3526000 33>,
+			<3507000 30>, <3488000 28>, <3469000 25>, <3450000 23>,
+			<3431000 20>, <3412000 18>, <3393000 15>, <3374000 13>,
+			<3355000 10>, <3336000 8>, <3317000 5>, <3298000 0>;
+	};
+
+	/*
+	 * AC_IN (GPIO1) is low while the adapter is connected. gpio-charger
+	 * makes it a wake source, so plugging or unplugging the adapter
+	 * wakes the system.
+	 */
+	ac: charger {
+		compatible = "gpio-charger";
+		pinctrl-0 = <&ac_pins>;
+		pinctrl-names = "default";
+		charger-type = "mains";
+		gpios = <&gpio 1 GPIO_ACTIVE_LOW>;
+	};
+
+	/*
+	 * CHRG_ON (GPIO38) enables the charger, CHRG_FULL (GPIO16) is high
+	 * when it reports the cell full. Thresholds are the corgi_pm.c and
+	 * sharpsl_pm.c values: 15 s battery check, charge-full sampled
+	 * 500 ms after its edge, a report later than 10 min after the last
+	 * restart restarts the charger, and no charging while the
+	 * thermistor reads above count 0xe0. The vendor 2.9 V minimum
+	 * (count 0x99) applied only to charging in sleep, measured under
+	 * the discharge load, so no minimum is set: a deeply discharged
+	 * cell is charged as the vendor code did while running. The AC
+	 * adapter input is on MAX1111 AIN3; the vendor code charged only
+	 * while it read between counts 0x34 and 0x9b (2 V and 6 V in its
+	 * comments).
+	 */
+	battery: battery {
+		compatible = "sharp,sharpsl-battery";
+		pinctrl-0 = <&charger_pins>;
+		pinctrl-names = "default";
+		power-supplies = <&ac>;
+		monitored-battery = <&main_cell>;
+		io-channels = <&battery_voltage 0>, <&battery_temp 0>, <&adc 3>;
+		io-channel-names = "voltage", "temperature", "ac-voltage";
+		charge-enable-gpios = <&gpio 38 GPIO_ACTIVE_HIGH>;
+		charge-full-gpios = <&gpio 16 GPIO_ACTIVE_HIGH>;
+		sharp,poll-interval-ms = <15000>;
+		sharp,full-debounce-ms = <500>;
+		sharp,charge-finish-ms = <600000>;
+		sharp,charge-temperature-raw = <0xe0>;
+		sharp,charge-ac-raw-range = <0x34 0x9b>;
+	};
+};
+
+&gpio {
+	/*
+	 * The vendor code drives CHRG_UKN (GPIO43) high only while charging
+	 * in suspend on the SL-C700, which is not supported here, and low
+	 * in every other state.
+	 */
+	charger-ukn-hog {
+		gpio-hog;
+		gpios = <43 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "CHRG_UKN";
+	};
+
+	/*
+	 * DISCHARGE_ON (GPIO42) puts a load on the cell, which the vendor
+	 * code switched on only while measuring the voltage for charging in
+	 * sleep. Nothing measures under load here.
+	 */
+	discharge-off-hog {
+		gpio-hog;
+		gpios = <42 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "DISCHARGE_ON";
+	};
+
+	/*
+	 * The IrDA transceiver is powered down while GPIO22 is high. No
+	 * IrDA driver is described here.
+	 */
+	irda-off-hog {
+		gpio-hog;
+		gpios = <22 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "IR_ON";
+	};
+};
+
+&ffuart {
+	pinctrl-0 = <&ffuart_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&mmc0 {
+	pinctrl-0 = <&mmc_pins>;
+	pinctrl-names = "default";
+	vmmc-supply = <&sd_vmmc>;
+	cd-gpios = <&gpio 9 GPIO_ACTIVE_LOW>;
+	/*
+	 * The SL-C7x0 code that read the switch directly reported the card
+	 * read-only while nSD_WP is high, despite the signal name.
+	 */
+	wp-gpios = <&gpio 7 GPIO_ACTIVE_HIGH>;
+	pxa-mmc,detect-delay-ms = <250>;
+	status = "okay";
+};
+
+/*
+ * The board cannot sense VBUS, so the gadget controller only switches
+ * the D+ pull-up.
+ */
+&pxa25x_udc {
+	pinctrl-0 = <&udc_pins>;
+	pinctrl-names = "default";
+	pullup-gpios = <&gpio 45 GPIO_ACTIVE_HIGH>;
+	status = "okay";
+};
+
+/*
+ * SSP1 frame output is not used: each device has its own GPIO chip
+ * select.
+ */
+&ssp1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	pinctrl-0 = <&ssp1_pins>;
+	pinctrl-names = "default";
+	cs-gpios = <&gpio 24 GPIO_ACTIVE_LOW>, <&gpio 19 GPIO_ACTIVE_LOW>,
+		   <&gpio 20 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	/*
+	 * Conversions are timed to the LCD line sync (GPIO44) to keep panel
+	 * noise out of the readings.
+	 */
+	touchscreen@0 {
+		compatible = "ti,ads7846";
+		reg = <0>;
+		spi-max-frequency = <1200000>;
+		interrupt-parent = <&gpio>;
+		interrupts = <5 IRQ_TYPE_EDGE_FALLING>;
+		pendown-gpio = <&gpio 5 GPIO_ACTIVE_LOW>;
+		ti,hsync-gpios = <&gpio 44 GPIO_ACTIVE_LOW>;
+		ti,vref-delay-usecs = /bits/ 16 <100>;
+		ti,x-plate-ohms = /bits/ 16 <419>;
+		ti,y-plate-ohms = /bits/ 16 <486>;
+	};
+
+	/*
+	 * The panel is scanned in portrait. The vendor frame buffer turned
+	 * it by what its driver called 90 degrees for the landscape
+	 * desktop; the sense of that turn is INFERRED. The size is that of
+	 * 480x640 pixels at 216 per inch, 56.4 x 75.3 mm or a 3.7 inch
+	 * diagonal, along the scanout axes.
+	 */
+	panel@1 {
+		compatible = "sharp,corgi-lcd";
+		reg = <1>;
+		spi-max-frequency = <50000>;
+		bl-cont-gpios = <&scoop 7 GPIO_ACTIVE_HIGH>;
+		nvmem-cells = <&param_comadj>, <&param_phadadj>;
+		nvmem-cell-names = "comadj", "phadadj";
+		sharp,comadj-default = <125>;
+		rotation = <90>;
+		width-mm = <56>;
+		height-mm = <75>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&w100_out>;
+			};
+		};
+	};
+
+	adc: adc@2 {
+		compatible = "maxim,max1111";
+		reg = <2>;
+		spi-max-frequency = <450000>;
+		#io-channel-cells = <1>;
+	};
+};
+
+&pinctrl {
+	/*
+	 * Requesting a GPIO does not select the GPIO function of a pad on
+	 * this pin controller, so every pad used as a GPIO is muxed here
+	 * like the alternate functions. The IrDA transceiver keeps its
+	 * level in sleep, so it stays off whatever sleep level the boot
+	 * loader left. The static chip selects and the FFUART outputs are
+	 * driven high in sleep, as the board code set them.
+	 */
+	pinctrl-0 = <&irda_pins>, <&discharge_pins>;
+	pinctrl-names = "default";
+
+	ffuart_pins: ffuart-pins {
+		ffuart-rxd-pins {
+			groups = "P34";
+			function = "FFRXD";
+		};
+
+		ffuart-cts-pins {
+			groups = "P35";
+			function = "CTS";
+		};
+
+		ffuart-dsr-pins {
+			groups = "P37";
+			function = "DSR";
+		};
+
+		ffuart-txd-pins {
+			groups = "P39";
+			function = "FFTXD";
+			low-power-enable;
+		};
+
+		/*
+		 * Deasserted in sleep as the board code set them; the Sharp
+		 * kernel of 2003 drove DTR and RTS low in sleep instead.
+		 */
+		ffuart-dtr-pins {
+			groups = "P40";
+			function = "DTR";
+			low-power-enable;
+		};
+
+		ffuart-rts-pins {
+			groups = "P41";
+			function = "RTS";
+			low-power-enable;
+		};
+	};
+
+	mmc_pins: mmc-pins {
+		mmc-clk-pins {
+			groups = "P6";
+			function = "MMCCLK";
+		};
+
+		mmc-cs0-pins {
+			groups = "P8";
+			function = "MMCCS0";
+		};
+
+		mmc-detect-pins {
+			groups = "P7", "P9";
+			function = "gpio_in";
+		};
+	};
+
+	sd_power_pins: sd-power-pins {
+		groups = "P33";
+		function = "gpio_out";
+		marvell,low-power-keep-level;
+	};
+
+	ssp1_pins: ssp1-pins {
+		ssp1-sclk-pins {
+			groups = "P23";
+			function = "SCLK";
+		};
+
+		ssp1-txd-pins {
+			groups = "P25";
+			function = "TXD";
+		};
+
+		ssp1-rxd-pins {
+			groups = "P26";
+			function = "RXD";
+		};
+
+		ssp1-cs-pins {
+			groups = "P19", "P20", "P24";
+			function = "gpio_out";
+			marvell,low-power-keep-level;
+		};
+
+		touchscreen-pins {
+			groups = "P5", "P44";
+			function = "gpio_in";
+		};
+	};
+
+	w100_pins: w100-pins {
+		groups = "P78";
+		function = "nCS<2>";
+		low-power-enable;
+	};
+
+	nand_pins: nand-pins {
+		groups = "P79";
+		function = "nCS<3>";
+		low-power-enable;
+	};
+
+	scoop_pins: scoop-pins {
+		groups = "P80";
+		function = "nCS<4>";
+		low-power-enable;
+	};
+
+	udc_pins: udc-pins {
+		groups = "P45";
+		function = "gpio_out";
+		marvell,low-power-keep-level;
+	};
+
+	irda_pins: irda-pins {
+		groups = "P22";
+		function = "gpio_out";
+		marvell,low-power-keep-level;
+	};
+
+	discharge_pins: discharge-pins {
+		groups = "P42";
+		function = "gpio_out";
+		low-power-disable;
+	};
+
+	wake_pins: wake-pins {
+		groups = "P0", "P3";
+		function = "gpio_in";
+	};
+
+	bat_cover_pins: bat-cover-pins {
+		groups = "P11";
+		function = "gpio_in";
+	};
+
+	headphone_pins: headphone-pins {
+		groups = "P4";
+		function = "gpio_in";
+	};
+
+	ac_pins: ac-pins {
+		groups = "P1";
+		function = "gpio_in";
+	};
+
+	adc_temp_pins: adc-temp-pins {
+		groups = "P21";
+		function = "gpio_out";
+		marvell,low-power-keep-level;
+	};
+
+	/*
+	 * In sleep only column 0 is driven, so only the keys in it (among
+	 * them the power key) pull KEY_INT and wake the system, as in the
+	 * vendor suspend code.
+	 */
+	keypad_pins: keypad-pins {
+		keypad-rows-pins {
+			groups = "P58", "P59", "P60", "P61", "P62", "P63",
+				 "P64", "P65";
+			function = "gpio_in";
+		};
+
+		keypad-column0-pins {
+			groups = "P66";
+			function = "gpio_out";
+			low-power-enable;
+		};
+
+		keypad-columns-pins {
+			groups = "P67", "P68", "P69", "P70", "P71", "P72",
+				 "P73", "P74", "P75", "P76", "P77";
+			function = "gpio_out";
+			low-power-disable;
+		};
+	};
+
+	/*
+	 * The vendor code kept charging in sleep and woke from the RTC
+	 * every 10 minutes to supervise it. Nothing supervises the charger
+	 * in sleep here, and the charge-full line (GPIO16) cannot wake a
+	 * PXA25x, so the charger and its LED are switched off for the
+	 * duration of sleep.
+	 */
+	charger_pins: charger-pins {
+		charger-enable-pins {
+			groups = "P38", "P43";
+			function = "gpio_out";
+			low-power-disable;
+		};
+
+		charger-full-pins {
+			groups = "P16";
+			function = "gpio_in";
+		};
+	};
+
+	charge_led_pins: charge-led-pins {
+		groups = "P13";
+		function = "gpio_out";
+		low-power-disable;
+	};
+};
+
+&pm {
+	marvell,stop-oscillator-in-sleep;
+};

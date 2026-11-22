@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for the Sharp Zaurus SL-C750 (shepherd).
+ */
+
+/dts-v1/;
+
+#include "pxa25x-sharp-corgi.dtsi"
+
+/ {
+	model = "Sharp Zaurus SL-C750";
+	compatible = "sharp,shepherd", "marvell,pxa250";
+
+	memory@a0000000 {
+		device_type = "memory";
+		reg = <0xa0000000 0x04000000>;
+	};
+};
+
+&battery {
+	interrupts-extended = <&gpio 16 IRQ_TYPE_EDGE_BOTH>;
+};
+
+/*
+ * MAIN_BAT_LOW / battery cover (GPIO11) is a wake source on this model.
+ * The vendor code suspended the system when the line fell as the cover
+ * opened; nothing does that here, so the line only wakes the system.
+ */
+&wake_keys {
+	pinctrl-0 = <&wake_pins>, <&bat_cover_pins>;
+
+	key-battery-cover {
+		label = "Battery cover wake";
+		gpios = <&gpio 11 GPIO_ACTIVE_LOW>;
+		linux,code = <KEY_RESERVED>;
+		wakeup-source;
+	};
+};
