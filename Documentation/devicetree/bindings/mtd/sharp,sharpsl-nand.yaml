@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mtd/sharp,sharpsl-nand.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp SL series NAND controller
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  NAND flash interface of some older Sharp ARM handhelds, a small register
+  block on a static memory chip select with a data port, chip control
+  lines and a hardware Hamming ECC calculator over 256 byte steps. Its two
+  chip enable outputs are switched together, so it addresses a single chip.
+
+  Without a partitions node the partition table that the Sharp boot loader
+  keeps in the flash is used.
+
+allOf:
+  - $ref: nand-controller.yaml
+
+properties:
+  compatible:
+    const: sharp,sharpsl-nand
+
+  reg:
+    maxItems: 1
+
+patternProperties:
+  "^nand@[1-9a-f]$": false
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    nand-controller@c000000 {
+        compatible = "sharp,sharpsl-nand";
+        reg = <0x0c000000 0x1000>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        nand@0 {
+            reg = <0>;
+        };
+    };
+...
