@@ -1,0 +1,848 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for the Sharp SL-5600 (poodle) handheld, sold in Japan as
+ * the SL-B500.
+ *
+ * Copyright (C) 2026 Koen Kooi
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
+#include "pxa25x.dtsi"
+
+/ {
+	model = "Sharp SL-5600";
+	compatible = "sharp,poodle", "marvell,pxa250";
+
+	chosen {
+		bootargs = "console=ttyS0,115200n8 console=tty1";
+		stdout-path = &ffuart;
+	};
+
+	/*
+	 * The Sharp board code fixed the size at 32 MiB instead of trusting
+	 * the boot loader's memory tags.
+	 */
+	memory@a0000000 {
+		device_type = "memory";
+		reg = <0xa0000000 0x02000000>; /* 32 MiB */
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Parameter record the Sharp boot loader leaves in RAM. Each
+		 * cell starts with its four character magic, which the
+		 * consumer checks, because a loader chained after the Sharp
+		 * one may have reused the memory.
+		 */
+		nvram@a0000a00 {
+			compatible = "sharp,sl-bootloader-param", "nvmem-rmem";
+			reg = <0xa0000a00 0x40>;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				comadj: comadj@0 {
+					reg = <0x00 0x08>;
+				};
+
+				uuid@8 {
+					reg = <0x08 0x14>;
+				};
+
+				touch@1c {
+					reg = <0x1c 0x14>;
+				};
+
+				adadj@30 {
+					reg = <0x30 0x08>;
+				};
+
+				phadadj@38 {
+					reg = <0x38 0x08>;
+				};
+			};
+		};
+
+		/*
+		 * Scanout buffers. An unfragmented order-6 allocation is not
+		 * guaranteed on a 32 MiB board, so the buffers come from a
+		 * reusable CMA region. ARM remaps CMA in whole 2 MiB sections,
+		 * hence the size and alignment. CMA also aligns a region to its
+		 * pageblock size, so this one is accepted only when
+		 * CONFIG_PAGE_BLOCK_MAX_ORDER is 9 or lower.
+		 */
+		lcdc_pool: lcdc-pool@a1e00000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0xa1e00000 0x00200000>;
+		};
+	};
+
+	/*
+	 * System ROM on nCS_0, 16 bits wide. Mapped as ROM since nothing
+	 * may be written to it. The region below 0x120000 holds the Sharp
+	 * boot code and is not exposed.
+	 */
+	flash@0 {
+		compatible = "mtd-rom";
+		reg = <0x00000000 0x00800000>;
+		bank-width = <2>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@120000 {
+				label = "Boot PROM Filesystem";
+				reg = <0x00120000 0x006e0000>;
+				read-only;
+			};
+		};
+	};
+
+	/*
+	 * NAND controller on nCS_3. The partitions come from the table that
+	 * the Sharp boot loader keeps inside the NAND, read by the sharpslpart
+	 * parser.
+	 */
+	nand-controller@c000000 {
+		compatible = "sharp,sharpsl-nand";
+		reg = <0x0c000000 0x1000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		nand@0 {
+			reg = <0>;
+		};
+	};
+
+	/*
+	 * LoCoMo on nCS_4. GPIO lines 8 and 10-13 have different jobs here
+	 * than on the SL-5500, which shares the chip.
+	 */
+	locomo: system-controller@10000000 {
+		compatible = "sharp,locomo";
+		reg = <0x10000000 0x2000>;
+		interrupt-parent = <&gpio>;
+		interrupts = <10 IRQ_TYPE_EDGE_FALLING>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-line-names = "", "", "", "",
+				  "LCD_VSHA_ON", "LCD_VSHD_ON", "LCD_VEE_ON",
+				  "LCD_MOD", "AMP_ON", "FL_VR", "MUTE_L", "MUTE_R",
+				  "232VCC_ON", "JK_B", "", "";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		#clock-cells = <1>;
+
+		/*
+		 * The chip interrupt is a PXA GPIO below 16, which can wake
+		 * the SoC from sleep, so a key press resumes the board.
+		 */
+		keyboard {
+			compatible = "sharp,locomo-keyboard";
+			wakeup-source;
+			linux,keymap = <
+				MATRIX_KEY(0, 0, KEY_ESC)     MATRIX_KEY(0, 1, KEY_MENU)
+				MATRIX_KEY(0, 2, KEY_F15)     MATRIX_KEY(0, 3, KEY_RIGHT)
+				MATRIX_KEY(1, 0, KEY_F16)     MATRIX_KEY(1, 1, KEY_HOME)
+				MATRIX_KEY(1, 3, KEY_UP)      MATRIX_KEY(1, 4, KEY_DOWN)
+				MATRIX_KEY(2, 1, KEY_F18)     MATRIX_KEY(2, 2, KEY_MAIL)
+				MATRIX_KEY(2, 3, KEY_LEFT)    MATRIX_KEY(2, 4, KEY_ENTER)
+				MATRIX_KEY(5, 3, KEY_P)       MATRIX_KEY(5, 4, KEY_BACKSPACE)
+				MATRIX_KEY(5, 5, KEY_ENTER)   MATRIX_KEY(5, 6, KEY_DOT)
+				MATRIX_KEY(6, 5, KEY_RIGHTSHIFT)
+				MATRIX_KEY(7, 3, KEY_O)       MATRIX_KEY(7, 4, KEY_L)
+				MATRIX_KEY(7, 5, KEY_K)       MATRIX_KEY(7, 6, KEY_COMMA)
+				MATRIX_KEY(7, 7, KEY_M)
+				MATRIX_KEY(8, 3, KEY_I)       MATRIX_KEY(8, 4, KEY_U)
+				MATRIX_KEY(8, 5, KEY_J)       MATRIX_KEY(8, 6, KEY_N)
+				MATRIX_KEY(8, 7, KEY_SPACE)
+				MATRIX_KEY(9, 3, KEY_Y)       MATRIX_KEY(9, 4, KEY_H)
+				MATRIX_KEY(9, 5, KEY_G)       MATRIX_KEY(9, 6, KEY_B)
+				MATRIX_KEY(9, 7, KEY_V)
+				MATRIX_KEY(10, 3, KEY_T)      MATRIX_KEY(10, 4, KEY_R)
+				MATRIX_KEY(10, 5, KEY_F)      MATRIX_KEY(10, 6, KEY_C)
+				MATRIX_KEY(10, 7, KEY_APOSTROPHE)
+				MATRIX_KEY(11, 3, KEY_E)      MATRIX_KEY(11, 4, KEY_D)
+				MATRIX_KEY(11, 5, KEY_X)      MATRIX_KEY(11, 6, KEY_Z)
+				MATRIX_KEY(11, 7, KEY_SLASH)
+				MATRIX_KEY(12, 3, KEY_W)      MATRIX_KEY(12, 4, KEY_Q)
+				MATRIX_KEY(12, 5, KEY_S)      MATRIX_KEY(12, 6, KEY_A)
+				MATRIX_KEY(13, 6, KEY_LEFTSHIFT)
+				MATRIX_KEY(14, 6, KEY_TAB)
+				MATRIX_KEY(15, 6, KEY_LEFTCTRL)
+			>;
+		};
+
+		leds {
+			compatible = "sharp,locomo-leds";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				color = <LED_COLOR_ID_AMBER>;
+			};
+
+			led@1 {
+				reg = <1>;
+				color = <LED_COLOR_ID_GREEN>;
+			};
+		};
+
+		frontlight: backlight {
+			compatible = "sharp,locomo-backlight";
+			vr-gpios = <&locomo 9 GPIO_ACTIVE_HIGH>;
+			default-brightness-level = <2>;
+		};
+
+		i2c {
+			compatible = "sharp,locomo-i2c";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dac: dac@4e {
+				compatible = "renesas,m62332";
+				reg = <0x4e>;
+				#io-channel-cells = <1>;
+			};
+		};
+
+		/*
+		 * 320x240 landscape scanout of a panel mounted for portrait
+		 * use. The rotation reproduces the clockwise quarter turn
+		 * (fbcon=rotate:1) that distributions applied to the console of
+		 * this machine; it has not been checked on a panel.
+		 */
+		panel {
+			compatible = "sharp,locomo-lcd";
+			vsha-gpios = <&locomo 4 GPIO_ACTIVE_HIGH>;
+			vshd-gpios = <&locomo 5 GPIO_ACTIVE_HIGH>;
+			vee-gpios = <&locomo 6 GPIO_ACTIVE_HIGH>;
+			mod-gpios = <&locomo 7 GPIO_ACTIVE_HIGH>;
+			io-channels = <&dac 0>;
+			io-channel-names = "comadj";
+			nvmem-cells = <&comadj>;
+			nvmem-cell-names = "comadj";
+			sharp,comadj-default = <118>;
+			backlight = <&frontlight>;
+			rotation = <90>;
+			/*
+			 * 240x320 pixels at 114 per inch, 53.5 x 71.3 mm or a
+			 * 3.5 inch diagonal; the sizes follow the scanout axes.
+			 */
+			width-mm = <71>;
+			height-mm = <53>;
+
+			panel-timing {
+				clock-frequency = <6910850>;
+				hactive = <320>;
+				vactive = <240>;
+				hfront-porch = <30>;
+				hback-porch = <11>;
+				hsync-len = <7>;
+				vfront-porch = <0>;
+				vback-porch = <2>;
+				vsync-len = <2>;
+				hsync-active = <1>;
+				vsync-active = <1>;
+			};
+
+			port {
+				panel_in: endpoint {
+					remote-endpoint = <&lcdc_out>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * SCOOP on nCS_4. Its CompactFlash socket logic is not described
+	 * here. The DT driver leaves the lines without a hog as the boot
+	 * loader set them, which keeps CHARGE_ON out of the kernel's hands.
+	 */
+	scoop: gpio@10800000 {
+		compatible = "sharp,scoop";
+		reg = <0x10800000 0x1000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		ngpios = <12>;
+		gpio-line-names = "CHARGE_ON", "", "CP401", "", "", "", "",
+				  "VPEN", "", "L_PCLK", "L_LCLK", "HS_OUT";
+
+		/*
+		 * VPEN and HS_OUT are the two SCOOP lines the board uses as
+		 * outputs. No driver uses them, so they are held low rather
+		 * than left at whatever level the boot loader chose.
+		 */
+		vpen-hog {
+			gpio-hog;
+			gpios = <7 GPIO_ACTIVE_HIGH>;
+			output-low;
+			line-name = "VPEN";
+		};
+
+		hs-out-hog {
+			gpio-hog;
+			gpios = <11 GPIO_ACTIVE_HIGH>;
+			output-low;
+			line-name = "HS_OUT";
+		};
+	};
+
+	/*
+	 * SD slot power is switched in two stages, SD_PWR (GPIO33) and then
+	 * SD_PWR1 (GPIO3) 2 ms later, and released in the opposite order.
+	 * The second stage is supplied by the first, so the regulator core
+	 * gives that order on enable and disable.
+	 */
+	sd_pwr: regulator-sd-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "SD_PWR";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio 33 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <2000>;
+	};
+
+	sd_vmmc: regulator-sd-pwr1 {
+		compatible = "regulator-fixed";
+		regulator-name = "SD_PWR1";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio 3 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&sd_pwr>;
+	};
+
+	/*
+	 * AC adapter presence on GPIO1 (AC_IN). No source states the
+	 * polarity. Only a rising edge on this line is armed as a wake
+	 * event (PRER bit 1), which reads as plugging in, so it is taken as
+	 * active high. gpio-charger requests the line for both edges and is
+	 * always a wakeup source.
+	 */
+	ac: charger {
+		compatible = "gpio-charger";
+		charger-type = "mains";
+		gpios = <&gpio 1 GPIO_ACTIVE_HIGH>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		/* Polarity as on the SL-5500 On key. */
+		key-power {
+			label = "On";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		/* Polarity as on the SL-6000 headphone detect. */
+		switch-headphone {
+			label = "Headphone";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_HEADPHONE_INSERT>;
+			gpios = <&gpio 4 GPIO_ACTIVE_LOW>;
+			debounce-interval = <300>;
+		};
+	};
+};
+
+/*
+ * IR_ON is the active low enable of the IrDA transceiver, which has no
+ * driver, so it is held off.
+ */
+&gpio {
+	ir-on-hog {
+		gpio-hog;
+		gpios = <22 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "IR_ON";
+	};
+};
+
+&ffuart {
+	pinctrl-0 = <&ffuart_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&lcdc {
+	memory-region = <&lcdc_pool>;
+	pinctrl-0 = <&lcdc_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	port {
+		lcdc_out: endpoint {
+			remote-endpoint = <&panel_in>;
+			bus-width = <16>;
+		};
+	};
+};
+
+/*
+ * Card detect and write protect are plain GPIOs. The write protect switch
+ * reads high when the card is locked.
+ */
+&mmc0 {
+	pinctrl-0 = <&mmc_pins>;
+	pinctrl-names = "default";
+	vmmc-supply = <&sd_vmmc>;
+	cd-gpios = <&gpio 9 GPIO_ACTIVE_LOW>;
+	cd-debounce-delay-ms = <250>;
+	wp-gpios = <&gpio 7 GPIO_ACTIVE_HIGH>;
+	status = "okay";
+};
+
+/*
+ * The D+ pull-up on GPIO20 is the only USB control. VBUS is not wired to
+ * any input, so the gadget cannot see a cable being plugged in; with no
+ * transceiver described, the UDC treats VBUS as always present.
+ */
+&pxa25x_udc {
+	pullup-gpios = <&gpio 20 GPIO_ACTIVE_HIGH>;
+	status = "okay";
+};
+
+/*
+ * The touchscreen controller is the only device on the SSP port. Its chip
+ * select is driven as a GPIO rather than by the SSP frame signal.
+ * 102.4 kHz is the 3.6864 MHz SSP clock divided by 36, the divisor
+ * this controller is run at on this board.
+ */
+&ssp1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	pinctrl-0 = <&ssp1_pins>;
+	pinctrl-names = "default";
+	cs-gpios = <&gpio 24 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "ti,ads7846";
+		reg = <0>;
+		spi-max-frequency = <102400>;
+		interrupt-parent = <&gpio>;
+		interrupts = <5 IRQ_TYPE_EDGE_FALLING>;
+		pendown-gpio = <&gpio 5 GPIO_ACTIVE_LOW>;
+		ti,vref-delay-usecs = /bits/ 16 <100>;
+		ti,x-plate-ohms = /bits/ 16 <419>;
+		ti,y-plate-ohms = /bits/ 16 <486>;
+	};
+};
+
+/*
+ * Pin muxing and sleep levels. The functions follow the mainline board
+ * code; the sleep levels are PGSR0-2 = 0x0146dd80, 0x03bf0890 and
+ * 0x0001c000. A pad with a consumer node gets its state from that node, the
+ * others from the default state of the pin controller.
+ *
+ * The PXA latches the sleep level of each output pad into PGSR, which the
+ * power manager applies by itself on entering sleep, so a separate
+ * "sleep" pinctrl state is not needed: low-power-enable and
+ * low-power-disable in these states are the sleep states.
+ *
+ * GPIO21 (ADC_TEMP_ON), GPIO38 (CHRG_ON) and GPIO42 (DISCHARGE_ON) belong
+ * to the battery charger, which has no driver, so they keep the direction,
+ * level and sleep level the boot loader gave them. So do the unnamed
+ * outputs GPIO2, 15, 44 and 45 and the unused GPIO81-84. GPIO36
+ * (BYPASS_ON) and GPIO78 keep only their direction and level.
+ */
+&pinctrl {
+	pinctrl-names = "default";
+	pinctrl-0 = <&board_pins>;
+
+	board_pins: board-pins {
+		/*
+		 * ON_KEY, AC_IN, HP_IN, TP_INT, nSD_WP, nSD_DETECT, GA_INT,
+		 * WAKEUP, MAIN_BAT_LOW, CF_CD, CHRG_FULL and CF_IRQ.
+		 */
+		gpio-in-pins {
+			groups = "P0", "P1", "P4", "P5", "P7", "P9", "P10",
+				 "P11", "P13", "P14", "P16", "P17";
+			function = "gpio_in";
+		};
+
+		/* SD_PWR1, USB_PULLUP and SD_PWR: off in sleep. */
+		gpio-out-low-pins {
+			groups = "P3", "P20", "P33";
+			function = "gpio_out";
+			low-power-disable;
+		};
+
+		/* IR_ON, which is active low: transceiver off in sleep. */
+		gpio-out-high-pins {
+			groups = "P22";
+			function = "gpio_out";
+			low-power-enable;
+		};
+
+		/*
+		 * The run-time level of BYPASS_ON follows the main battery
+		 * voltage, which nothing here measures, so the pad is not
+		 * muxed; only the sleep level is set.
+		 */
+		bypass-on-pins {
+			groups = "P36";
+			low-power-enable;
+		};
+
+		clk-32k-pins {
+			groups = "P12";
+			function = "32_kHz";
+			low-power-enable;
+		};
+
+		rdy-pins {
+			groups = "P18";
+			function = "RDY";
+		};
+
+		/* What GPIO78 drives is not known, so it is not muxed. */
+		gpio78-pins {
+			groups = "P78";
+			low-power-enable;
+		};
+
+		/* NAND, then LoCoMo and SCOOP: deselected in sleep. */
+		ncs3-pins {
+			groups = "P79";
+			function = "nCS<3>";
+			low-power-enable;
+		};
+
+		ncs4-pins {
+			groups = "P80";
+			function = "nCS<4>";
+			low-power-enable;
+		};
+
+		/*
+		 * The I2S link to the audio codec and the IrDA pads have no
+		 * consumer node. They are muxed as the board code did, which
+		 * also gives their outputs a defined sleep level.
+		 */
+		i2s-bitclk-pins {
+			groups = "P28";
+			function = "I2S_BITCLK_OUT";
+			low-power-disable;
+		};
+
+		i2s-sdata-in-pins {
+			groups = "P29";
+			function = "I2S_SDATA_IN";
+		};
+
+		i2s-out-pins {
+			groups = "P30";
+			function = "I2S_SDATA_OUT";
+			low-power-disable;
+		};
+
+		i2s-sync-pins {
+			groups = "P31";
+			function = "I2S_SYNC";
+			low-power-disable;
+		};
+
+		i2s-sysclk-pins {
+			groups = "P32";
+			function = "I2S_SYSCLK";
+			low-power-disable;
+		};
+
+		irda-rxd-pins {
+			groups = "P46";
+			function = "ICP_RXD";
+		};
+
+		irda-txd-pins {
+			groups = "P47";
+			function = "ICP_TXD";
+			low-power-disable;
+		};
+
+		/* CompactFlash strobes, deasserted in sleep except nPSKTSEL. */
+		pcmcia-npoe-pins {
+			groups = "P48";
+			function = "nPOE";
+			low-power-enable;
+		};
+
+		pcmcia-npwe-pins {
+			groups = "P49";
+			function = "nPWE";
+			low-power-enable;
+		};
+
+		pcmcia-npior-pins {
+			groups = "P50";
+			function = "nPIOR";
+			low-power-enable;
+		};
+
+		pcmcia-npiow-pins {
+			groups = "P51";
+			function = "nPIOW";
+			low-power-enable;
+		};
+
+		pcmcia-npce1-pins {
+			groups = "P52";
+			function = "nPCE[1]";
+			low-power-enable;
+		};
+
+		pcmcia-npce2-pins {
+			groups = "P53";
+			function = "nPCE[2]";
+			low-power-enable;
+		};
+
+		pcmcia-npsktsel-pins {
+			groups = "P54";
+			function = "nPSKTSEL";
+			low-power-disable;
+		};
+
+		pcmcia-npreg-pins {
+			groups = "P55";
+			function = "nPREG";
+			low-power-enable;
+		};
+
+		pcmcia-npwait-pins {
+			groups = "P56";
+			function = "nPWAIT";
+		};
+
+		pcmcia-niois16-pins {
+			groups = "P57";
+			function = "nIOIS16";
+		};
+	};
+
+	/*
+	 * The TXD sleep level is high, so the attached terminal sees an idle
+	 * line rather than a break while the board sleeps.
+	 */
+	ffuart_pins: ffuart-pins {
+		ffuart-rxd-pins {
+			groups = "P34";
+			function = "FFRXD";
+		};
+
+		ffuart-cts-pins {
+			groups = "P35";
+			function = "CTS";
+		};
+
+		ffuart-dsr-pins {
+			groups = "P37";
+			function = "DSR";
+		};
+
+		ffuart-txd-pins {
+			groups = "P39";
+			function = "FFTXD";
+			low-power-enable;
+		};
+
+		ffuart-dtr-pins {
+			groups = "P40";
+			function = "DTR";
+			low-power-disable;
+		};
+
+		ffuart-rts-pins {
+			groups = "P41";
+			function = "RTS";
+			low-power-disable;
+		};
+	};
+
+	/* The chip select sleeps high, deselected. */
+	ssp1_pins: ssp1-pins {
+		ssp1-sclk-pins {
+			groups = "P23";
+			function = "SCLK";
+			low-power-disable;
+		};
+
+		ssp1-cs-pins {
+			groups = "P24";
+			function = "gpio_out";
+			low-power-enable;
+		};
+
+		ssp1-txd-pins {
+			groups = "P25";
+			function = "TXD";
+			low-power-disable;
+		};
+
+		ssp1-rxd-pins {
+			groups = "P26";
+			function = "RXD";
+		};
+	};
+
+	/* The chip select sleeps high, deselected. */
+	mmc_pins: mmc-pins {
+		mmc-clk-pins {
+			groups = "P6";
+			function = "MMCCLK";
+			low-power-disable;
+		};
+
+		mmc-cs0-pins {
+			groups = "P8";
+			function = "MMCCS0";
+			low-power-enable;
+		};
+	};
+
+	/* The panel's data and control lines; all sleep low. */
+	lcdc_pins: lcdc-pins {
+		lcd-ldd0-pins {
+			groups = "P58";
+			function = "LDD<0>";
+			low-power-disable;
+		};
+
+		lcd-ldd1-pins {
+			groups = "P59";
+			function = "LDD<1>";
+			low-power-disable;
+		};
+
+		lcd-ldd2-pins {
+			groups = "P60";
+			function = "LDD<2>";
+			low-power-disable;
+		};
+
+		lcd-ldd3-pins {
+			groups = "P61";
+			function = "LDD<3>";
+			low-power-disable;
+		};
+
+		lcd-ldd4-pins {
+			groups = "P62";
+			function = "LDD<4>";
+			low-power-disable;
+		};
+
+		lcd-ldd5-pins {
+			groups = "P63";
+			function = "LDD<5>";
+			low-power-disable;
+		};
+
+		lcd-ldd6-pins {
+			groups = "P64";
+			function = "LDD<6>";
+			low-power-disable;
+		};
+
+		lcd-ldd7-pins {
+			groups = "P65";
+			function = "LDD<7>";
+			low-power-disable;
+		};
+
+		lcd-ldd8-pins {
+			groups = "P66";
+			function = "LDD<8>";
+			low-power-disable;
+		};
+
+		lcd-ldd9-pins {
+			groups = "P67";
+			function = "LDD<9>";
+			low-power-disable;
+		};
+
+		lcd-ldd10-pins {
+			groups = "P68";
+			function = "LDD<10>";
+			low-power-disable;
+		};
+
+		lcd-ldd11-pins {
+			groups = "P69";
+			function = "LDD<11>";
+			low-power-disable;
+		};
+
+		lcd-ldd12-pins {
+			groups = "P70";
+			function = "LDD<12>";
+			low-power-disable;
+		};
+
+		lcd-ldd13-pins {
+			groups = "P71";
+			function = "LDD<13>";
+			low-power-disable;
+		};
+
+		lcd-ldd14-pins {
+			groups = "P72";
+			function = "LDD<14>";
+			low-power-disable;
+		};
+
+		lcd-ldd15-pins {
+			groups = "P73";
+			function = "LDD<15>";
+			low-power-disable;
+		};
+
+		lcd-fclk-pins {
+			groups = "P74";
+			function = "LCD_FCLK";
+			low-power-disable;
+		};
+
+		lcd-lclk-pins {
+			groups = "P75";
+			function = "LCD_LCLK";
+			low-power-disable;
+		};
+
+		lcd-pclk-pins {
+			groups = "P76";
+			function = "LCD_PCLK";
+			low-power-disable;
+		};
+
+		lcd-acbias-pins {
+			groups = "P77";
+			function = "LCD_ACBIAS";
+			low-power-disable;
+		};
+	};
+};
+
+&pm {
+	marvell,stop-oscillator-in-sleep;
+};
