@@ -14,6 +14,8 @@
 #include <linux/platform_device.h>
 #include <linux/export.h>
 #include <linux/io.h>
+#include <linux/mod_devicetable.h>
+#include <linux/property.h>
 #include <asm/hardware/scoop.h>
 
 /* PCMCIA to Scoop linkage
@@ -35,6 +37,7 @@ struct  scoop_dev {
 	unsigned short suspend_clr;
 	unsigned short suspend_set;
 	u32 scoop_gpwr;
+	bool gpio_registered;
 };
 
 void reset_scoop(struct device *dev)
@@ -84,6 +87,16 @@ static int scoop_gpio_get(struct gpio_chip *chip, unsigned offset)
 
 	/* XXX: I'm unsure, but it seems so */
 	return !!(ioread16(sdev->base + SCOOP_GPRR) & (1 << (offset + 1)));
+}
+
+static int scoop_gpio_get_direction(struct gpio_chip *chip, unsigned int offset)
+{
+	struct scoop_dev *sdev = gpiochip_get_data(chip);
+
+	if (ioread16(sdev->base + SCOOP_GPCR) & (1 << (offset + 1)))
+		return GPIO_LINE_DIRECTION_OUT;
+
+	return GPIO_LINE_DIRECTION_IN;
 }
 
 static int scoop_gpio_direction_input(struct gpio_chip *chip,
@@ -206,18 +219,40 @@ static int scoop_probe(struct platform_device *pdev)
 	iowrite16(0x0140, devptr->base + SCOOP_MCR);
 	reset_scoop(&pdev->dev);
 	iowrite16(0x0000, devptr->base + SCOOP_CPR);
-	iowrite16(inf->io_dir & 0xffff, devptr->base + SCOOP_GPCR);
-	iowrite16(inf->io_out & 0xffff, devptr->base + SCOOP_GPWR);
-
-	devptr->suspend_clr = inf->suspend_clr;
-	devptr->suspend_set = inf->suspend_set;
 
 	devptr->gpio.base = -1;
 
-	if (inf->gpio_base != 0) {
+	if (inf) {
+		iowrite16(inf->io_dir & 0xffff, devptr->base + SCOOP_GPCR);
+		iowrite16(inf->io_out & 0xffff, devptr->base + SCOOP_GPWR);
+
+		devptr->suspend_clr = inf->suspend_clr;
+		devptr->suspend_set = inf->suspend_set;
+	}
+
+	/*
+	 * Without platform data the lines keep the levels and directions
+	 * the boot loader left, since some of them (charge enable, flash
+	 * write protect) must not glitch; consumers and hogs take them over.
+	 */
+	if (!inf || inf->gpio_base != 0) {
+		u32 ngpio = 12; /* PA11 = 0, PA12 = 1, etc. up to PA22 = 11 */
+
+		if (!inf) {
+			device_property_read_u32(&pdev->dev, "ngpios", &ngpio);
+			if (!ngpio || ngpio > 12) {
+				ret = -EINVAL;
+				goto err_gpio;
+			}
+			devptr->gpio.get_direction = scoop_gpio_get_direction;
+		} else {
+			devptr->gpio.base = inf->gpio_base;
+		}
+
 		devptr->gpio.label = dev_name(&pdev->dev);
-		devptr->gpio.base = inf->gpio_base;
-		devptr->gpio.ngpio = 12; /* PA11 = 0, PA12 = 1, etc. up to PA22 = 11 */
+		devptr->gpio.parent = &pdev->dev;
+		devptr->gpio.owner = THIS_MODULE;
+		devptr->gpio.ngpio = ngpio;
 		devptr->gpio.set = scoop_gpio_set;
 		devptr->gpio.get = scoop_gpio_get;
 		devptr->gpio.direction_input = scoop_gpio_direction_input;
@@ -226,6 +261,7 @@ static int scoop_probe(struct platform_device *pdev)
 		ret = gpiochip_add_data(&devptr->gpio, devptr);
 		if (ret)
 			goto err_gpio;
+		devptr->gpio_registered = true;
 	}
 
 	return 0;
@@ -243,13 +279,18 @@ static void scoop_remove(struct platform_device *pdev)
 {
 	struct scoop_dev *sdev = platform_get_drvdata(pdev);
 
-	if (sdev->gpio.base != -1)
+	if (sdev->gpio_registered)
 		gpiochip_remove(&sdev->gpio);
 
 	platform_set_drvdata(pdev, NULL);
 	iounmap(sdev->base);
 	kfree(sdev);
 }
+
+static const struct of_device_id scoop_of_match[] = {
+	{ .compatible = "sharp,scoop" },
+	{ }
+};
 
 static struct platform_driver scoop_driver = {
 	.probe		= scoop_probe,
@@ -258,6 +299,7 @@ static struct platform_driver scoop_driver = {
 	.resume		= scoop_resume,
 	.driver		= {
 		.name	= "sharp-scoop",
+		.of_match_table = scoop_of_match,
 	},
 };
 
