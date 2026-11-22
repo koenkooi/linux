@@ -1,239 +1,152 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Backlight control code for Sharp Zaurus SL-5500
+ * Frontlight of the Sharp LoCoMo companion chip
  *
  * Copyright 2005 John Lenz <lenz@cs.wisc.edu>
- * Maintainer: Pavel Machek <pavel@ucw.cz> (unless John wants to :-)
- *
- * This driver assumes single CPU. That's okay, because collie is
- * slightly old hardware, and no one is going to retrofit second CPU to
- * old PDA.
  */
 
-/* LCD power functions */
-#include <linux/module.h>
-#include <linux/init.h>
-#include <linux/delay.h>
-#include <linux/device.h>
-#include <linux/interrupt.h>
 #include <linux/backlight.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
+#include <linux/mfd/locomo.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/property.h>
+#include <linux/regmap.h>
 
-#include <asm/hardware/locomo.h>
-#include <asm/irq.h>
-#include <asm/mach/sharpsl_param.h>
-#include <asm/mach-types.h>
+/*
+ * The five levels of the vendor kernels, as PWM duty, voltage range
+ * select and PWM cycle. The vendor code notes that its mains and battery
+ * tables come out the same.
+ */
+static const struct {
+	u16 duty;
+	u8 vr;
+	u16 cycle;
+} locomo_bl_levels[] = {
+	{   0, 0, 161 },
+	{ 117, 0, 161 },
+	{ 163, 0, 148 },
+	{ 194, 0, 161 },
+	{ 194, 1, 161 },
+};
 
-#include "../../../arch/arm/mach-sa1100/generic.h"
+#define LOCOMO_BL_MAX		(ARRAY_SIZE(locomo_bl_levels) - 1)
+#define LOCOMO_BL_DEFAULT	2
 
-static struct backlight_device *locomolcd_bl_device;
-static struct locomo_dev *locomolcd_dev;
-static unsigned long locomolcd_flags;
-#define LOCOMOLCD_SUSPENDED     0x01
+struct locomo_bl {
+	struct regmap *regmap;
+	struct gpio_desc *vr;
+};
 
-static void locomolcd_on(int comadj)
+static int locomo_bl_update_status(struct backlight_device *bd)
 {
-	locomo_gpio_set_dir(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_VSHA_ON, 0);
-	locomo_gpio_write(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_VSHA_ON, 1);
-	mdelay(2);
+	struct locomo_bl *bl = bl_get_data(bd);
+	int level = backlight_get_brightness(bd);
+	int ret;
 
-	locomo_gpio_set_dir(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_VSHD_ON, 0);
-	locomo_gpio_write(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_VSHD_ON, 1);
-	mdelay(2);
+	if (level > LOCOMO_BL_MAX)
+		return -EINVAL;
 
-	locomo_m62332_senddata(locomolcd_dev, comadj, 0);
-	mdelay(5);
+	gpiod_set_value_cansleep(bl->vr, locomo_bl_levels[level].vr);
 
-	locomo_gpio_set_dir(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_VEE_ON, 0);
-	locomo_gpio_write(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_VEE_ON, 1);
-	mdelay(10);
+	/* The PWM is stopped while its duty changes. */
+	ret = regmap_write(bl->regmap, LOCOMO_ALS, locomo_bl_levels[level].cycle);
+	if (ret)
+		return ret;
+	usleep_range(100, 200);
+	ret = regmap_write(bl->regmap, LOCOMO_ALD, locomo_bl_levels[level].duty);
+	if (ret)
+		return ret;
 
-	/* TFTCRST | CPSOUT=0 | CPSEN */
-	locomo_writel(0x01, locomolcd_dev->mapbase + LOCOMO_TC);
-
-	/* Set CPSD */
-	locomo_writel(6, locomolcd_dev->mapbase + LOCOMO_CPSD);
-
-	/* TFTCRST | CPSOUT=0 | CPSEN */
-	locomo_writel((0x04 | 0x01), locomolcd_dev->mapbase + LOCOMO_TC);
-	mdelay(10);
-
-	locomo_gpio_set_dir(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_MOD, 0);
-	locomo_gpio_write(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_MOD, 1);
+	return regmap_write(bl->regmap, LOCOMO_ALS,
+			    locomo_bl_levels[level].cycle | LOCOMO_ALS_EN);
 }
 
-static void locomolcd_off(int comadj)
+static const struct backlight_ops locomo_bl_ops = {
+	.options	= BL_CORE_SUSPENDRESUME,
+	.update_status	= locomo_bl_update_status,
+};
+
+static int locomo_bl_probe(struct platform_device *pdev)
 {
-	/* TFTCRST=1 | CPSOUT=1 | CPSEN = 0 */
-	locomo_writel(0x06, locomolcd_dev->mapbase + LOCOMO_TC);
-	mdelay(1);
+	struct backlight_properties props = {
+		.type		= BACKLIGHT_RAW,
+		.max_brightness	= LOCOMO_BL_MAX,
+		.brightness	= LOCOMO_BL_DEFAULT,
+		.scale		= BACKLIGHT_SCALE_NON_LINEAR,
+	};
+	struct device *dev = &pdev->dev;
+	struct backlight_device *bd;
+	struct locomo_bl *bl;
+	u32 level;
 
-	locomo_gpio_write(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_VSHA_ON, 0);
-	mdelay(110);
+	bl = devm_kzalloc(dev, sizeof(*bl), GFP_KERNEL);
+	if (!bl)
+		return -ENOMEM;
 
-	locomo_gpio_write(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_VEE_ON, 0);
-	mdelay(700);
+	bl->regmap = dev_get_regmap(dev->parent, NULL);
+	if (!bl->regmap)
+		return dev_err_probe(dev, -ENODEV, "no parent register map\n");
 
-	/* TFTCRST=0 | CPSOUT=0 | CPSEN = 0 */
-	locomo_writel(0, locomolcd_dev->mapbase + LOCOMO_TC);
-	locomo_gpio_write(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_MOD, 0);
-	locomo_gpio_write(locomolcd_dev->dev.parent, LOCOMO_GPIO_LCD_VSHD_ON, 0);
-}
+	bl->vr = devm_gpiod_get(dev, "vr", GPIOD_OUT_LOW);
+	if (IS_ERR(bl->vr))
+		return dev_err_probe(dev, PTR_ERR(bl->vr),
+				     "failed to get VR GPIO\n");
 
-void locomolcd_power(int on)
-{
-	int comadj = sharpsl_param.comadj;
-	unsigned long flags;
-
-	local_irq_save(flags);
-
-	if (!locomolcd_dev) {
-		local_irq_restore(flags);
-		return;
-	}
-
-	/* read comadj */
-	if (comadj == -1 && machine_is_collie())
-		comadj = 128;
-
-	if (on)
-		locomolcd_on(comadj);
-	else
-		locomolcd_off(comadj);
-
-	local_irq_restore(flags);
-}
-EXPORT_SYMBOL(locomolcd_power);
-
-static int current_intensity;
-
-static int locomolcd_set_intensity(struct backlight_device *bd)
-{
-	int intensity = backlight_get_brightness(bd);
-
-	if (locomolcd_flags & LOCOMOLCD_SUSPENDED)
-		intensity = 0;
-
-	switch (intensity) {
 	/*
-	 * AC and non-AC are handled differently,
-	 * but produce same results in sharp code?
+	 * A panel that links to the frontlight switches it on once its rails
+	 * are up and off before they drop, so it starts off here; resume then
+	 * keeps whatever state the panel left it in.
 	 */
-	case 0:
-		locomo_frontlight_set(locomolcd_dev, 0, 0, 161);
-		break;
-	case 1:
-		locomo_frontlight_set(locomolcd_dev, 117, 0, 161);
-		break;
-	case 2:
-		locomo_frontlight_set(locomolcd_dev, 163, 0, 148);
-		break;
-	case 3:
-		locomo_frontlight_set(locomolcd_dev, 194, 0, 161);
-		break;
-	case 4:
-		locomo_frontlight_set(locomolcd_dev, 194, 1, 161);
-		break;
-	default:
-		return -ENODEV;
+	if (dev->of_node && dev->of_node->phandle)
+		props.power = BACKLIGHT_POWER_OFF;
+
+	if (!device_property_read_u32(dev, "default-brightness-level", &level)) {
+		if (level > LOCOMO_BL_MAX)
+			return dev_err_probe(dev, -EINVAL,
+					     "default-brightness-level %u out of range\n",
+					     level);
+		props.brightness = level;
 	}
-	current_intensity = intensity;
-	return 0;
+
+	bd = devm_backlight_device_register(dev, dev_name(dev), dev, bl,
+					    &locomo_bl_ops, &props);
+	if (IS_ERR(bd))
+		return dev_err_probe(dev, PTR_ERR(bd),
+				     "failed to register backlight\n");
+
+	platform_set_drvdata(pdev, bd);
+
+	return backlight_update_status(bd);
 }
 
-static int locomolcd_get_intensity(struct backlight_device *bd)
+static void locomo_bl_shutdown(struct platform_device *pdev)
 {
-	return current_intensity;
+	struct backlight_device *bd = platform_get_drvdata(pdev);
+
+	bd->props.power = BACKLIGHT_POWER_OFF;
+	backlight_update_status(bd);
 }
 
-static const struct backlight_ops locomobl_data = {
-	.get_brightness = locomolcd_get_intensity,
-	.update_status  = locomolcd_set_intensity,
+static const struct of_device_id locomo_bl_of_match[] = {
+	{ .compatible = "sharp,locomo-backlight" },
+	{ }
 };
+MODULE_DEVICE_TABLE(of, locomo_bl_of_match);
 
-#ifdef CONFIG_PM_SLEEP
-static int locomolcd_suspend(struct device *dev)
-{
-	locomolcd_flags |= LOCOMOLCD_SUSPENDED;
-	locomolcd_set_intensity(locomolcd_bl_device);
-	return 0;
-}
-
-static int locomolcd_resume(struct device *dev)
-{
-	locomolcd_flags &= ~LOCOMOLCD_SUSPENDED;
-	locomolcd_set_intensity(locomolcd_bl_device);
-	return 0;
-}
-#endif
-
-static SIMPLE_DEV_PM_OPS(locomolcd_pm_ops, locomolcd_suspend, locomolcd_resume);
-
-static int locomolcd_probe(struct locomo_dev *ldev)
-{
-	struct backlight_properties props;
-	unsigned long flags;
-
-	local_irq_save(flags);
-	locomolcd_dev = ldev;
-
-	locomo_gpio_set_dir(ldev->dev.parent, LOCOMO_GPIO_FL_VR, 0);
-
-	local_irq_restore(flags);
-
-	memset(&props, 0, sizeof(struct backlight_properties));
-	props.type = BACKLIGHT_RAW;
-	props.max_brightness = 4;
-	locomolcd_bl_device = backlight_device_register("locomo-bl",
-							&ldev->dev, NULL,
-							&locomobl_data, &props);
-
-	if (IS_ERR(locomolcd_bl_device))
-		return PTR_ERR(locomolcd_bl_device);
-
-	/* Set up frontlight so that screen is readable */
-	locomolcd_bl_device->props.brightness = 2;
-	locomolcd_set_intensity(locomolcd_bl_device);
-
-	return 0;
-}
-
-static void locomolcd_remove(struct locomo_dev *dev)
-{
-	unsigned long flags;
-
-	locomolcd_bl_device->props.brightness = 0;
-	locomolcd_bl_device->props.power = 0;
-	locomolcd_set_intensity(locomolcd_bl_device);
-
-	backlight_device_unregister(locomolcd_bl_device);
-	local_irq_save(flags);
-	locomolcd_dev = NULL;
-	local_irq_restore(flags);
-}
-
-static struct locomo_driver poodle_lcd_driver = {
-	.drv = {
-		.name	= "locomo-backlight",
-		.pm	= &locomolcd_pm_ops,
+static struct platform_driver locomo_bl_driver = {
+	.probe = locomo_bl_probe,
+	.shutdown = locomo_bl_shutdown,
+	.driver = {
+		.name = "locomo-backlight",
+		.of_match_table = locomo_bl_of_match,
 	},
-	.devid	= LOCOMO_DEVID_BACKLIGHT,
-	.probe	= locomolcd_probe,
-	.remove	= locomolcd_remove,
 };
-
-static int __init locomolcd_init(void)
-{
-	return locomo_driver_register(&poodle_lcd_driver);
-}
-
-static void __exit locomolcd_exit(void)
-{
-	locomo_driver_unregister(&poodle_lcd_driver);
-}
-
-module_init(locomolcd_init);
-module_exit(locomolcd_exit);
+module_platform_driver(locomo_bl_driver);
 
 MODULE_AUTHOR("John Lenz <lenz@cs.wisc.edu>, Pavel Machek <pavel@ucw.cz>");
-MODULE_DESCRIPTION("Collie LCD driver");
+MODULE_DESCRIPTION("LoCoMo frontlight driver");
 MODULE_LICENSE("GPL");

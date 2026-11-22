@@ -227,12 +227,13 @@ config BACKLIGHT_LM3533
 	  levels.
 
 config BACKLIGHT_LOCOMO
-	tristate "Sharp LOCOMO LCD/Backlight Driver"
-	depends on SHARP_LOCOMO
-	default y
+	tristate "Sharp LoCoMo frontlight driver"
+	depends on MFD_SHARP_LOCOMO
+	depends on GPIOLIB
 	help
-	  If you have a Sharp Zaurus SL-5500 (Collie) or SL-5600 (Poodle) say y to
-	  enable the LCD/backlight driver.
+	  Say y to enable the frontlight driven by the Sharp LoCoMo
+	  companion chip, as found on the Sharp Zaurus SL-5500 (Collie)
+	  and SL-5600 (Poodle).
 
 config BACKLIGHT_OMAP1
 	tristate "OMAP1 PWL-based LCD Backlight"

@@ -61,7 +61,8 @@ config SA1100_COLLIE
 	  Say Y here to support the Sharp Zaurus SL5500 PDAs. The kernel
 	  boots either from the boot loader's ATAGs with the legacy board
 	  code, or with a devicetree blob whose root compatible is
-	  "sharp,collie".
+	  "sharp,collie". The keyboard, the LEDs, the frontlight and the
+	  LCD power sequence work only with the devicetree.
 
 config SA1100_H3600
 	bool "Compaq iPAQ H3600/H3700"
