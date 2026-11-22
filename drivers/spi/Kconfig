@@ -602,6 +602,18 @@ config SPI_LM70_LLP
 	  which interfaces to an LM70 temperature sensor using
 	  a parallel port.
 
+config SPI_LOCOMO
+	tristate "Sharp LoCoMo SPI master"
+	depends on MFD_SHARP_LOCOMO
+	help
+	  This enables the SPI master of the Sharp LoCoMo companion chip,
+	  a byte-wide controller with a single chip select. On the Sharp
+	  Zaurus SL-5500 it connects the SD/MMC slot, which is then driven
+	  by the MMC over SPI driver.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called spi-locomo.
+
 config SPI_LOONGSON_CORE
 	tristate
 	depends on LOONGARCH || COMPILE_TEST
