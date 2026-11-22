@@ -1,0 +1,428 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/sharp,locomo.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp LoCoMo companion chip
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  LoCoMo is a Sharp gate array attached to the static memory bus of some
+  older ARM handhelds. Behind one 16-bit register window and one interrupt
+  output it has a keyboard matrix scanner, two LED blinkers, a frontlight
+  PWM, the control signals of a TFT panel, a bit-banged two-wire bus to an
+  external DAC, an SPI master, an audio clock, 16 GPIO lines with edge
+  interrupts and a 9.216 MHz clock output.
+
+  The GPIO lines are provided by the chip node itself, which is also the
+  interrupt controller for their edge interrupts. Each function that has
+  a consumer on a board is described by a child node.
+
+properties:
+  compatible:
+    const: sharp,locomo
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description:
+      The chip's interrupt output. It pulses low, so the falling edge is
+      the trigger.
+
+  gpio-controller: true
+
+  "#gpio-cells":
+    const: 2
+
+  gpio-line-names:
+    maxItems: 16
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 2
+    description:
+      The GPIO line number and the edge trigger type. Only edge triggers
+      are supported.
+
+  "#clock-cells":
+    const: 1
+    description:
+      See include/dt-bindings/clock/sharp,locomo.h for the clock outputs.
+
+  keyboard:
+    type: object
+    $ref: /schemas/input/matrix-keymap.yaml#
+    unevaluatedProperties: false
+    description:
+      Keyboard matrix scanner. The scanner strobes 8 columns and senses 16
+      rows; keys are given in linux,keymap as MATRIX_KEY(row, column,
+      code) with row 0-15 and column 0-7. The chip interrupts on a key
+      press only, so key release is found by rescanning.
+
+    properties:
+      compatible:
+        const: sharp,locomo-keyboard
+
+      wakeup-source: true
+
+    required:
+      - compatible
+      - linux,keymap
+
+  leds:
+    type: object
+    additionalProperties: false
+    description:
+      The two LED blinker outputs.
+
+    properties:
+      compatible:
+        const: sharp,locomo-leds
+
+      "#address-cells":
+        const: 1
+
+      "#size-cells":
+        const: 0
+
+    patternProperties:
+      "^led@[01]$":
+        type: object
+        $ref: /schemas/leds/common.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          reg:
+            enum: [0, 1]
+            description: Blinker output, 0 for LPT0 and 1 for LPT1.
+
+        required:
+          - reg
+
+    required:
+      - compatible
+      - "#address-cells"
+      - "#size-cells"
+
+  backlight:
+    type: object
+    $ref: /schemas/leds/backlight/common.yaml#
+    unevaluatedProperties: false
+    description:
+      Frontlight driven by the chip's PWM, with a GPIO selecting the
+      voltage range of the frontlight supply. The five brightness levels
+      are fixed pairs of PWM settings and range selections, so the levels
+      are not configurable.
+
+    properties:
+      compatible:
+        const: sharp,locomo-backlight
+
+      vr-gpios:
+        maxItems: 1
+        description:
+          Voltage range select of the frontlight supply, asserted only at
+          the highest level.
+
+      default-brightness-level:
+        maximum: 4
+
+    required:
+      - compatible
+      - vr-gpios
+
+  i2c:
+    type: object
+    $ref: /schemas/i2c/i2c-controller.yaml#
+    unevaluatedProperties: false
+    description:
+      Two-wire bus bit-banged through the chip's DAC register, used to
+      reach an external DAC.
+
+    properties:
+      compatible:
+        const: sharp,locomo-i2c
+
+    required:
+      - compatible
+
+  panel:
+    type: object
+    $ref: /schemas/display/panel/panel-common.yaml#
+    unevaluatedProperties: false
+    description: |
+      TFT panel whose supplies are switched by chip GPIO lines and whose
+      charge pump is driven by the chip's TFT control signals. The common
+      electrode voltage (comadj) comes from a channel of an external DAC.
+
+      Power-up order: vsha, 2 ms, vshd, 2 ms, comadj, 5 ms, vee, 10 ms,
+      charge pump start, 10 ms, mod. Power-down order: charge pump stop,
+      1 ms, vsha, 110 ms, vee, 700 ms, charge pump off, mod, vshd.
+
+    properties:
+      compatible:
+        const: sharp,locomo-lcd
+
+      vsha-gpios:
+        maxItems: 1
+        description: Analog supply enable.
+
+      vshd-gpios:
+        maxItems: 1
+        description: Digital supply enable.
+
+      vee-gpios:
+        maxItems: 1
+        description: Gate bias supply enable.
+
+      mod-gpios:
+        maxItems: 1
+        description: Panel enable, asserted last at power-up.
+
+      io-channels:
+        maxItems: 1
+        description: DAC channel that sets the common electrode voltage.
+
+      io-channel-names:
+        const: comadj
+
+      nvmem-cells:
+        maxItems: 1
+        description:
+          Boot loader parameter record holding the factory comadj value,
+          8 bytes long, the ASCII magic "CMAD" followed by the value as a
+          32-bit little-endian integer. The record is ignored when the
+          magic does not match or the value is outside 0-255.
+
+      nvmem-cell-names:
+        const: comadj
+
+      sharp,comadj-default:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        maximum: 255
+        description:
+          DAC code for the common electrode voltage, used when there is no
+          valid factory value.
+
+    required:
+      - compatible
+      - vsha-gpios
+      - vshd-gpios
+      - vee-gpios
+      - mod-gpios
+      - io-channels
+      - io-channel-names
+      - sharp,comadj-default
+      - panel-timing
+      - port
+
+  spi:
+    type: object
+    $ref: /schemas/spi/spi-controller.yaml#
+    unevaluatedProperties: false
+    description:
+      SPI master with a single chip select, 8-bit words only.
+
+    properties:
+      compatible:
+        const: sharp,locomo-spi
+
+    required:
+      - compatible
+
+  audio-controller:
+    type: object
+    $ref: /schemas/sound/component-common.yaml#
+    unevaluatedProperties: false
+    description:
+      Audio clock generator and PCM audio interface. The generator divides
+      one of two oscillator inputs into the system clock of an external
+      DAC (MCLK) and a clock at 64 times the sample rate (64FS) that the
+      host serial port divides its bit clock from. The interface derives
+      the bit clock and the left/right clock of the DAC from the clock and
+      frame signals of the host serial port.
+
+    properties:
+      compatible:
+        const: sharp,locomo-audio
+
+      clocks:
+        items:
+          - description: Oscillator selected by XSEL = 0.
+          - description: Oscillator selected by XSEL = 1.
+
+      clock-names:
+        items:
+          - const: xsel0
+          - const: xsel1
+
+      "#clock-cells":
+        const: 1
+        description:
+          See include/dt-bindings/clock/sharp,locomo.h for the clock
+          outputs.
+
+    required:
+      - compatible
+      - clocks
+      - clock-names
+      - "#clock-cells"
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - gpio-controller
+  - "#gpio-cells"
+  - interrupt-controller
+  - "#interrupt-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/input/input.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/leds/common.h>
+
+    locomo: system-controller@40000000 {
+        compatible = "sharp,locomo";
+        reg = <0x40000000 0x2000>;
+        interrupt-parent = <&gpio>;
+        interrupts = <25 IRQ_TYPE_EDGE_FALLING>;
+        gpio-controller;
+        #gpio-cells = <2>;
+        interrupt-controller;
+        #interrupt-cells = <2>;
+        #clock-cells = <1>;
+
+        keyboard {
+            compatible = "sharp,locomo-keyboard";
+            wakeup-source;
+            linux,keymap = <
+                MATRIX_KEY(0, 0, KEY_ESC)     MATRIX_KEY(0, 1, KEY_MENU)
+                MATRIX_KEY(0, 2, KEY_F15)     MATRIX_KEY(0, 3, KEY_RIGHT)
+                MATRIX_KEY(1, 0, KEY_F16)     MATRIX_KEY(1, 1, KEY_HOME)
+                MATRIX_KEY(1, 3, KEY_UP)      MATRIX_KEY(1, 4, KEY_DOWN)
+                MATRIX_KEY(2, 1, KEY_F18)     MATRIX_KEY(2, 2, KEY_MAIL)
+                MATRIX_KEY(2, 3, KEY_LEFT)    MATRIX_KEY(2, 4, KEY_ENTER)
+                MATRIX_KEY(5, 3, KEY_P)       MATRIX_KEY(5, 4, KEY_BACKSPACE)
+                MATRIX_KEY(5, 5, KEY_ENTER)   MATRIX_KEY(5, 6, KEY_DOT)
+                MATRIX_KEY(6, 5, KEY_RIGHTSHIFT)
+                MATRIX_KEY(7, 3, KEY_O)       MATRIX_KEY(7, 4, KEY_L)
+                MATRIX_KEY(7, 5, KEY_K)       MATRIX_KEY(7, 6, KEY_COMMA)
+                MATRIX_KEY(7, 7, KEY_M)
+                MATRIX_KEY(8, 3, KEY_I)       MATRIX_KEY(8, 4, KEY_U)
+                MATRIX_KEY(8, 5, KEY_J)       MATRIX_KEY(8, 6, KEY_N)
+                MATRIX_KEY(8, 7, KEY_SPACE)
+                MATRIX_KEY(9, 3, KEY_Y)       MATRIX_KEY(9, 4, KEY_H)
+                MATRIX_KEY(9, 5, KEY_G)       MATRIX_KEY(9, 6, KEY_B)
+                MATRIX_KEY(9, 7, KEY_V)
+                MATRIX_KEY(10, 3, KEY_T)      MATRIX_KEY(10, 4, KEY_R)
+                MATRIX_KEY(10, 5, KEY_F)      MATRIX_KEY(10, 6, KEY_C)
+                MATRIX_KEY(10, 7, KEY_APOSTROPHE)
+                MATRIX_KEY(11, 3, KEY_E)      MATRIX_KEY(11, 4, KEY_D)
+                MATRIX_KEY(11, 5, KEY_X)      MATRIX_KEY(11, 6, KEY_Z)
+                MATRIX_KEY(11, 7, KEY_SLASH)
+                MATRIX_KEY(12, 3, KEY_W)      MATRIX_KEY(12, 4, KEY_Q)
+                MATRIX_KEY(12, 5, KEY_S)      MATRIX_KEY(12, 6, KEY_A)
+                MATRIX_KEY(13, 6, KEY_LEFTSHIFT)
+                MATRIX_KEY(14, 6, KEY_TAB)
+                MATRIX_KEY(15, 6, KEY_LEFTCTRL)
+            >;
+        };
+
+        leds {
+            compatible = "sharp,locomo-leds";
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            led@0 {
+                reg = <0>;
+                color = <LED_COLOR_ID_AMBER>;
+                function = LED_FUNCTION_CHARGING;
+            };
+
+            led@1 {
+                reg = <1>;
+                color = <LED_COLOR_ID_GREEN>;
+                function = LED_FUNCTION_INDICATOR;
+            };
+        };
+
+        frontlight: backlight {
+            compatible = "sharp,locomo-backlight";
+            vr-gpios = <&locomo 9 GPIO_ACTIVE_HIGH>;
+            default-brightness-level = <2>;
+        };
+
+        i2c {
+            compatible = "sharp,locomo-i2c";
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            dac: dac@4e {
+                compatible = "renesas,m62332";
+                reg = <0x4e>;
+                #io-channel-cells = <1>;
+            };
+        };
+
+        panel {
+            compatible = "sharp,locomo-lcd";
+            vsha-gpios = <&locomo 4 GPIO_ACTIVE_HIGH>;
+            vshd-gpios = <&locomo 5 GPIO_ACTIVE_HIGH>;
+            vee-gpios = <&locomo 6 GPIO_ACTIVE_HIGH>;
+            mod-gpios = <&locomo 7 GPIO_ACTIVE_HIGH>;
+            io-channels = <&dac 0>;
+            io-channel-names = "comadj";
+            sharp,comadj-default = <128>;
+            backlight = <&frontlight>;
+
+            panel-timing {
+                clock-frequency = <5830000>;
+                hactive = <320>;
+                vactive = <240>;
+                hfront-porch = <30>;
+                hback-porch = <11>;
+                hsync-len = <5>;
+                vfront-porch = <0>;
+                vback-porch = <2>;
+                vsync-len = <1>;
+            };
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&lcdc_out>;
+                };
+            };
+        };
+
+        spi {
+            compatible = "sharp,locomo-spi";
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            mmc@0 {
+                compatible = "mmc-spi-slot";
+                reg = <0>;
+                spi-max-frequency = <24576000>;
+                voltage-ranges = <3200 3400>;
+            };
+        };
+
+        audio-controller {
+            compatible = "sharp,locomo-audio";
+            clocks = <&osc_audio_44k1>, <&osc_audio_48k>;
+            clock-names = "xsel0", "xsel1";
+            #clock-cells = <1>;
+        };
+    };
+...
