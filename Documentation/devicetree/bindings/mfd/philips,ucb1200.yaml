@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/philips,ucb1200.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Philips UCB1200/UCB1300 and Toshiba TC35143 MCP codecs
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  Audio and telecom codecs on an MCP link with a resistive touchscreen
+  interface, a 10-bit ADC with four general inputs AD0-AD3, ten
+  general-purpose I/O lines and an interrupt controller for the I/O
+  lines, the touchscreen and the ADC. The TC35143 is register compatible
+  with the UCB1200.
+
+  The node is the "codec" child of an MCP controller node.
+
+properties:
+  compatible:
+    enum:
+      - philips,ucb1200
+      - philips,ucb1300
+      - toshiba,tc35143
+
+  interrupts:
+    description:
+      The IRQ output of the codec. Without it the driver probes for the
+      line at boot.
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  gpio-controller: true
+
+  "#gpio-cells":
+    const: 2
+
+  gpio-line-names:
+    maxItems: 10
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 2
+    description:
+      The first cell is the interrupt source of the codec status register
+      (0-9 the I/O lines, 11 ADC, 12-13 touchscreen), the second the edge
+      type.
+
+  "#io-channel-cells":
+    const: 1
+    description:
+      The ADC input, 0-3 for AD0-AD3. The inputs are divided down inside
+      the codec; the full scale is 7.5 V on the UCB1200 and 6.6 V on the
+      TC35143.
+
+  wakeup-source: true
+
+  touchscreen:
+    type: object
+    $ref: /schemas/input/touchscreen/touchscreen.yaml#
+    description:
+      The resistive touchscreen interface. The touchscreen is used only
+      when this node is present.
+    properties:
+      sharp,tbl-chk-gpios:
+        description:
+          Output, normally a codec I/O line, that selects an external
+          pressure detection circuit. With it, pressure is measured on
+          AD2 and pen-down is reported by the X plate going high.
+        maxItems: 1
+
+    unevaluatedProperties: false
+
+required:
+  - compatible
+
+dependencies:
+  "#gpio-cells": [ gpio-controller ]
+  "#interrupt-cells": [ interrupt-controller ]
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    mcp {
+        ucb: codec {
+            compatible = "toshiba,tc35143";
+            interrupts-extended = <&gpio 23 IRQ_TYPE_EDGE_RISING>;
+            reset-gpios = <&gpio 16 GPIO_ACTIVE_LOW>;
+            gpio-controller;
+            #gpio-cells = <2>;
+            gpio-line-names = "VERSION0", "TBL_CHK", "VPEN_ON", "IR_ON",
+                              "AMP_ON", "VERSION1", "BUZZER_BIAS",
+                              "MBAT_ON", "BBAT_ON", "TMP_ON";
+            interrupt-controller;
+            #interrupt-cells = <2>;
+            #io-channel-cells = <1>;
+
+            touchscreen {
+                sharp,tbl-chk-gpios = <&ucb 1 GPIO_ACTIVE_HIGH>;
+            };
+        };
+    };
+...
