@@ -1,0 +1,632 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for the Sharp Zaurus SL-5500 ("collie") handheld.
+ *
+ * Copyright (C) 2026 Koen Kooi
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/clock/sharp,locomo.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
+#include "sa1110.dtsi"
+
+/ {
+	model = "Sharp Zaurus SL-5500";
+	compatible = "sharp,collie", "intel,sa1110";
+
+	aliases {
+		serial0 = &uart3;
+		serial1 = &uart1;
+	};
+
+	chosen {
+		bootargs = "console=ttySA0,115200n8 console=tty1";
+		stdout-path = &uart3;
+	};
+
+	/*
+	 * 64 MiB on the SL-5500. A boot loader that knows better passes the
+	 * size in the ATAGs, which ARM_ATAG_DTB_COMPAT merges into an
+	 * appended DTB.
+	 */
+	memory@c0000000 {
+		device_type = "memory";
+		reg = <0xc0000000 0x04000000>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-power {
+			label = "On key";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		/* The sync button of the cradle. */
+		key-sync {
+			label = "Sync";
+			linux,code = <KEY_WAKEUP>;
+			gpios = <&gpio 24 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+	};
+
+	/*
+	 * AC_IN reads high with the adapter connected. gpio-charger always
+	 * arms its interrupt as a wake source, so plugging or unplugging the
+	 * adapter wakes the system and the battery driver re-evaluates the
+	 * charger.
+	 */
+	ac: charger {
+		compatible = "gpio-charger";
+		charger-type = "mains";
+		gpios = <&gpio 1 GPIO_ACTIVE_HIGH>;
+	};
+
+	/*
+	 * Main and backup cell share ADC input AD1 of the codec. MBAT_ON and
+	 * BBAT_ON connect one of them to the input, never both, and both are
+	 * off between readings, as the vendor code leaves them.
+	 */
+	bat_sel: mux-controller-battery {
+		compatible = "gpio-mux";
+		#mux-control-cells = <0>;
+		mux-gpios = <&ucb 7 GPIO_ACTIVE_HIGH>, <&ucb 8 GPIO_ACTIVE_HIGH>;
+		idle-state = <0>;
+	};
+
+	/* TMP_ON powers the thermistor divider on AD0. */
+	tmp_sel: mux-controller-temperature {
+		compatible = "gpio-mux";
+		#mux-control-cells = <0>;
+		mux-gpios = <&ucb 9 GPIO_ACTIVE_HIGH>;
+		idle-state = <0>;
+	};
+
+	/* The 5 ms settle time is the one the legacy battery driver waits. */
+	bat_adc: adc-battery-mux {
+		compatible = "io-channel-mux";
+		io-channels = <&ucb 1>;
+		io-channel-names = "parent";
+		#io-channel-cells = <1>;
+		mux-controls = <&bat_sel>;
+		settle-time-us = <5000>;
+		channels = "", "main", "backup";
+	};
+
+	tmp_adc: adc-temperature-mux {
+		compatible = "io-channel-mux";
+		io-channels = <&ucb 0>;
+		io-channel-names = "parent";
+		#io-channel-cells = <1>;
+		mux-controls = <&tmp_sel>;
+		settle-time-us = <5000>;
+		channels = "", "temperature";
+	};
+
+	/*
+	 * voltage-max-design is 4.20 V, the level the vendor table reads as
+	 * full with the adapter connected. voltage-min-design is the vendor
+	 * fatal level, 3.56 V, at which the driver powers the system off when
+	 * no adapter is connected. The capacity table holds only the three
+	 * points of the vendor table that come from Sharp, which were
+	 * measured with the frontlight on; above 3.68 V the capacity reads
+	 * 75%. The table temperature is required by the table format; the
+	 * vendor table has none.
+	 */
+	main_cell: battery-main-cell {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		voltage-max-design-microvolt = <4200000>;
+		voltage-min-design-microvolt = <3560000>;
+		ocv-capacity-celsius = <20>;
+		ocv-capacity-table-0 = <3680000 75>, <3580000 25>, <3560000 5>;
+	};
+
+	backup_cell: battery-backup-cell {
+		compatible = "simple-battery";
+		voltage-max-design-microvolt = <3000000>;
+		voltage-min-design-microvolt = <1900000>;
+	};
+
+	/*
+	 * CO (GPIO20) is the charge-complete output of the charger. The
+	 * vendor code relies on it alone to end a charge and does not restart
+	 * the charger periodically. A raw temperature reading above 550 stops
+	 * a new charge cycle, as the vendor code does; what temperature that
+	 * is has not been measured. The 3.50 V charge-start floor of the
+	 * vendor code is left out: that code marks the value as a guess, and
+	 * with it a deeply discharged cell does not charge until the adapter
+	 * is connected again.
+	 */
+	battery-main {
+		compatible = "sharp,sharpsl-battery";
+		power-supplies = <&ac>;
+		monitored-battery = <&main_cell>;
+		io-channels = <&bat_adc 0>, <&tmp_adc 0>;
+		io-channel-names = "voltage", "temperature";
+		nvmem-cells = <&bvad>;
+		nvmem-cell-names = "adadj";
+		charge-enable-gpios = <&scoop 0 GPIO_ACTIVE_HIGH>;
+		charge-full-gpios = <&gpio 20 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&gpio 20 IRQ_TYPE_EDGE_BOTH>;
+		sharp,charge-temperature-raw = <550>;
+	};
+
+	/*
+	 * The backup cell readings stay without the factory correction: the
+	 * vendor code returned them uncorrected, and adc-battery takes no
+	 * correction cell.
+	 */
+	battery-backup {
+		compatible = "adc-battery";
+		power-supplies = <&ac>;
+		monitored-battery = <&backup_cell>;
+		io-channels = <&bat_adc 1>;
+		io-channel-names = "voltage";
+	};
+
+	/*
+	 * Power of the SD slot. mmc_spi cannot switch a supply on a
+	 * devicetree system, so the slot is not given it and it stays on, as
+	 * the older LoCoMo SPI driver kept it while a card was in use. The
+	 * startup delay is that driver's card power-up time.
+	 */
+	sd_vcc: regulator-sd {
+		compatible = "regulator-fixed";
+		regulator-name = "SD_POWER";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&locomo 15 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <200000>;
+		regulator-always-on;
+	};
+
+	/*
+	 * Ser3, the console. The modem lines are LoCoMo GPIOs; RTS and DTR
+	 * are asserted by driving them low. CTS and DSR are taken to be active
+	 * low as well, since they pass through the same line driver.
+	 */
+	uart3: serial@80050000 {
+		compatible = "intel,sa1110-uart", "intel,sa1100-uart";
+		reg = <0x80050000 0x24>;
+		interrupts = <17>;
+		rts-gpios = <&locomo 0 GPIO_ACTIVE_LOW>;
+		cts-gpios = <&locomo 1 GPIO_ACTIVE_LOW>;
+		dsr-gpios = <&locomo 2 GPIO_ACTIVE_LOW>;
+		dtr-gpios = <&locomo 3 GPIO_ACTIVE_LOW>;
+	};
+
+	uart1: serial@80010000 {
+		compatible = "intel,sa1110-uart", "intel,sa1100-uart";
+		reg = <0x80010000 0x24>;
+		interrupts = <15>;
+	};
+
+	/*
+	 * Two 64 Mbit chips interleaved on the 32-bit bus of nCS0,
+	 * 16 MiB in all. The window is 32 MiB as the board code maps it, and
+	 * CFI finds what is populated inside it. The chip select keeps the
+	 * timing the boot loader set, so the node is not under the static
+	 * memory controller.
+	 *
+	 * The last 16 KiB of the bootblock partition hold the parameter
+	 * record the Sharp boot loader keeps: per-unit LCD common electrode
+	 * voltage, unit id, touchscreen calibration and battery ADC
+	 * correction, each a 4-byte magic followed by its value.
+	 */
+	flash@0 {
+		compatible = "cfi-flash";
+		reg = <0x00000000 0x02000000>;
+		bank-width = <4>;
+		vpp-gpios = <&scoop 7 GPIO_ACTIVE_HIGH>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "bootloader";
+				reg = <0x00000000 0x000c0000>;
+				read-only;
+			};
+
+			partition@c0000 {
+				label = "kernel";
+				reg = <0x000c0000 0x00100000>;
+			};
+
+			partition@1c0000 {
+				label = "rootfs";
+				reg = <0x001c0000 0x00e20000>;
+			};
+
+			partition@fe0000 {
+				label = "bootblock";
+				reg = <0x00fe0000 0x00020000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					comadj: comadj@1c000 {
+						reg = <0x1c000 0x8>;
+					};
+
+					uuid@1c008 {
+						reg = <0x1c008 0x14>;
+					};
+
+					touch@1c01c {
+						reg = <0x1c01c 0x14>;
+					};
+
+					bvad: adadj@1c030 {
+						reg = <0x1c030 0x8>;
+					};
+				};
+			};
+		};
+	};
+};
+
+&pinctrl {
+	pinctrl-names = "default";
+	pinctrl-0 = <&ssp_txd_pins>, <&ssp_sclk_pins>, <&ssp_sfrm_pins>,
+		    <&ssp_clk_pins>, <&clk_out_pins>, <&sleep_high_pins>,
+		    <&sleep_low_pins>;
+
+	/*
+	 * The board code gives these pins to the SSP although nothing on the
+	 * board is known to use it; the pin controller holds them so that
+	 * they are set up as the legacy board code sets them.
+	 */
+	ssp_txd_pins: ssp-txd-pins {
+		pins = "P10";
+		function = "SSP_TXD";
+	};
+
+	ssp_sclk_pins: ssp-sclk-pins {
+		pins = "P12";
+		function = "SSP_SCLK";
+	};
+
+	ssp_sfrm_pins: ssp-sfrm-pins {
+		pins = "P13";
+		function = "SSP_SFRM";
+	};
+
+	ssp_clk_pins: ssp-clk-pins {
+		pins = "P19";
+		function = "SSP_CLK";
+	};
+
+	clk_out_pins: clk-out-pins {
+		pins = "P27";
+		function = "32_768kHz";
+	};
+
+	lcd_data_pins: lcd-data-pins {
+		pins = "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9";
+		function = "LDD";
+	};
+
+	mcp_clk_pins: mcp-clk-pins {
+		pins = "P21";
+		function = "MCP_CLK";
+	};
+
+	/*
+	 * In sleep only nREMOCON_ON (GPIO18) is driven high, which keeps the
+	 * headphone remote off; every other output is driven low.
+	 */
+	sleep_high_pins: sleep-high-pins {
+		pins = "P18";
+		low-power-enable;
+	};
+
+	sleep_low_pins: sleep-low-pins {
+		pins = "P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8",
+		       "P9", "P10", "P11", "P12", "P13", "P14", "P15", "P16",
+		       "P17", "P19", "P20", "P21", "P22", "P23", "P24", "P25",
+		       "P26", "P27";
+		low-power-disable;
+	};
+};
+
+&lcdc {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&lcd_data_pins>;
+
+	port {
+		lcdc_out: endpoint {
+			remote-endpoint = <&panel_in>;
+			bus-width = <16>;
+		};
+	};
+};
+
+/* The codec bit clock is the 9.216 MHz output of LoCoMo on MCP_CLK. */
+&mcp {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&mcp_clk_pins>;
+	clocks = <&locomo LOCOMO_CLK_9M>;
+
+	ucb: codec {
+		compatible = "toshiba,tc35143";
+		interrupts-extended = <&gpio 23 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&gpio 16 GPIO_ACTIVE_LOW>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-line-names = "VERSION0", "TBL_CHK", "VPEN_ON", "IR_ON",
+				  "AMP_ON", "VERSION1", "BUZZER_BIAS",
+				  "MBAT_ON", "BBAT_ON", "TMP_ON";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		#io-channel-cells = <1>;
+
+		/* TBL_CHK selects the external pressure detector on AD2. */
+		touchscreen {
+			sharp,tbl-chk-gpios = <&ucb 1 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
+&smc {
+	status = "okay";
+
+	/*
+	 * Neither chip select has a known access timing, so both keep what
+	 * the boot loader programmed.
+	 */
+	locomo: system-controller@4,0 {
+		compatible = "sharp,locomo";
+		reg = <4 0x0 0x2000>;
+		interrupt-parent = <&gpio>;
+		interrupts = <25 IRQ_TYPE_EDGE_FALLING>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-line-names = "RTS", "CTS", "DSR", "DTR", "LCD_VSHA_ON",
+				  "LCD_VSHD_ON", "LCD_VEE_ON", "LCD_MOD",
+				  "DAC_ON", "FL_VR", "DAC_SDATA", "DAC_SCK",
+				  "DAC_SLOAD", "CARD_DETECT", "WRITE_PROT",
+				  "CARD_POWER";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		#clock-cells = <1>;
+
+		/*
+		 * Not a wake source: no source shows that LoCoMo raises its
+		 * keyboard interrupt while the system sleeps.
+		 */
+		keyboard {
+			compatible = "sharp,locomo-keyboard";
+			linux,keymap = <
+				MATRIX_KEY(0, 0, KEY_ESC)
+				MATRIX_KEY(0, 1, KEY_MENU)
+				MATRIX_KEY(0, 2, KEY_F15)
+				MATRIX_KEY(0, 3, KEY_RIGHT)
+				MATRIX_KEY(1, 0, KEY_F16)
+				MATRIX_KEY(1, 1, KEY_HOME)
+				MATRIX_KEY(1, 3, KEY_UP)
+				MATRIX_KEY(1, 4, KEY_DOWN)
+				MATRIX_KEY(2, 1, KEY_F18)
+				MATRIX_KEY(2, 2, KEY_MAIL)
+				MATRIX_KEY(2, 3, KEY_LEFT)
+				MATRIX_KEY(2, 4, KEY_ENTER)
+				MATRIX_KEY(5, 3, KEY_P)
+				MATRIX_KEY(5, 4, KEY_BACKSPACE)
+				MATRIX_KEY(5, 5, KEY_ENTER)
+				MATRIX_KEY(5, 6, KEY_DOT)
+				MATRIX_KEY(6, 5, KEY_RIGHTSHIFT)
+				MATRIX_KEY(7, 3, KEY_O)
+				MATRIX_KEY(7, 4, KEY_L)
+				MATRIX_KEY(7, 5, KEY_K)
+				MATRIX_KEY(7, 6, KEY_COMMA)
+				MATRIX_KEY(7, 7, KEY_M)
+				MATRIX_KEY(8, 3, KEY_I)
+				MATRIX_KEY(8, 4, KEY_U)
+				MATRIX_KEY(8, 5, KEY_J)
+				MATRIX_KEY(8, 6, KEY_N)
+				MATRIX_KEY(8, 7, KEY_SPACE)
+				MATRIX_KEY(9, 3, KEY_Y)
+				MATRIX_KEY(9, 4, KEY_H)
+				MATRIX_KEY(9, 5, KEY_G)
+				MATRIX_KEY(9, 6, KEY_B)
+				MATRIX_KEY(9, 7, KEY_V)
+				MATRIX_KEY(10, 3, KEY_T)
+				MATRIX_KEY(10, 4, KEY_R)
+				MATRIX_KEY(10, 5, KEY_F)
+				MATRIX_KEY(10, 6, KEY_C)
+				MATRIX_KEY(10, 7, KEY_APOSTROPHE)
+				MATRIX_KEY(11, 3, KEY_E)
+				MATRIX_KEY(11, 4, KEY_D)
+				MATRIX_KEY(11, 5, KEY_X)
+				MATRIX_KEY(11, 6, KEY_Z)
+				MATRIX_KEY(11, 7, KEY_SLASH)
+				MATRIX_KEY(12, 3, KEY_W)
+				MATRIX_KEY(12, 4, KEY_Q)
+				MATRIX_KEY(12, 5, KEY_S)
+				MATRIX_KEY(12, 6, KEY_A)
+				MATRIX_KEY(13, 6, KEY_LEFTSHIFT)
+				MATRIX_KEY(14, 6, KEY_TAB)
+				MATRIX_KEY(15, 6, KEY_LEFTCTRL)
+			>;
+		};
+
+		/*
+		 * No default triggers: the charging trigger of the battery
+		 * does not exist yet when the LEDs register, and an unknown
+		 * default trigger makes the LED core request a module that
+		 * early in boot. Assign triggers from userspace.
+		 */
+		leds {
+			compatible = "sharp,locomo-leds";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				color = <LED_COLOR_ID_AMBER>;
+				function = LED_FUNCTION_CHARGING;
+			};
+
+			led@1 {
+				reg = <1>;
+				color = <LED_COLOR_ID_GREEN>;
+				function = LED_FUNCTION_MAIL;
+			};
+		};
+
+		frontlight: backlight {
+			compatible = "sharp,locomo-backlight";
+			vr-gpios = <&locomo 9 GPIO_ACTIVE_HIGH>;
+			default-brightness-level = <2>;
+		};
+
+		i2c {
+			compatible = "sharp,locomo-i2c";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/*
+			 * Channel 0 is the common electrode voltage of the LCD
+			 * (COMADJ). The chip supply has no software switch the
+			 * LCD power-up sequence uses, so vcc-supply is absent.
+			 */
+			dac: dac@4e {
+				compatible = "renesas,m62332";
+				reg = <0x4e>;
+				#io-channel-cells = <1>;
+			};
+		};
+
+		/*
+		 * The glass is portrait, 240x320, and scanned as 320x240.
+		 * rotation = 90 makes fbcon and DRM clients turn the image
+		 * clockwise, the same turn as the fbcon=rotate:1 that
+		 * distributions passed for this machine; it has not been
+		 * checked on a unit. Sync pulses and output enable are active
+		 * high and data is driven on the rising pixel clock edge, as
+		 * the legacy LCD setup programs them.
+		 */
+		panel {
+			compatible = "sharp,locomo-lcd";
+			vsha-gpios = <&locomo 4 GPIO_ACTIVE_HIGH>;
+			vshd-gpios = <&locomo 5 GPIO_ACTIVE_HIGH>;
+			vee-gpios = <&locomo 6 GPIO_ACTIVE_HIGH>;
+			mod-gpios = <&locomo 7 GPIO_ACTIVE_HIGH>;
+			io-channels = <&dac 0>;
+			io-channel-names = "comadj";
+			nvmem-cells = <&comadj>;
+			nvmem-cell-names = "comadj";
+			sharp,comadj-default = <128>;
+			backlight = <&frontlight>;
+			rotation = <90>;
+			/*
+			 * 240x320 pixels at 114 per inch, 53.5 x 71.3 mm or a
+			 * 3.5 inch diagonal; the sizes follow the scanout axes.
+			 */
+			width-mm = <71>;
+			height-mm = <53>;
+
+			panel-timing {
+				clock-frequency = <5830190>;
+				hactive = <320>;
+				vactive = <240>;
+				hfront-porch = <30>;
+				hback-porch = <11>;
+				hsync-len = <5>;
+				vfront-porch = <0>;
+				vback-porch = <2>;
+				vsync-len = <1>;
+				hsync-active = <1>;
+				vsync-active = <1>;
+				de-active = <1>;
+				pixelclk-active = <1>;
+			};
+
+			port {
+				panel_in: endpoint {
+					remote-endpoint = <&lcdc_out>;
+				};
+			};
+		};
+
+		/*
+		 * The SD slot runs in SPI mode. Card detect reads low with a
+		 * card inserted; write protect reads high on a locked card.
+		 */
+		spi {
+			compatible = "sharp,locomo-spi";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mmc@0 {
+				compatible = "mmc-spi-slot";
+				reg = <0>;
+				spi-max-frequency = <25000000>;
+				voltage-ranges = <3200 3400>;
+				gpios = <&locomo 13 GPIO_ACTIVE_LOW>,
+					<&locomo 14 GPIO_ACTIVE_HIGH>;
+			};
+		};
+	};
+
+	/*
+	 * SCOOP lines PA11 to PA19. MUTE_L and MUTE_R mute the outputs when
+	 * low; they stay high (not muted), as the board code sets them. The
+	 * other lines keep the level the boot loader left until a consumer
+	 * claims them.
+	 */
+	scoop: gpio@4,800000 {
+		compatible = "sharp,scoop";
+		reg = <4 0x800000 0x1000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		ngpios = <9>;
+		gpio-line-names = "CHARGE_ON", "DIAG_BOOT1", "DIAG_BOOT2",
+				  "MUTE_L", "MUTE_R", "5VON", "AMP_ON", "VPEN",
+				  "LB_VOL_CHG";
+
+		mute-hog {
+			gpio-hog;
+			gpios = <3 GPIO_ACTIVE_HIGH>, <4 GPIO_ACTIVE_HIGH>;
+			output-high;
+			line-name = "mute";
+		};
+	};
+};
+
+/*
+ * No VBUS sense line of this board is known, so there is no connector
+ * node; the controller then takes VBUS as present and connects as soon
+ * as a gadget driver binds.
+ */
+&udc {
+	status = "okay";
+};
+
+&pm {
+	intel,stop-oscillator-in-sleep;
+};
+
+/*
+ * In sleep only the four receive lines RXD1-4 float; the LCD lines, the
+ * transmit lines and the Ser4 clock and frame are driven low.
+ */
+&ppc {
+	intel,sleep-low-lines = <0 1 2 3 4 5 6 7 8 9 10 11 12 14 16 18 20 21>;
+};
