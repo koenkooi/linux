@@ -187,6 +187,20 @@
 		};
 
 		/*
+		 * Serial port 4 in MCP mode, for a UCB1x00-type codec. MCCR1
+		 * sits in the PPC block, after the registers "ppc" claims. The
+		 * interrupt is ICIP bit 18. A board enables it and adds the
+		 * "codec" child, and "clocks" when the codec bit clock comes in
+		 * on MCP_CLK.
+		 */
+		mcp: mcp@80060000 {
+			compatible = "intel,sa1110-mcp", "intel,sa1100-mcp";
+			reg = <0x80060000 0x1c>, <0x90060030 0x4>;
+			interrupts = <18>;
+			status = "disabled";
+		};
+
+		/*
 		 * Disabled until a board provides a panel behind an OF graph
 		 * port. The pixel clock divides the core clock.
 		 */
