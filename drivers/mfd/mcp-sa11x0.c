@@ -9,7 +9,9 @@
  *  MCP read/write timeouts from Jordi Colomer, rehacked by rmk.
  */
 #include <linux/module.h>
+#include <linux/clk.h>
 #include <linux/io.h>
+#include <linux/of.h>
 #include <linux/errno.h>
 #include <linux/kernel.h>
 #include <linux/delay.h>
@@ -29,7 +31,12 @@ struct mcp_sa11x0 {
 	void __iomem	*base1;
 	u32		mccr0;
 	u32		mccr1;
+	struct clk	*clk;
+	struct device_node *codec;
 };
+
+/* MCCR1 CFS clear selects this internal clock (assabet.c sclk_rate) */
+#define MCP_SA11X0_INT_CLK	11981000
 
 /* Register offsets */
 #define MCCR0(m)	((m)->base0 + 0x00)
@@ -150,21 +157,72 @@ static struct mcp_ops mcp_sa11x0 = {
 	.disable		= mcp_sa11x0_disable,
 };
 
+/*
+ * Devicetree equivalent of struct mcp_plat_data. ADM is set as every
+ * board file sets it; ExtClk follows from an external clock being
+ * given.
+ */
+static int mcp_sa11x0_of_config(struct platform_device *dev,
+				struct mcp_plat_data *data, struct clk **clk,
+				struct device_node **codec)
+{
+	struct device *d = &dev->dev;
+
+	*codec = of_get_child_by_name(d->of_node, "codec");
+	if (!*codec)
+		return dev_err_probe(d, -ENODEV, "no codec node\n");
+
+	*clk = devm_clk_get_optional_enabled(d, NULL);
+	if (IS_ERR(*clk)) {
+		of_node_put(*codec);
+		return dev_err_probe(d, PTR_ERR(*clk), "failed to get clock\n");
+	}
+
+	data->mccr0 = MCCR0_ADM;
+	data->mccr1 = 0;
+	if (*clk) {
+		data->mccr0 |= MCCR0_ExtClk;
+		data->sclk_rate = clk_get_rate(*clk);
+	} else {
+		data->sclk_rate = MCP_SA11X0_INT_CLK;
+	}
+	data->codec_pdata = NULL;
+
+	if (!data->sclk_rate) {
+		of_node_put(*codec);
+		return dev_err_probe(d, -EINVAL, "clock has no rate\n");
+	}
+
+	return 0;
+}
+
 static int mcp_sa11x0_probe(struct platform_device *dev)
 {
 	struct mcp_plat_data *data = dev_get_platdata(&dev->dev);
+	struct device_node *codec = NULL;
+	struct mcp_plat_data of_data;
 	struct resource *mem0, *mem1;
 	struct mcp_sa11x0 *m;
+	struct clk *clk = NULL;
 	struct mcp *mcp;
 	int ret;
+
+	if (!data && dev->dev.of_node) {
+		ret = mcp_sa11x0_of_config(dev, &of_data, &clk, &codec);
+		if (ret)
+			return ret;
+		data = &of_data;
+	}
 
 	if (!data)
 		return -ENODEV;
 
 	mem0 = platform_get_resource(dev, IORESOURCE_MEM, 0);
 	mem1 = platform_get_resource(dev, IORESOURCE_MEM, 1);
-	if (!mem0 || !mem1)
-		return -ENXIO;
+	if (!mem0 || !mem1) {
+		ret = -ENXIO;
+		goto err_mem0;
+	}
 
 	if (!request_mem_region(mem0->start, resource_size(mem0),
 				DRIVER_NAME)) {
@@ -191,6 +249,11 @@ static int mcp_sa11x0_probe(struct platform_device *dev)
 	m = priv(mcp);
 	m->mccr0 = data->mccr0 | 0x7f7f;
 	m->mccr1 = data->mccr1;
+	m->clk = clk;
+	m->codec = codec;
+	/* The codec driver finds its devicetree properties on the mcp device. */
+	if (codec)
+		device_set_node(&mcp->attached_device, of_fwnode_handle(codec));
 
 	m->base0 = ioremap(mem0->start, resource_size(mem0));
 	m->base1 = ioremap(mem1->start, resource_size(mem1));
@@ -229,6 +292,7 @@ static int mcp_sa11x0_probe(struct platform_device *dev)
  err_mem1:
 	release_mem_region(mem0->start, resource_size(mem0));
  err_mem0:
+	of_node_put(codec);
 	return ret;
 }
 
@@ -248,6 +312,7 @@ static void mcp_sa11x0_remove(struct platform_device *dev)
 	mcp_host_del(mcp);
 	iounmap(m->base1);
 	iounmap(m->base0);
+	of_node_put(m->codec);
 	mcp_host_free(mcp);
 	release_mem_region(mem1->start, resource_size(mem1));
 	release_mem_region(mem0->start, resource_size(mem0));
@@ -284,11 +349,19 @@ static const struct dev_pm_ops mcp_sa11x0_pm_ops = {
 	.restore_noirq = mcp_sa11x0_resume,
 };
 
+static const struct of_device_id mcp_sa11x0_of_match[] = {
+	{ .compatible = "intel,sa1100-mcp" },
+	{ .compatible = "intel,sa1110-mcp" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mcp_sa11x0_of_match);
+
 static struct platform_driver mcp_sa11x0_driver = {
 	.probe		= mcp_sa11x0_probe,
 	.remove		= mcp_sa11x0_remove,
 	.driver		= {
 		.name	= DRIVER_NAME,
+		.of_match_table = mcp_sa11x0_of_match,
 		.pm	= pm_sleep_ptr(&mcp_sa11x0_pm_ops),
 	},
 };
