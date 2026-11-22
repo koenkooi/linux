@@ -445,3 +445,16 @@ MACHINE_START(COLLIE, "Sharp-Collie")
 	.init_late	= sa11x0_init_late,
 	.restart	= sa11x0_restart,
 MACHINE_END
+
+static const char * const collie_dt_compat[] __initconst = {
+	"sharp,collie",
+	NULL,
+};
+
+DT_MACHINE_START(COLLIE_DT, "Sharp Zaurus SL-5500")
+	.map_io		= sa1100_map_io,
+	.nr_irqs	= SA1100_NR_IRQS,
+	.init_late	= sa11x0_init_late,
+	.restart	= sa11x0_restart,
+	.dt_compat	= collie_dt_compat,
+MACHINE_END
