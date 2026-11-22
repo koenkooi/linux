@@ -20,6 +20,7 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/suspend.h>
 #include <linux/syscore_ops.h>
@@ -241,6 +242,20 @@ static struct mmp_dma_platdata pxa25x_dma_pdata = {
 	.slave_map_cnt	= ARRAY_SIZE(pxa25x_slave_map),
 };
 
+/*
+ * pxa25x_cpu_pm_enter() leaves PCFR alone and sleep does not reset it,
+ * so the value written here is the one every suspend uses.
+ */
+static void __init pxa25x_init_sleep_config(void)
+{
+	struct device_node *np;
+
+	np = of_find_compatible_node(NULL, NULL, "marvell,pxa250-pm");
+	if (np && of_property_read_bool(np, "marvell,stop-oscillator-in-sleep"))
+		PCFR |= PCFR_OPDE;
+	of_node_put(np);
+}
+
 static int __init pxa25x_init(void)
 {
 	int ret = 0;
@@ -250,6 +265,7 @@ static int __init pxa25x_init(void)
 		pxa_register_wdt(RCSR);
 
 		pxa25x_init_pm();
+		pxa25x_init_sleep_config();
 
 		register_syscore(&pxa_irq_syscore);
 		register_syscore(&pxa2xx_mfp_syscore);
