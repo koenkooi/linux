@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/sharp,sharpsl-battery.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp SL series battery charge control
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  Charge control for the lithium cell of Sharp SL series handhelds. The
+  charger is a fixed-function circuit fed from the AC adapter. Software
+  switches it on and off with one GPIO, reads a charge-complete signal on
+  another GPIO and measures the cell voltage, and optionally a
+  thermistor, through ADC channels.
+
+  Charging is enabled only while the supplying power supply (normally a
+  gpio-charger for the AC adapter) reports that it is online and the
+  battery is present, the start-of-charge checks pass and the charger has
+  not reported the cell full. Without AC the charger is switched off and
+  the cell voltage is compared with voltage-min-design-microvolt of the
+  monitored battery to detect a critically low battery.
+
+  Enable switches that must be on while an ADC channel is sampled (for
+  example a thermistor bias or a cell selector) are described as an
+  io-channel-mux in front of the ADC, not by this node. The mux then
+  needs a settle-time-us long enough for the signal to settle after the
+  switch closes.
+
+allOf:
+  - $ref: power-supply.yaml#
+  - if:
+      required:
+        - sharp,charge-ac-raw-range
+    then:
+      properties:
+        io-channel-names:
+          minItems: 3
+  - if:
+      properties:
+        io-channel-names:
+          minItems: 3
+      required:
+        - io-channel-names
+    then:
+      required:
+        - sharp,charge-ac-raw-range
+
+properties:
+  compatible:
+    const: sharp,sharpsl-battery
+
+  power-supplies:
+    maxItems: 1
+
+  monitored-battery: true
+
+  io-channels:
+    minItems: 1
+    maxItems: 3
+
+  io-channel-names:
+    minItems: 1
+    items:
+      - const: voltage
+      - const: temperature
+      - const: ac-voltage
+
+  charge-enable-gpios:
+    description:
+      Output that enables the charger when asserted. Hardware with a
+      charge-off line describes it with GPIO_ACTIVE_LOW.
+    maxItems: 1
+
+  charge-full-gpios:
+    description:
+      Input from the charger, asserted when it reports the cell full.
+    maxItems: 1
+
+  interrupts:
+    description:
+      Interrupt for changes of the charge-full line, on both edges. Without
+      it the line is sampled at every poll.
+    maxItems: 1
+
+  sharp,present-gpios:
+    description:
+      Input that is asserted while the battery is inserted. Without it the
+      battery is taken to be always present.
+    maxItems: 1
+
+  sharp,poll-interval-ms:
+    description:
+      Interval of the periodic battery check (voltage, charger state).
+    default: 15000
+
+  sharp,full-debounce-ms:
+    description:
+      Delay between a charge-full interrupt and the sampling of the line.
+    default: 0
+
+  sharp,charge-finish-ms:
+    description:
+      When present, a charge-full report is only accepted if it is the
+      second one since charging started and arrives within this time of
+      the last charger restart; any other report restarts the charger
+      instead. Without it the first report ends charging.
+
+  sharp,charge-on-voltage-microvolt:
+    description:
+      A new charge cycle is not started while the cell voltage, measured
+      with the charger off and without a discharge load, is below this
+      value. Restarts of a running charge skip this check. A cell below
+      this value when the supply is connected is not charged until the
+      supply is connected again, so this is meant for hardware whose
+      charger must not be started on a deeply discharged cell.
+
+  sharp,charge-temperature-raw:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Charging is not started while the raw reading of the temperature
+      channel is above this value. The thermistor curve of these devices
+      is not known, so the limit is given in ADC counts.
+
+  sharp,charge-ac-raw-range:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      Charging is not started or restarted while the raw reading of the
+      ac-voltage channel, the voltage of the AC adapter input, is outside
+      this range. The limits are given in ADC counts, as the divider in
+      front of the ADC is not known.
+    items:
+      - description: lowest allowed reading
+      - description: highest allowed reading
+
+  nvmem-cells:
+    maxItems: 1
+    description:
+      Factory record of the gain of the voltage channel, 8 bytes, the
+      ASCII bytes "BVAD" followed by a little-endian 32-bit value b.
+      Readings of the voltage channel are scaled by (1304 - b) / 652.
+      Without the cell, or when the cell does not start with "BVAD",
+      the readings are used unscaled.
+
+  nvmem-cell-names:
+    const: adadj
+
+required:
+  - compatible
+  - power-supplies
+  - monitored-battery
+  - io-channels
+  - io-channel-names
+  - charge-enable-gpios
+  - charge-full-gpios
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    battery {
+        compatible = "sharp,sharpsl-battery";
+        power-supplies = <&ac>;
+        monitored-battery = <&main_cell>;
+        io-channels = <&battery_voltage>, <&battery_temp 0>, <&adc 3>;
+        io-channel-names = "voltage", "temperature", "ac-voltage";
+        charge-enable-gpios = <&gpio 38 GPIO_ACTIVE_HIGH>;
+        charge-full-gpios = <&gpio 16 GPIO_ACTIVE_HIGH>;
+        interrupts-extended = <&gpio 16 IRQ_TYPE_EDGE_BOTH>;
+        sharp,poll-interval-ms = <15000>;
+        sharp,full-debounce-ms = <500>;
+        sharp,charge-finish-ms = <600000>;
+        sharp,charge-temperature-raw = <0xe0>;
+        sharp,charge-ac-raw-range = <0x34 0x9b>;
+    };
+...
