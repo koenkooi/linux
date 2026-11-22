@@ -1146,6 +1146,19 @@ config I2C_SH_MOBILE
 	  This driver can also be built as a module.  If so, the module
 	  will be called i2c-sh_mobile.
 
+config I2C_LOCOMO
+	tristate "Sharp LoCoMo DAC bus"
+	depends on MFD_SHARP_LOCOMO
+	select I2C_ALGOBIT
+	help
+	  Say Y here to support the two-wire bus that the Sharp LoCoMo
+	  companion chip bit-bangs through its DAC register. It connects
+	  the DAC that sets the LCD common electrode voltage on the Sharp
+	  Zaurus SL-5500 and SL-5600.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called i2c-locomo.
+
 config I2C_SIMTEC
 	tristate "Simtec Generic I2C interface"
 	select I2C_ALGOBIT
