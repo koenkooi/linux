@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/sharp,corgi-audio.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp Zaurus SL-C7x0 and SL-5600 audio
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description:
+  The PXA I2S controller, as bit and frame clock master, connected to a
+  Wolfson WM8731 codec on I2C, plus board lines for the speaker
+  amplifier, the headphone output mutes and, on the SL-C7x0, the
+  external microphone bias. The codec system clock is switched between
+  12.288 MHz and 11.2896 MHz by sample rate, and the headphone mutes
+  follow a user selected jack function rather than a DAPM path.
+
+properties:
+  compatible:
+    enum:
+      - sharp,corgi-audio
+      - sharp,poodle-audio
+
+  cpu-dai:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The PXA I2S controller. It is also the card's PCM platform, since
+      the I2S driver registers a combined CPU DAI and PCM component.
+
+  audio-codec:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The WM8731 codec.
+
+  speaker-gpios:
+    maxItems: 1
+    description:
+      Speaker amplifier enable, asserted while the speaker is powered.
+
+  mute-gpios:
+    items:
+      - description: Left headphone output mute, asserted when muted.
+      - description: Right headphone output mute, asserted when muted.
+
+  mic-gpios:
+    maxItems: 1
+    description:
+      External microphone bias enable, asserted while the microphone
+      input is powered.
+
+required:
+  - compatible
+  - cpu-dai
+  - audio-codec
+  - speaker-gpios
+  - mute-gpios
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: sharp,poodle-audio
+    then:
+      properties:
+        mic-gpios: false
+    else:
+      required:
+        - mic-gpios
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    sound {
+        compatible = "sharp,corgi-audio";
+        cpu-dai = <&i2s>;
+        audio-codec = <&wm8731>;
+        speaker-gpios = <&scoop 6 GPIO_ACTIVE_HIGH>;
+        mute-gpios = <&scoop 3 GPIO_ACTIVE_LOW>, <&scoop 4 GPIO_ACTIVE_LOW>;
+        mic-gpios = <&scoop 8 GPIO_ACTIVE_HIGH>;
+    };
