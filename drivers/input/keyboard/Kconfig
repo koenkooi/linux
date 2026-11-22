@@ -364,9 +364,12 @@ config KEYBOARD_LM8333
 
 config KEYBOARD_LOCOMO
 	tristate "LoCoMo Keyboard Support"
-	depends on SHARP_LOCOMO
+	depends on MFD_SHARP_LOCOMO
+	select INPUT_MATRIXKMAP
 	help
-	  Say Y here if you are running Linux on a Sharp Zaurus Collie or Poodle based PDA
+	  Say Y here to support the keyboard matrix scanner of the Sharp
+	  LoCoMo companion chip, as found on the Sharp Zaurus SL-5500 and
+	  SL-5600.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called locomokbd.
