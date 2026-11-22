@@ -89,6 +89,23 @@ config DRM_MQ11XX
 
 	  If M is selected the module will be called mq11xx.
 
+config DRM_TC6393XB_LCDC
+	tristate "DRM support for the Toshiba TC6393XB LCD controller"
+	depends on DRM && MFD_TC6393XB && MMU && OF
+	select DRM_BRIDGE_CONNECTOR
+	select DRM_CLIENT_SELECTION
+	select DRM_DISPLAY_HELPER
+	select DRM_KMS_HELPER
+	select DRM_GEM_SHMEM_HELPER
+	select DRM_PANEL_BRIDGE
+	help
+	  DRM driver for the LCD controller function of the Toshiba
+	  TC6393XB companion chip, the display controller of the Sharp
+	  Zaurus SL-6000. It scans RGB565 out of the chip's own 1 MiB of
+	  video memory at 480x640 or 240x320.
+
+	  If M is selected the module will be called tc6393xb-lcdc.
+
 config DRM_W100
 	tristate "DRM support for the ATI Imageon W100 and W3220"
 	depends on DRM && ARCH_PXA && MMU && OF
