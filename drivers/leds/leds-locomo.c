@@ -1,82 +1,86 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * linux/drivers/leds/leds-locomo.c
+ * LED blinker outputs of the Sharp LoCoMo companion chip
  *
  * Copyright (C) 2005 John Lenz <lenz@cs.wisc.edu>
  */
 
-#include <linux/kernel.h>
-#include <linux/init.h>
-#include <linux/module.h>
-#include <linux/device.h>
 #include <linux/leds.h>
+#include <linux/mfd/locomo.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <linux/platform_device.h>
+#include <linux/property.h>
+#include <linux/regmap.h>
 
-#include <asm/hardware/locomo.h>
-
-static void locomoled_brightness_set(struct led_classdev *led_cdev,
-				enum led_brightness value, int offset)
-{
-	struct locomo_dev *locomo_dev = LOCOMO_DEV(led_cdev->dev->parent);
-	unsigned long flags;
-
-	local_irq_save(flags);
-	if (value)
-		locomo_writel(LOCOMO_LPT_TOFH, locomo_dev->mapbase + offset);
-	else
-		locomo_writel(LOCOMO_LPT_TOFL, locomo_dev->mapbase + offset);
-	local_irq_restore(flags);
-}
-
-static void locomoled_brightness_set0(struct led_classdev *led_cdev,
-				enum led_brightness value)
-{
-	locomoled_brightness_set(led_cdev, value, LOCOMO_LPT0);
-}
-
-static void locomoled_brightness_set1(struct led_classdev *led_cdev,
-				enum led_brightness value)
-{
-	locomoled_brightness_set(led_cdev, value, LOCOMO_LPT1);
-}
-
-static struct led_classdev locomo_led0 = {
-	.name			= "locomo:amber:charge",
-	.default_trigger	= "main-battery-charging",
-	.brightness_set		= locomoled_brightness_set0,
+struct locomo_led {
+	struct led_classdev cdev;
+	struct regmap *regmap;
+	unsigned int reg;
 };
 
-static struct led_classdev locomo_led1 = {
-	.name			= "locomo:green:mail",
-	.default_trigger	= "nand-disk",
-	.brightness_set		= locomoled_brightness_set1,
-};
-
-static int locomoled_probe(struct locomo_dev *ldev)
+static int locomo_led_set(struct led_classdev *cdev, enum led_brightness value)
 {
+	struct locomo_led *led = container_of(cdev, struct locomo_led, cdev);
+
+	return regmap_write(led->regmap, led->reg,
+			    value ? LOCOMO_LPT_TOFH : LOCOMO_LPT_TOFL);
+}
+
+static int locomo_leds_probe(struct platform_device *pdev)
+{
+	static const unsigned int regs[] = { LOCOMO_LPT0, LOCOMO_LPT1 };
+	struct device *dev = &pdev->dev;
+	struct regmap *regmap;
 	int ret;
 
-	ret = devm_led_classdev_register(&ldev->dev, &locomo_led0);
-	if (ret < 0)
-		return ret;
+	regmap = dev_get_regmap(dev->parent, NULL);
+	if (!regmap)
+		return dev_err_probe(dev, -ENODEV, "no parent register map\n");
 
-	return  devm_led_classdev_register(&ldev->dev, &locomo_led1);
+	device_for_each_child_node_scoped(dev, child) {
+		struct led_init_data init_data = { .fwnode = child };
+		struct locomo_led *led;
+		u32 reg;
+
+		ret = fwnode_property_read_u32(child, "reg", &reg);
+		if (ret || reg >= ARRAY_SIZE(regs))
+			return dev_err_probe(dev, -EINVAL,
+					     "invalid reg of %pfwP\n", child);
+
+		led = devm_kzalloc(dev, sizeof(*led), GFP_KERNEL);
+		if (!led)
+			return -ENOMEM;
+
+		led->regmap = regmap;
+		led->reg = regs[reg];
+		led->cdev.max_brightness = 1;
+		led->cdev.brightness_set_blocking = locomo_led_set;
+
+		ret = devm_led_classdev_register_ext(dev, &led->cdev, &init_data);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to register %pfwP\n",
+					     child);
+	}
+
+	return 0;
 }
 
-
-static struct locomo_driver locomoled_driver = {
-	.drv = {
-		.name = "locomoled"
-	},
-	.devid	= LOCOMO_DEVID_LED,
-	.probe	= locomoled_probe,
+static const struct of_device_id locomo_leds_of_match[] = {
+	{ .compatible = "sharp,locomo-leds" },
+	{ }
 };
+MODULE_DEVICE_TABLE(of, locomo_leds_of_match);
 
-static int __init locomoled_init(void)
-{
-	return locomo_driver_register(&locomoled_driver);
-}
-module_init(locomoled_init);
+static struct platform_driver locomo_leds_driver = {
+	.probe = locomo_leds_probe,
+	.driver = {
+		.name = "locomo-leds",
+		.of_match_table = locomo_leds_of_match,
+	},
+};
+module_platform_driver(locomo_leds_driver);
 
 MODULE_AUTHOR("John Lenz <lenz@cs.wisc.edu>");
-MODULE_DESCRIPTION("Locomo LED driver");
+MODULE_DESCRIPTION("LoCoMo LED driver");
 MODULE_LICENSE("GPL");
