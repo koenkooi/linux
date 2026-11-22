@@ -38,6 +38,21 @@ properties:
     minItems: 1
     maxItems: 22
 
+  intel,sleep-low-lines:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 1
+    maxItems: 22
+    uniqueItems: true
+    items:
+      maximum: 21
+    description:
+      Lines that are outputs driven low while the SoC is in sleep (their
+      PSDR bit clear). Line numbers are 0-7 for LDD0-7, 8 L_PCLK, 9 L_LCLK,
+      10 L_FCLK, 11 L_BIAS, 12 TXD1, 13 RXD1, 14 TXD2, 15 RXD2, 16 TXD3,
+      17 RXD3, 18 TXD4, 19 RXD4, 20 SCLK and 21 SFRM. Every line not listed
+      floats in sleep, the hardware reset state. Without this property the
+      sleep direction of the lines is left as it is.
+
 required:
   - compatible
   - reg
@@ -55,6 +70,7 @@ examples:
         #gpio-cells = <2>;
         gpio-line-names = "", "", "", "", "", "", "", "", "", "", "", "",
                           "COM_DTR", "NSD_WP";
+        intel,sleep-low-lines = <0 1 2 3 4 5 6 7 8 9 10 11 12 14 16 18 20 21>;
     };
 
 ...
