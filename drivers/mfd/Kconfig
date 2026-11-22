@@ -45,6 +45,26 @@ config MFD_ASIC2
 	  enable any of ASIC2's individual peripherals; select their
 	  drivers separately.
 
+config MFD_SHARP_LOCOMO
+	tristate "Sharp LoCoMo companion chip"
+	depends on ARCH_PXA || ARCH_SA1100 || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	depends on COMMON_CLK
+	depends on GPIOLIB
+	select GPIOLIB_IRQCHIP
+	select IRQ_DOMAIN
+	select MFD_CORE
+	select REGMAP_MMIO
+	help
+	  Core driver for the Sharp LoCoMo gate array found on some older
+	  ARM handhelds. It provides the register map, the interrupt
+	  demultiplexer, 16 GPIO lines with edge interrupts and the
+	  9.216 MHz clock output. The keyboard, LED, frontlight, LCD,
+	  DAC bus and SPI functions have drivers of their own.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sharp-locomo.
+
 config MFD_HAMCOP
 	bool "Samsung HAMCOP companion ASIC (HP iPAQ h2200)"
 	depends on MACH_H2200
