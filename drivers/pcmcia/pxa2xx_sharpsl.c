@@ -21,7 +21,9 @@
 #include <pcmcia/soc_common.h>
 
 #define	NO_KEEP_VS 0x0001
-#define SCOOP_DEV platform_scoop_config->devs
+#define SCOOP_DEV sharpsl_cfg->devs
+
+static struct scoop_pcmcia_config *sharpsl_cfg;
 
 static void sharpsl_pcmcia_init_reset(struct soc_pcmcia_socket *skt)
 {
@@ -30,8 +32,8 @@ static void sharpsl_pcmcia_init_reset(struct soc_pcmcia_socket *skt)
 	reset_scoop(scoopdev->dev);
 
 	/* Shared power controls need to be handled carefully */
-	if (platform_scoop_config->power_ctrl)
-		platform_scoop_config->power_ctrl(scoopdev->dev, 0x0000, skt->nr);
+	if (sharpsl_cfg->power_ctrl)
+		sharpsl_cfg->power_ctrl(scoopdev->dev, 0x0000, skt->nr);
 	else
 		write_scoop_reg(scoopdev->dev, SCOOP_CPR, 0x0000);
 
@@ -159,8 +161,8 @@ static int sharpsl_pcmcia_configure_socket(struct soc_pcmcia_socket *skt,
 	if (mcr != nmcr)
 		write_scoop_reg(scoop, SCOOP_MCR, nmcr);
 	if (cpr != ncpr) {
-		if (platform_scoop_config->power_ctrl)
-			platform_scoop_config->power_ctrl(scoop, ncpr, skt->nr);
+		if (sharpsl_cfg->power_ctrl)
+			sharpsl_cfg->power_ctrl(scoop, ncpr, skt->nr);
 		else
 		        write_scoop_reg(scoop, SCOOP_CPR, ncpr);
 	}
@@ -207,8 +209,10 @@ int pcmcia_collie_init(struct device *dev)
 {
 	int ret = -ENODEV;
 
-	if (machine_is_collie())
+	if (machine_is_collie()) {
+		sharpsl_cfg = platform_scoop_config;
 		ret = sa11xx_drv_pcmcia_probe(dev, &sharpsl_pcmcia_ops, 0, 1);
+	}
 
 	return ret;
 }
@@ -224,7 +228,8 @@ static int __init sharpsl_pcmcia_init(void)
 	if (!platform_scoop_config)
 		return -ENODEV;
 
-	sharpsl_pcmcia_ops.nr = platform_scoop_config->num_devs;
+	sharpsl_cfg = platform_scoop_config;
+	sharpsl_pcmcia_ops.nr = sharpsl_cfg->num_devs;
 	sharpsl_pcmcia_device = platform_device_alloc("pxa2xx-pcmcia", -1);
 
 	if (!sharpsl_pcmcia_device)
@@ -233,7 +238,7 @@ static int __init sharpsl_pcmcia_init(void)
 	ret = platform_device_add_data(sharpsl_pcmcia_device,
 			&sharpsl_pcmcia_ops, sizeof(sharpsl_pcmcia_ops));
 	if (ret == 0) {
-		sharpsl_pcmcia_device->dev.parent = platform_scoop_config->devs[0].dev;
+		sharpsl_pcmcia_device->dev.parent = sharpsl_cfg->devs[0].dev;
 		ret = platform_device_add(sharpsl_pcmcia_device);
 	}
 
