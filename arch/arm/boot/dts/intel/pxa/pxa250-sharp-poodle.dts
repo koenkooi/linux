@@ -270,9 +270,10 @@
 	};
 
 	/*
-	 * SCOOP on nCS_4. Its CompactFlash socket logic is not described
-	 * here. The DT driver leaves the lines without a hog as the boot
-	 * loader set them, which keeps CHARGE_ON out of the kernel's hands.
+	 * SCOOP on nCS_4. It also controls the CompactFlash socket, see the
+	 * pcmcia node. The DT driver leaves the lines without a hog as the
+	 * boot loader set them, which keeps CHARGE_ON out of the kernel's
+	 * hands.
 	 */
 	scoop: gpio@10800000 {
 		compatible = "sharp,scoop";
@@ -300,6 +301,25 @@
 			gpios = <11 GPIO_ACTIVE_HIGH>;
 			output-low;
 			line-name = "HS_OUT";
+		};
+	};
+
+	/*
+	 * The CompactFlash slot is socket 0 of the PXA25x, controlled by the
+	 * SCOOP. CF_IRQ is GPIO17 and CF_CD GPIO14.
+	 */
+	pcmcia {
+		compatible = "sharp,scoop-pcmcia";
+		clocks = <&clks CLK_MEMC>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		socket@0 {
+			reg = <0>;
+			sharp,scoop = <&scoop>;
+			interrupts-extended = <&gpio 17 IRQ_TYPE_EDGE_FALLING>,
+					      <&gpio 14 IRQ_TYPE_EDGE_BOTH>;
+			interrupt-names = "ready", "detect";
 		};
 	};
 
