@@ -38,7 +38,7 @@ sa1100_cs-y					+= sa1100_generic.o
 sa1100_cs-$(CONFIG_SA1100_COLLIE)		+= pxa2xx_sharpsl.o
 sa1100_cs-$(CONFIG_SA1100_H3600)		+= sa1100_h3600.o
 
-pxa2xx-obj-$(CONFIG_PXA_SHARPSL)		+= pxa2xx_sharpsl.o
+pxa2xx-obj-$(CONFIG_SHARP_SCOOP)		+= pxa2xx_sharpsl.o
 pxa2xx-obj-$(CONFIG_MACH_H2200)		+= pxa2xx_h2200.o
 pxa2xx-obj-$(CONFIG_MACH_H3900)		+= pxa2xx_h39xx.o
 pxa2xx-obj-$(CONFIG_MACH_H4700)		+= pxa2xx_h4700.o
