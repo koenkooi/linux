@@ -1,0 +1,1002 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for the Sharp Zaurus SL-6000 (tosa) handheld, a PXA255
+ * with a Toshiba TC6393XB companion chip, two Sharp SCOOP2 GPIO and
+ * PC Card controllers and a Wolfson WM9712 AC97 codec.
+ *
+ * pxa25x.dtsi has no static memory controller node, so the devices on the
+ * static chip selects sit at their raw physical addresses with the
+ * timings the boot loader programmed: nCS_2 carries the internal SCOOP2,
+ * nCS_4 the TC6393XB and nCS_5 the SCOOP2 of the expansion jacket.
+ *
+ * The TC6393XB NAND, OHCI and SD/MMC functions, audio, IrDA, Bluetooth,
+ * Wi-Fi and the PC Card sockets have no node here. Their pads are muxed
+ * as the removed board support muxed them, and the radios are held off
+ * the way that board support left them.
+ *
+ * Build-tested only: not run on a board.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
+#include "pxa25x.dtsi"
+
+/ {
+	model = "Sharp SL-6000";
+	compatible = "sharp,tosa", "marvell,pxa250";
+
+	chosen {
+		bootargs = "console=ttyS0,115200n8 console=tty1";
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@a0000000 {
+		device_type = "memory";
+		reg = <0xa0000000 0x04000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * The boot loader leaves its parameter block 0xa00 bytes into
+		 * RAM. It stays in the linear map, as the kernel does not boot
+		 * with no-map on it. A kernel started by another kernel may
+		 * find the block reused; consumers check the keyword of each
+		 * record.
+		 */
+		bootloader-param@a0000a00 {
+			compatible = "sharp,sl-bootloader-param", "nvmem-rmem";
+			reg = <0xa0000a00 0x40>;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				param_comadj: comadj@0 {
+					reg = <0x0 0x8>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * PXA GPIO11 in its 3.6864 MHz clock output function feeds the
+	 * TC6393XB. The pad is muxed by the TC6393XB node.
+	 */
+	tc6393xb_clk: clock-3686400 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <3686400>;
+		clock-output-names = "tc6393xb-clk";
+	};
+
+	/*
+	 * The TC6393XB 3.3 V rail, switched by L3V_ON on the jacket SCOOP2.
+	 * The TC6393XB driver sequences it against reset and suspend.
+	 * gpiolib ignores the phandle flag of a regulator-fixed "gpios", so
+	 * the polarity comes from enable-active-high.
+	 */
+	tc6393xb_l3v: regulator-tc6393xb-l3v {
+		compatible = "regulator-fixed";
+		regulator-name = "TC6393XB_L3V_ON";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpios = <&scoop1 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+	};
+
+	/*
+	 * SD card power switch, PWR_ON on the internal SCOOP2, active high.
+	 * The card is specified for 3.2 V to 3.4 V.
+	 */
+	sd_vmmc: regulator-sd-vmmc {
+		compatible = "regulator-fixed";
+		regulator-name = "SD_PWR_ON";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpios = <&scoop0 4 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/*
+	 * Reference of the WM9712 auxiliary ADC. No source gives the
+	 * codec's analog supply; 3.3 V is an assumption. It sets only the
+	 * scale of the raw AUX channels: the battery dividers below are
+	 * chosen against it so that the battery voltages come out as the
+	 * removed battery driver computed them.
+	 */
+	wm9712_vref: regulator-wm9712-vref {
+		compatible = "regulator-fixed";
+		regulator-name = "WM9712_AVDD";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	/*
+	 * Boot ROM on nCS_0, 16 bits wide. Only the file system part above
+	 * the boot loader was ever exposed, and nothing writes it, so it is
+	 * mapped as a ROM.
+	 */
+	flash@0 {
+		compatible = "mtd-rom";
+		reg = <0x00000000 0x00800000>;
+		bank-width = <2>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@160000 {
+				label = "Boot PROM Filesystem";
+				reg = <0x00160000 0x006a0000>;
+				read-only;
+			};
+		};
+	};
+
+	/* Internal SCOOP2: CF socket control, SD and TC6393XB control lines. */
+	scoop0: gpio@8800000 {
+		compatible = "sharp,scoop";
+		reg = <0x08800000 0x1000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-line-names = "PXA_VCORE1", "TC6393XB_REST_IN",
+				  "IR_POWERDWN", "SD_WP", "PWR_ON",
+				  "AUD_PWR_ON", "BT_RESET", "BT_PWR_EN",
+				  "AC_IN_OL", "", "", "";
+
+		/*
+		 * Outputs without a consumer: the Sharp kernel and the
+		 * removed board support made both outputs at low and never
+		 * changed them, so they are held there.
+		 */
+		vcore1-hog {
+			gpio-hog;
+			gpios = <0 GPIO_ACTIVE_HIGH>;
+			output-low;
+			line-name = "PXA_VCORE1";
+		};
+
+		aud-pwr-hog {
+			gpio-hog;
+			gpios = <5 GPIO_ACTIVE_HIGH>;
+			output-low;
+			line-name = "AUD_PWR_ON";
+		};
+
+		/*
+		 * No IrDA driver: keep the transceiver shut down, as the
+		 * removed IrDA glue left it after probing.
+		 */
+		ir-powerdown-hog {
+			gpio-hog;
+			gpios = <2 GPIO_ACTIVE_HIGH>;
+			output-low;
+			line-name = "IR_POWERDWN";
+		};
+
+		/*
+		 * No Bluetooth support: hold the module unpowered and out of
+		 * reset, as the removed rfkill glue did at probe.
+		 */
+		bt-hog {
+			gpio-hog;
+			gpios = <6 GPIO_ACTIVE_HIGH>, <7 GPIO_ACTIVE_HIGH>;
+			output-low;
+			line-name = "BT_OFF";
+		};
+	};
+
+	/* Jacket SCOOP2: LEDs, USB pullup and the TC6393XB power lines. */
+	scoop1: gpio@14800040 {
+		compatible = "sharp,scoop";
+		reg = <0x14800040 0xfc0>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-line-names = "BT_LED", "NOTE_LED", "CHRG_ERR_LED",
+				  "USB_PULLUP", "TC6393XB_SUSPEND",
+				  "TC6393XB_L3V_ON", "WLAN_DETECT", "WLAN_LED",
+				  "CARD_LIMIT_SEL", "", "", "";
+
+		/*
+		 * No consumer. Low limits the card supply. The Sharp kernel
+		 * starts low and its battery monitor raises the line on AC
+		 * or with a jacket battery that is not low, so a card may
+		 * get less supply than it would there. Low is the level the
+		 * removed board support held and the conservative one while
+		 * nothing follows the supply state.
+		 */
+		card-limit-hog {
+			gpio-hog;
+			gpios = <8 GPIO_ACTIVE_HIGH>;
+			output-low;
+			line-name = "CARD_LIMIT_SEL";
+		};
+	};
+
+	/*
+	 * TC6393XB on nCS_4. The window covers the configuration registers
+	 * and the 1 MiB of video memory at offset 0x100000. Its interrupt
+	 * output is PXA GPIO15, falling edge. PLL2CR and GPER are the values
+	 * of the removed board support.
+	 */
+	tc6393xb: system-controller@10000000 {
+		compatible = "toshiba,tc6393xb";
+		reg = <0x10000000 0x00200000>;
+		interrupt-parent = <&gpio>;
+		interrupts = <15 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-line-names = "TG_ON", "L_MUTE", "", "BL_C20MA",
+				  "CARD_VCC_ON", "", "CHARGE_OFF",
+				  "CHARGE_OFF_JC", "", "BAT0_V_ON", "BAT1_V_ON",
+				  "BU_CHRG_ON", "BAT_SW_ON", "", "BAT0_TH_ON",
+				  "BAT1_TH_ON";
+		clocks = <&tc6393xb_clk>;
+		vcc-supply = <&tc6393xb_l3v>;
+		reset-gpios = <&scoop0 1 GPIO_ACTIVE_LOW>;
+		suspend-gpios = <&scoop1 4 GPIO_ACTIVE_LOW>;
+		toshiba,pll2cr = <0x0cc1>;
+		toshiba,gper = <0x3300>;
+		pinctrl-0 = <&tc6393xb_pins>;
+		pinctrl-names = "default";
+
+		/* The removed TC6393XB driver drove it high at probe. */
+		card-vcc-hog {
+			gpio-hog;
+			gpios = <4 GPIO_ACTIVE_HIGH>;
+			output-high;
+			line-name = "CARD_VCC_ON";
+		};
+
+		lcd-controller {
+			compatible = "toshiba,tc6393xb-lcdc";
+
+			port {
+				lcdc_out: endpoint {
+					remote-endpoint = <&panel_in>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * Restart through the reset generator on GPIO19: low, high, then
+	 * low again, 2 ms apart, as the removed board support did. That
+	 * support also set the boot loader's reboot flag in MSC0 first and
+	 * used the same reset for power off; neither is described here, so
+	 * the boot loader may treat a restart as a power off (inferred) and
+	 * a power off halts. The line stays an input until restart.
+	 */
+	restart {
+		compatible = "gpio-restart";
+		gpios = <&gpio 19 GPIO_ACTIVE_LOW>;
+		open-source;
+		priority = <129>;
+		active-delay = <2>;
+		inactive-delay = <2>;
+		wait-delay = <10>;
+	};
+
+	/*
+	 * Slide-out keyboard. Columns are strobed high and pressed keys read
+	 * high on the rows, as the removed board support set it up. The row
+	 * pads are above GPIO15, which the PXA255 cannot wake from, so the
+	 * keyboard is no wakeup source. Key codes are the extended set of
+	 * the removed board support.
+	 */
+	keyboard {
+		compatible = "gpio-matrix-keypad";
+		row-gpios = <&gpio 69 GPIO_ACTIVE_HIGH>,
+			    <&gpio 70 GPIO_ACTIVE_HIGH>,
+			    <&gpio 71 GPIO_ACTIVE_HIGH>,
+			    <&gpio 72 GPIO_ACTIVE_HIGH>,
+			    <&gpio 73 GPIO_ACTIVE_HIGH>,
+			    <&gpio 74 GPIO_ACTIVE_HIGH>,
+			    <&gpio 75 GPIO_ACTIVE_HIGH>;
+		col-gpios = <&gpio 58 GPIO_ACTIVE_HIGH>,
+			    <&gpio 59 GPIO_ACTIVE_HIGH>,
+			    <&gpio 60 GPIO_ACTIVE_HIGH>,
+			    <&gpio 61 GPIO_ACTIVE_HIGH>,
+			    <&gpio 62 GPIO_ACTIVE_HIGH>,
+			    <&gpio 63 GPIO_ACTIVE_HIGH>,
+			    <&gpio 64 GPIO_ACTIVE_HIGH>,
+			    <&gpio 65 GPIO_ACTIVE_HIGH>,
+			    <&gpio 66 GPIO_ACTIVE_HIGH>,
+			    <&gpio 67 GPIO_ACTIVE_HIGH>,
+			    <&gpio 68 GPIO_ACTIVE_HIGH>;
+		col-scan-delay-us = <10>;
+		debounce-delay-ms = <10>;
+
+		linux,keymap = <
+			MATRIX_KEY(0, 1, KEY_W)
+			MATRIX_KEY(0, 5, KEY_K)
+			MATRIX_KEY(0, 6, KEY_BACKSPACE)
+			MATRIX_KEY(0, 7, KEY_P)
+			MATRIX_KEY(1, 0, KEY_Q)
+			MATRIX_KEY(1, 1, KEY_E)
+			MATRIX_KEY(1, 2, KEY_T)
+			MATRIX_KEY(1, 3, KEY_Y)
+			MATRIX_KEY(1, 5, KEY_O)
+			MATRIX_KEY(1, 6, KEY_I)
+			MATRIX_KEY(1, 7, KEY_COMMA)
+			MATRIX_KEY(2, 0, KEY_A)
+			MATRIX_KEY(2, 1, KEY_D)
+			MATRIX_KEY(2, 2, KEY_G)
+			MATRIX_KEY(2, 3, KEY_U)
+			MATRIX_KEY(2, 5, KEY_L)
+			MATRIX_KEY(2, 6, KEY_ENTER)
+			MATRIX_KEY(2, 7, KEY_DOT)
+			MATRIX_KEY(3, 0, KEY_Z)
+			MATRIX_KEY(3, 1, KEY_C)
+			MATRIX_KEY(3, 2, KEY_V)
+			MATRIX_KEY(3, 3, KEY_J)
+			MATRIX_KEY(3, 4, KEY_ADDRESSBOOK)
+			MATRIX_KEY(3, 5, KEY_CANCEL)
+			MATRIX_KEY(3, 6, KEY_SELECT)
+			MATRIX_KEY(3, 7, KEY_OK)
+			MATRIX_KEY(3, 8, KEY_LEFTSHIFT)
+			MATRIX_KEY(4, 0, KEY_S)
+			MATRIX_KEY(4, 1, KEY_R)
+			MATRIX_KEY(4, 2, KEY_B)
+			MATRIX_KEY(4, 3, KEY_N)
+			MATRIX_KEY(4, 4, KEY_CALENDAR)
+			MATRIX_KEY(4, 5, KEY_HOMEPAGE)
+			MATRIX_KEY(4, 6, KEY_LEFTCTRL)
+			MATRIX_KEY(4, 7, KEY_KBDILLUMTOGGLE)
+			MATRIX_KEY(4, 9, KEY_RIGHTSHIFT)
+			MATRIX_KEY(5, 0, KEY_TAB)
+			MATRIX_KEY(5, 1, KEY_SLASH)
+			MATRIX_KEY(5, 2, KEY_H)
+			MATRIX_KEY(5, 3, KEY_M)
+			MATRIX_KEY(5, 4, KEY_MENU)
+			MATRIX_KEY(5, 6, KEY_UP)
+			MATRIX_KEY(5, 10, KEY_FN)
+			MATRIX_KEY(6, 0, KEY_X)
+			MATRIX_KEY(6, 1, KEY_F)
+			MATRIX_KEY(6, 2, KEY_SPACE)
+			MATRIX_KEY(6, 3, KEY_APOSTROPHE)
+			MATRIX_KEY(6, 4, KEY_MAIL)
+			MATRIX_KEY(6, 5, KEY_LEFT)
+			MATRIX_KEY(6, 6, KEY_DOWN)
+			MATRIX_KEY(6, 7, KEY_RIGHT)
+		>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		/*
+		 * GPIO0 is the ON button ORed with AC present, so it also
+		 * fires when the adapter is plugged in. It serves as the wake
+		 * source of the button and reports KEY_WAKEUP, which userspace
+		 * takes as no request.
+		 */
+		key-poweron {
+			label = "Poweron";
+			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_WAKEUP>;
+			wakeup-source;
+		};
+
+		/* The ON button alone, on a pad the PXA255 cannot wake from. */
+		key-on {
+			label = "On key";
+			gpios = <&gpio 22 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_SUSPEND>;
+		};
+
+		key-record {
+			label = "Record Button";
+			gpios = <&gpio 3 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RECORD>;
+			wakeup-source;
+		};
+
+		/* Cradle button */
+		key-sync {
+			label = "Sync Button";
+			gpios = <&gpio 4 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_102ND>;
+			wakeup-source;
+		};
+
+		switch-headphone {
+			label = "HeadPhone insert";
+			gpios = <&gpio 20 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_HEADPHONE_INSERT>;
+			debounce-interval = <300>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-charge {
+			gpios = <&scoop1 2 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_AMBER>;
+			function = LED_FUNCTION_CHARGING;
+			linux,default-trigger = "battery-main-charging";
+		};
+
+		led-mail {
+			gpios = <&scoop1 1 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+		};
+
+		led-wlan {
+			gpios = <&scoop1 7 GPIO_ACTIVE_HIGH>;
+			function = LED_FUNCTION_WLAN;
+		};
+
+		led-bluetooth {
+			gpios = <&scoop1 0 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_BLUETOOTH;
+		};
+	};
+
+	/* DC jack, AC_IN on GPIO2, low while the adapter is plugged in. */
+	ac: charger {
+		compatible = "gpio-charger";
+		charger-type = "mains";
+		gpios = <&gpio 2 GPIO_ACTIVE_LOW>;
+	};
+
+	/*
+	 * The TC6393XB switches that connect a cell or a thermistor to the
+	 * WM9712 auxiliary ADC. The removed battery driver turned one on at a
+	 * time, waited 5 ms and turned it off after the reading, so they are
+	 * one multiplexer with one-hot states that idles with all of them
+	 * off. Its comments call the two thermistor enables swapped: the
+	 * main cell thermistor is enabled by BAT1_TH_ON and the jacket cell
+	 * thermistor by BAT0_TH_ON. That is followed here as it stands.
+	 */
+	adc_mux: mux-controller {
+		compatible = "gpio-mux";
+		#mux-control-cells = <0>;
+		mux-gpios = <&tc6393xb 9 GPIO_ACTIVE_HIGH>,
+			    <&tc6393xb 10 GPIO_ACTIVE_HIGH>,
+			    <&tc6393xb 11 GPIO_ACTIVE_HIGH>,
+			    <&tc6393xb 14 GPIO_ACTIVE_HIGH>,
+			    <&tc6393xb 15 GPIO_ACTIVE_HIGH>;
+		idle-state = <0>;
+	};
+
+	/* AUX3: cell voltage, main (BAT0_V_ON) or jacket (BAT1_V_ON) */
+	adc_cell: adc-cell-voltage {
+		compatible = "io-channel-mux";
+		io-channels = <&wm9712 3>;
+		io-channel-names = "parent";
+		mux-controls = <&adc_mux>;
+		channels = "", "main", "jacket";
+		settle-time-us = <5000>;
+		#io-channel-cells = <1>;
+	};
+
+	/* AUX2: cell thermistor, jacket (BAT0_TH_ON) or main (BAT1_TH_ON) */
+	adc_temp: adc-cell-temperature {
+		compatible = "io-channel-mux";
+		io-channels = <&wm9712 2>;
+		io-channel-names = "parent";
+		mux-controls = <&adc_mux>;
+		channels = "", "", "", "", "", "", "", "", "jacket",
+			   "", "", "", "", "", "", "", "main";
+		settle-time-us = <5000>;
+		#io-channel-cells = <1>;
+	};
+
+	/* AUX4: backup cell voltage (BU_CHRG_ON) */
+	adc_backup: adc-backup-voltage {
+		compatible = "io-channel-mux";
+		io-channels = <&wm9712 4>;
+		io-channel-names = "parent";
+		mux-controls = <&adc_mux>;
+		channels = "", "", "", "", "backup";
+		settle-time-us = <5000>;
+		#io-channel-cells = <1>;
+	};
+
+	/*
+	 * The removed battery driver took 414 ADC counts per volt for the
+	 * main and jacket cells and 1266 for the backup cell. Against the
+	 * 3.3 V / 4096 count reference above that is 20480/6831 and
+	 * 20480/20889; the factors are only as good as the reference
+	 * assumption and the old constants.
+	 */
+	main_voltage: voltage-divider-main {
+		compatible = "voltage-divider";
+		io-channels = <&adc_cell 0>;
+		output-ohms = <6831>;
+		full-ohms = <20480>;
+		#io-channel-cells = <1>;
+	};
+
+	jacket_voltage: voltage-divider-jacket {
+		compatible = "voltage-divider";
+		io-channels = <&adc_cell 1>;
+		output-ohms = <6831>;
+		full-ohms = <20480>;
+		#io-channel-cells = <1>;
+	};
+
+	backup_voltage: voltage-divider-backup {
+		compatible = "voltage-divider";
+		io-channels = <&adc_backup 0>;
+		output-ohms = <20889>;
+		full-ohms = <20480>;
+		#io-channel-cells = <1>;
+	};
+
+	/*
+	 * EA-BL09, 3.7 V 1500 mAh lithium polymer. No source gives a
+	 * critical-low voltage or an OCV table for it. The charge control
+	 * suspends or powers off the device below
+	 * voltage-min-design-microvolt, so that is left out rather than
+	 * guessed.
+	 */
+	main_cell: battery-main-cell {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-polymer";
+		charge-full-design-microamp-hours = <1500000>;
+		voltage-max-design-microvolt = <4310000>;
+	};
+
+	/* The jacket takes a second EA-BL09. */
+	jacket_cell: battery-jacket-cell {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-polymer";
+		charge-full-design-microamp-hours = <1500000>;
+		voltage-max-design-microvolt = <4310000>;
+	};
+
+	backup_cell: battery-backup-cell {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-manganese-oxide";
+	};
+
+	/*
+	 * Main cell charger: CHARGE_OFF on the TC6393XB stops it, BAT0_CRG
+	 * (GPIO14) reports the cell full.
+	 */
+	battery-main {
+		compatible = "sharp,sharpsl-battery";
+		power-supplies = <&ac>;
+		monitored-battery = <&main_cell>;
+		io-channels = <&main_voltage 0>, <&adc_temp 1>;
+		io-channel-names = "voltage", "temperature";
+		charge-enable-gpios = <&tc6393xb 6 GPIO_ACTIVE_LOW>;
+		charge-full-gpios = <&gpio 14 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&gpio 14 IRQ_TYPE_EDGE_BOTH>;
+	};
+
+	/*
+	 * Jacket cell charger: CHARGE_OFF_JC, BAT1_CRG (GPIO12) full, and
+	 * JACKET_DETECT (GPIO7) low while the jacket is fitted.
+	 */
+	battery-jacket {
+		compatible = "sharp,sharpsl-battery";
+		power-supplies = <&ac>;
+		monitored-battery = <&jacket_cell>;
+		io-channels = <&jacket_voltage 0>, <&adc_temp 0>;
+		io-channel-names = "voltage", "temperature";
+		charge-enable-gpios = <&tc6393xb 7 GPIO_ACTIVE_LOW>;
+		charge-full-gpios = <&gpio 12 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&gpio 12 IRQ_TYPE_EDGE_BOTH>;
+		sharp,present-gpios = <&gpio 7 GPIO_ACTIVE_LOW>;
+	};
+
+	/* Backup cell: voltage only, no charge control in any source. */
+	battery-backup {
+		compatible = "adc-battery";
+		io-channels = <&backup_voltage 0>;
+		io-channel-names = "voltage";
+		monitored-battery = <&backup_cell>;
+		power-supplies = <&ac>;
+	};
+
+	/* USB device port, USB_IN on GPIO5, low while VBUS is present. */
+	usb_connector: connector {
+		compatible = "gpio-usb-b-connector", "usb-b-connector";
+		vbus-gpios = <&gpio 5 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&ac97 {
+	pinctrl-0 = <&ac97_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	/*
+	 * WM9712: touchscreen, polled since the removed board support gave
+	 * it no pen interrupt, and the auxiliary ADC for the batteries.
+	 */
+	wm9712: audio-codec@0 {
+		compatible = "ac97,574d,4c12";
+		reg = <0>;
+		clocks = <&clks CLK_AC97>;
+		clock-names = "ac97_clk";
+		vref-supply = <&wm9712_vref>;
+		#io-channel-cells = <1>;
+	};
+};
+
+/* IrDA TX is a plain GPIO while IrDA is off and must stay low. */
+&gpio {
+	irda-txd-hog {
+		gpio-hog;
+		gpios = <47 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "IRDA_TX";
+	};
+};
+
+&btuart {
+	pinctrl-0 = <&btuart_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&ffuart {
+	pinctrl-0 = <&ffuart_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+/*
+ * SD slot. SD_WP on the internal SCOOP2 reads high when the card is write
+ * protected.
+ */
+&mmc0 {
+	pinctrl-0 = <&mmc_pins>;
+	pinctrl-names = "default";
+	cd-gpios = <&gpio 9 GPIO_ACTIVE_LOW>;
+	cd-debounce-delay-ms = <250>;
+	wp-gpios = <&scoop0 3 GPIO_ACTIVE_HIGH>;
+	vmmc-supply = <&sd_vmmc>;
+	status = "okay";
+};
+
+/*
+ * The timing generator is write-only on NSSP. 28750 Hz is the rate the
+ * removed board support ran it at; NSSP divides its 3.6864 MHz clock by
+ * 129 for it, about 28.6 kHz. A one-byte command takes about 0.3 ms at
+ * that rate, so nothing is gained from a rate no source has used.
+ */
+&nssp {
+	pinctrl-0 = <&nssp_pins>;
+	pinctrl-names = "default";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	panel@0 {
+		compatible = "sharp,tosa-lcd";
+		reg = <0>;
+		spi-max-frequency = <28750>;
+		power-gpios = <&tc6393xb 0 GPIO_ACTIVE_LOW>;
+		vr-gpios = <&tc6393xb 3 GPIO_ACTIVE_HIGH>;
+		io-channels = <&dac 0>, <&dac 1>;
+		io-channel-names = "comadj", "duty";
+		nvmem-cells = <&param_comadj>;
+		nvmem-cell-names = "comadj";
+		sharp,comadj-default = <97>;
+		/*
+		 * 480x640 pixels at 200 per inch, 61.0 x 81.3 mm or a 4 inch
+		 * diagonal.
+		 */
+		width-mm = <61>;
+		height-mm = <81>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&lcdc_out>;
+			};
+		};
+	};
+};
+
+&pxa25x_udc {
+	pullup-gpios = <&scoop1 3 GPIO_ACTIVE_HIGH>;
+	/*
+	 * By phandle, so that the UDC defers until the VBUS sense has
+	 * registered; without it a UDC probing first takes VBUS as always
+	 * present.
+	 */
+	usb-phy = <&usb_connector>;
+	status = "okay";
+};
+
+&pxai2c1 {
+	status = "okay";
+
+	/*
+	 * Common voltage (channel 0) and backlight duty (channel 1) DAC. The
+	 * part is not named in any source; the address and the
+	 * channel-then-value write protocol are those of an M62332.
+	 */
+	dac: dac@4e {
+		compatible = "renesas,m62332";
+		reg = <0x4e>;
+		#io-channel-cells = <1>;
+	};
+};
+
+/*
+ * Pin muxing and sleep levels, from the pin table of the removed board
+ * support. The sleep levels are the PGSR values of the original board
+ * support: every output low in sleep, except the chip selects nCS_2,
+ * nCS_4 and nCS_5 and the PC Card strobes GPIO48 to GPIO55, which are
+ * held high. Inputs are not driven in sleep.
+ */
+&pinctrl {
+	pinctrl-names = "default";
+	pinctrl-0 = <&board_pins>;
+
+	board_pins: board-pins {
+		/*
+		 * WAKE_UP, AC_IN, RECORD, SYNC, USB_IN, JACKET_DETECT,
+		 * nSD_DETECT, nSD_INT, BAT1_CRG, CF_CD, BAT0_CRG,
+		 * TC6393XB_INT, BAT0_LOW, the reset generator (an input until
+		 * restart), EAR_IN, CF_IRQ, ON_KEY, VGA_LINE, TP_INT,
+		 * JC_CF_IRQ, BAT_LOCKED, IR_RXD (IrDA is driven as GPIOs),
+		 * BAT1_LOW and the keyboard rows.
+		 */
+		gpio-in-pins {
+			groups = "P0", "P2", "P3", "P4", "P5", "P7", "P9", "P10",
+				 "P12", "P13", "P14", "P15", "P17", "P19", "P20",
+				 "P21", "P22", "P27", "P32", "P36", "P38", "P46",
+				 "P84", "P69", "P70", "P71", "P72", "P73", "P74",
+				 "P75";
+			function = "gpio_in";
+		};
+
+		/*
+		 * Keyboard columns: inputs until the keypad driver strobes
+		 * them, low in sleep.
+		 */
+		keyboard-col-pins {
+			groups = "P58", "P59", "P60", "P61", "P62", "P63", "P64",
+				 "P65", "P66", "P67", "P68";
+			function = "gpio_in";
+			low-power-disable;
+		};
+
+		/* IrDA TX, held low while IrDA is off */
+		irda-txd-pins {
+			groups = "P47";
+			function = "gpio_out";
+			low-power-disable;
+		};
+
+		reset-pins {
+			groups = "P1";
+			function = "GP_RST";
+		};
+
+		rdy-pins {
+			groups = "P18";
+			function = "RDY";
+		};
+
+		/* Internal SCOOP2 */
+		ncs2-pins {
+			groups = "P78";
+			function = "nCS<2>";
+			low-power-enable;
+		};
+
+		ncs4-pins {
+			groups = "P80";
+			function = "nCS<4>";
+			low-power-enable;
+		};
+
+		/* Jacket SCOOP2 */
+		ncs5-pins {
+			groups = "P33";
+			function = "nCS[5]";
+			low-power-enable;
+		};
+
+		pcmcia-npoe-pins {
+			groups = "P48";
+			function = "nPOE";
+			low-power-enable;
+		};
+
+		pcmcia-npwe-pins {
+			groups = "P49";
+			function = "nPWE";
+			low-power-enable;
+		};
+
+		pcmcia-npior-pins {
+			groups = "P50";
+			function = "nPIOR";
+			low-power-enable;
+		};
+
+		pcmcia-npiow-pins {
+			groups = "P51";
+			function = "nPIOW";
+			low-power-enable;
+		};
+
+		pcmcia-npce1-pins {
+			groups = "P52";
+			function = "nPCE[1]";
+			low-power-enable;
+		};
+
+		pcmcia-npce2-pins {
+			groups = "P53";
+			function = "nPCE[2]";
+			low-power-enable;
+		};
+
+		pcmcia-npsktsel-pins {
+			groups = "P54";
+			function = "nPSKTSEL";
+			low-power-enable;
+		};
+
+		pcmcia-npreg-pins {
+			groups = "P55";
+			function = "nPREG";
+			low-power-enable;
+		};
+
+		pcmcia-npwait-pins {
+			groups = "P56";
+			function = "nPWAIT";
+		};
+
+		pcmcia-niois16-pins {
+			groups = "P57";
+			function = "nIOIS16";
+		};
+	};
+
+	tc6393xb_pins: tc6393xb-pins {
+		groups = "P11";
+		function = "3_6_MHz";
+		low-power-disable;
+	};
+
+	ac97_pins: ac97-pins {
+		ac97-bitclk-pins {
+			groups = "P28";
+			function = "AC97_BITCLK";
+		};
+
+		ac97-sdata-in-pins {
+			groups = "P29";
+			function = "AC97_SDATA_IN_0";
+		};
+
+		ac97-sdata-out-pins {
+			groups = "P30";
+			function = "AC97_SDATA_OUT";
+			low-power-disable;
+		};
+
+		ac97-sync-pins {
+			groups = "P31";
+			function = "AC97_SYNC";
+			low-power-disable;
+		};
+	};
+
+	btuart_pins: btuart-pins {
+		btuart-rxd-pins {
+			groups = "P42";
+			function = "BTRXD";
+		};
+
+		btuart-txd-pins {
+			groups = "P43";
+			function = "BTTXD";
+			low-power-disable;
+		};
+
+		btuart-cts-pins {
+			groups = "P44";
+			function = "BTCTS";
+		};
+
+		btuart-rts-pins {
+			groups = "P45";
+			function = "BTRTS";
+			low-power-disable;
+		};
+	};
+
+	ffuart_pins: ffuart-pins {
+		ffuart-rxd-pins {
+			groups = "P34";
+			function = "FFRXD";
+		};
+
+		ffuart-cts-pins {
+			groups = "P35";
+			function = "CTS";
+		};
+
+		ffuart-dsr-pins {
+			groups = "P37";
+			function = "DSR";
+		};
+
+		ffuart-txd-pins {
+			groups = "P39";
+			function = "FFTXD";
+			low-power-disable;
+		};
+
+		ffuart-dtr-pins {
+			groups = "P40";
+			function = "DTR";
+			low-power-disable;
+		};
+
+		ffuart-rts-pins {
+			groups = "P41";
+			function = "RTS";
+			low-power-disable;
+		};
+	};
+
+	mmc_pins: mmc-pins {
+		mmc-clk-pins {
+			groups = "P6";
+			function = "MMCCLK";
+			low-power-disable;
+		};
+
+		mmc-cs0-pins {
+			groups = "P8";
+			function = "MMCCS0";
+			low-power-disable;
+		};
+	};
+
+	nssp_pins: nssp-pins {
+		nssp-sclk-pins {
+			groups = "P81";
+			function = "NSSPSCLK_OUT";
+			low-power-disable;
+		};
+
+		nssp-sfrm-pins {
+			groups = "P82";
+			function = "NSSPSFRM_OUT";
+			low-power-disable;
+		};
+
+		nssp-txd-pins {
+			groups = "P83";
+			function = "NSSPTXD";
+			low-power-disable;
+		};
+	};
+};
+
+&pm {
+	marvell,stop-oscillator-in-sleep;
+};
