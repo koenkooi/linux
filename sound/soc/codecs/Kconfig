@@ -2764,7 +2764,7 @@ config SND_SOC_WM9705
 	select AC97_BUS_COMPAT if AC97_BUS_NEW
 
 config SND_SOC_WM9712
-	tristate
+	tristate "Wolfson Microelectronics WM9712 codec"
 	depends on SND_SOC_AC97_BUS || AC97_BUS_NEW
 	select REGMAP_AC97
 	select AC97_BUS_COMPAT if AC97_BUS_NEW
