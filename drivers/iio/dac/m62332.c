@@ -8,6 +8,7 @@
  *  Copyright (C) 2010, 2011 Roland Stigge <stigge@antcom.de>
  */
 
+#include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/i2c.h>
@@ -199,7 +200,7 @@ static int m62332_probe(struct i2c_client *client)
 
 	mutex_init(&data->mutex);
 
-	data->vcc = devm_regulator_get(&client->dev, "VCC");
+	data->vcc = devm_regulator_get(&client->dev, "vcc");
 	if (IS_ERR(data->vcc))
 		return PTR_ERR(data->vcc);
 
@@ -240,9 +241,16 @@ static const struct i2c_device_id m62332_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, m62332_id);
 
+static const struct of_device_id m62332_of_match[] = {
+	{ .compatible = "renesas,m62332" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, m62332_of_match);
+
 static struct i2c_driver m62332_driver = {
 	.driver = {
 		.name	= "m62332",
+		.of_match_table = m62332_of_match,
 		.pm	= pm_sleep_ptr(&m62332_pm_ops),
 	},
 	.probe		= m62332_probe,
