@@ -847,6 +847,10 @@ static int wm97xx_add_battery(struct wm97xx *wm,
 {
 	int ret;
 
+	/* The battery driver needs its platform data to know the inputs. */
+	if (!pdata)
+		return 0;
+
 	wm->battery_dev = platform_device_alloc("wm97xx-battery", -1);
 	if (!wm->battery_dev)
 		return -ENOMEM;
