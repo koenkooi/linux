@@ -2096,6 +2096,17 @@ config VERSAL_SYSMON_I2C
 	  To compile this driver as a module, choose M here: the module
 	  will be called versal-sysmon-i2c.
 
+config UCB1X00_ADC
+	tristate "Philips UCB1x00 ADC driver"
+	depends on MCP_UCB1200
+	help
+	  Say yes here to provide the AD0-AD3 inputs of the ADC in the
+	  Philips UCB1200/UCB1300 and Toshiba TC35143 codecs as IIO
+	  channels, for battery and other IIO consumers.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called ucb1x00-adc.
+
 config VF610_ADC
 	tristate "Freescale vf610 ADC driver"
 	depends on HAS_IOMEM
