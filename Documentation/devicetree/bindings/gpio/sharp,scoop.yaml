@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/gpio/sharp,scoop.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp SCOOP companion chip GPIO lines
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description:
+  SCOOP is a Sharp companion chip on the static memory bus of some older
+  ARM handhelds. Next to a PCMCIA/CompactFlash socket interface it has up
+  to 12 general purpose lines, PA11 to PA22, numbered 0 to 11 here. A
+  machine may carry more than one SCOOP. The lines keep the levels and
+  directions the boot loader left until a consumer or a hog claims them.
+
+properties:
+  compatible:
+    const: sharp,scoop
+
+  reg:
+    maxItems: 1
+
+  gpio-controller: true
+
+  "#gpio-cells":
+    const: 2
+
+  ngpios:
+    minimum: 1
+    maximum: 12
+    default: 12
+
+  gpio-line-names:
+    minItems: 1
+    maxItems: 12
+
+patternProperties:
+  "^(hog-[0-9]+|.+-hog(-[0-9]+)?)$":
+    type: object
+    required:
+      - gpio-hog
+
+required:
+  - compatible
+  - reg
+  - gpio-controller
+  - "#gpio-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    gpio@40800000 {
+        compatible = "sharp,scoop";
+        reg = <0x40800000 0x1000>;
+        gpio-controller;
+        #gpio-cells = <2>;
+        ngpios = <9>;
+        gpio-line-names = "CHARGE_ON", "DIAG_BOOT1", "DIAG_BOOT2",
+                          "MUTE_L", "MUTE_R", "5VON", "AMP_ON", "VPEN",
+                          "LB_VOL_CHG";
+
+        mute-hog {
+            gpio-hog;
+            gpios = <3 GPIO_ACTIVE_HIGH>, <4 GPIO_ACTIVE_HIGH>;
+            output-high;
+            line-name = "mute";
+        };
+    };
+...
