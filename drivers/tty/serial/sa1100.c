@@ -826,6 +826,13 @@ sa1100_console_setup(struct console *co, char *options)
 		co->index = 0;
 	sport = &sa1100_ports[co->index];
 
+	/*
+	 * A port described only by the devicetree has no registers until it
+	 * probes; adding the port registers the console again then.
+	 */
+	if (!sport->port.membase)
+		return -ENODEV;
+
 	if (options)
 		uart_parse_options(options, &baud, &parity, &bits, &flow);
 	else
