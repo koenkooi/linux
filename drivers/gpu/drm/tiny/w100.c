@@ -49,10 +49,11 @@
  * The W100 differs in its GRAPHIC_CTRL layout, takes no bus-master
  * memory settings and runs its QVGA timing from the crystal; the corgi
  * board data comes from the former arch/arm/mach-pxa/corgi.c. The W3200
- * is not supported. Not carried over: the rotate/flip modes (the two
- * modes here are independent panel timings) and the chip interrupt,
- * which is not described in the device tree. Vblank events come from a
- * timer instead.
+ * is not supported. The chip interrupt is not used, because the device
+ * tree does not describe it; vblank events come from a timer instead.
+ * That timer runs at the rate of the mode, which the vblank helpers take
+ * from the CRTC mode, so with a turned scanout and its slower pixel clock
+ * the events come faster than the panel refreshes.
  *
  * System sleep follows w100fb: the atomic helpers switch the display
  * and the bridge chain off, the chip's clocks and memory interface go
@@ -483,6 +484,18 @@
 #define W100_GRAPHIC_CTRL_SCLK_RUNNING		BIT(26)	/* read-back: SCLK has stopped when clear */
 #define W100_GRAPHIC_CTRL_LOW_POWER_ON		BIT(5)
 
+/*
+ * portrait_mode values, as w100fb named them. "90" starts the scanout at
+ * the first pixel of the last framebuffer line and "270" at the last pixel
+ * of the first one, so with a panel that scans left to right and top to
+ * bottom "90" shows the framebuffer turned clockwise. That direction is
+ * inferred from the start offsets; no source states it.
+ */
+#define W100_PORTRAIT_0			0
+#define W100_PORTRAIT_90		1
+#define W100_PORTRAIT_270		2
+#define W100_PORTRAIT_180		3
+
 /* graphic_ctrl_t_w100 -- the W100's own layout: total_req_graphic is one
  * bit narrower, so everything above it sits one bit lower.
  */
@@ -834,9 +847,8 @@ struct w100_gen_regs {
  * (include/video/w100fb.h), because every board's hw modes carry an
  * identical value: fast_pll_freq ("fast pll mode" is never engaged by
  * this driver) and sysclk_divider (always 0, see w100_init_clocks()'s own
- * comment). pixclk_divider_rotated is dropped with the rotate modes, see
- * the file comment. sysclk_src and pixclk_src are always equal and
- * collapse into xtal_clk.
+ * comment). sysclk_src and pixclk_src are always equal and collapse into
+ * xtal_clk.
  */
 struct w100_hw_mode {
 	unsigned int xres;
@@ -856,6 +868,7 @@ struct w100_hw_mode {
 	u32 crtc_ps1_active;
 	u8 pll_freq;		/* PLL Fout, MHz -- w100_pll_entry.freq units */
 	u8 pixclk_divider;
+	u8 pixclk_divider_rotated;
 	/* Pixel and system clock from the crystal, PLL left alone. */
 	bool xtal_clk;
 	/* Fixed mode list for boards without an OF graph, NULL otherwise. */
@@ -1021,6 +1034,7 @@ static const struct w100_hw_mode hx4700_w100_hw_modes[] = {
 		.crtc_ps1_active = 0x00000000,
 		.pll_freq	= 95,
 		.pixclk_divider	= 4,
+		.pixclk_divider_rotated = 4,
 		.drm_mode	= &hx4700_w100_mode_vga,
 	},
 	{
@@ -1038,6 +1052,7 @@ static const struct w100_hw_mode hx4700_w100_hw_modes[] = {
 		.crtc_ps1_active = 0x00000000,
 		.pll_freq	= 95,
 		.pixclk_divider	= 4,
+		.pixclk_divider_rotated = 4,
 		.drm_mode	= &hx4700_w100_mode_qvga,
 	},
 };
@@ -1086,7 +1101,8 @@ static const struct w100_pll_entry corgi_w100_pll_table[] = {
 
 /*
  * The VGA timing runs from the 75 MHz PLL, the QVGA one straight from the
- * 12.5 MHz crystal.
+ * 12.5 MHz crystal. pixclk_divider_rotated is the divider w100fb used when
+ * the scanout is turned by 90 or 270 degrees.
  */
 static const struct w100_hw_mode corgi_w100_hw_modes[] = {
 	{
@@ -1104,6 +1120,7 @@ static const struct w100_hw_mode corgi_w100_hw_modes[] = {
 		.crtc_ps1_active = 0x41060010,
 		.pll_freq	= 75,
 		.pixclk_divider	= 2,
+		.pixclk_divider_rotated = 6,
 	},
 	{
 		.xres = 240, .yres = 320,
@@ -1120,6 +1137,7 @@ static const struct w100_hw_mode corgi_w100_hw_modes[] = {
 		.crtc_ps1_active = 0x41060010,
 		.xtal_clk	= true,
 		.pixclk_divider	= 1,
+		.pixclk_divider_rotated = 1,
 	},
 };
 
@@ -1138,14 +1156,16 @@ struct w100_chip_info {
 	unsigned int num_pll;
 	const struct w100_hw_mode *hw_modes;
 	unsigned int num_hw_modes;
-	u32 (*graphic_ctrl)(const struct w100_hw_mode *hw);
+	u32 (*graphic_ctrl)(const struct w100_hw_mode *hw, unsigned int rot);
 	bool has_overlay;
+	bool has_rotation;
 };
 
 /* w100fb.c:1486-1497, the W3200/W3220 arm. */
-static u32 w100_w3220_graphic_ctrl(const struct w100_hw_mode *hw)
+static u32 w100_w3220_graphic_ctrl(const struct w100_hw_mode *hw, unsigned int rot)
 {
 	return FIELD_PREP(W100_GRAPHIC_CTRL_COLOR_DEPTH, 6) |
+	       FIELD_PREP(W100_GRAPHIC_CTRL_PORTRAIT_MODE, rot) |
 	       W100_GRAPHIC_CTRL_EN_CRTC | W100_GRAPHIC_CTRL_EN_GRAPHIC_REQ |
 	       W100_GRAPHIC_CTRL_EN_GRAPHIC_CRTC |
 	       FIELD_PREP(W100_GRAPHIC_CTRL_TOTAL_REQ_GRAPHIC, hw->xres >> 1) |
@@ -1155,11 +1175,13 @@ static u32 w100_w3220_graphic_ctrl(const struct w100_hw_mode *hw)
 /*
  * w100fb.c:1449-1485, the W100 arm. The request frequency and total
  * request count are the values w100fb carried for the Zaurus ("Zaurus
- * needs this").
+ * needs this"); the VGA timing asks for a different request frequency
+ * when the scanout is turned by 90 or 270 degrees.
  */
-static u32 w100_w100_graphic_ctrl(const struct w100_hw_mode *hw)
+static u32 w100_w100_graphic_ctrl(const struct w100_hw_mode *hw, unsigned int rot)
 {
 	u32 val = FIELD_PREP(W100_GRAPHIC_CTRL_COLOR_DEPTH, 6) |
+		  FIELD_PREP(W100_GRAPHIC_CTRL_PORTRAIT_MODE, rot) |
 		  W100_GRAPHIC_CTRL_EN_CRTC | W100_GRAPHIC_CTRL_EN_GRAPHIC_REQ |
 		  W100_GRAPHIC_CTRL_EN_GRAPHIC_CRTC |
 		  W100_GRAPHIC_CTRL_W100_LCD_PCLK_ON |
@@ -1168,8 +1190,11 @@ static u32 w100_w100_graphic_ctrl(const struct w100_hw_mode *hw)
 	if (hw->xres != 480)
 		return val | FIELD_PREP(W100_GRAPHIC_CTRL_W100_TOTAL_REQ_GRAPHIC, 0xa0);
 
-	val |= W100_GRAPHIC_CTRL_LOW_POWER_ON |
-	       FIELD_PREP(W100_GRAPHIC_CTRL_REQ_FREQ, 5);
+	if (rot == 1 || rot == 2)
+		val |= FIELD_PREP(W100_GRAPHIC_CTRL_REQ_FREQ, 4);
+	else
+		val |= W100_GRAPHIC_CTRL_LOW_POWER_ON |
+		       FIELD_PREP(W100_GRAPHIC_CTRL_REQ_FREQ, 5);
 
 	return val | FIELD_PREP(W100_GRAPHIC_CTRL_W100_TOTAL_REQ_GRAPHIC, 0xf0);
 }
@@ -1185,6 +1210,7 @@ static const struct w100_chip_info w100_w100_info = {
 	.hw_modes	= corgi_w100_hw_modes,
 	.num_hw_modes	= ARRAY_SIZE(corgi_w100_hw_modes),
 	.graphic_ctrl	= w100_w100_graphic_ctrl,
+	.has_rotation	= true,
 };
 
 static const struct w100_chip_info w100_w3220_info = {
@@ -1260,6 +1286,17 @@ struct w100_device {
 	 * backlight, and none of the GPIOs above are requested.
 	 */
 	struct drm_bridge *bridge;
+
+	/*
+	 * Primary plane scanout geometry: the portrait_mode value and the
+	 * framebuffer it walks. Written by the primary plane update and read
+	 * by every w100_set_dispregs(), so a CRTC enable later in the same
+	 * commit programs the new rotation too.
+	 */
+	unsigned int portrait;
+	u32 scan_pitch;
+	u32 scan_width;
+	u32 scan_height;
 
 	/*
 	 * Persistent clock-programming state, mirrors the recovered
@@ -1799,23 +1836,45 @@ static void w100_init_lcd(struct w100_device *w100, const struct w100_hw_mode *h
 	writel(val, w100->regs + W100_REG_DISP_DEBUG2);
 }
 
-/* w100fb.c:1424-1509, with the rotation/flip branch (rot always 0,
- * offset always 0 -- see the file comment) dropped and the chip-ID switch
- * moved into w100_chip_info.graphic_ctrl.
+static bool w100_portrait_turned(unsigned int portrait)
+{
+	return portrait == W100_PORTRAIT_90 || portrait == W100_PORTRAIT_270;
+}
+
+/* w100fb.c:1424-1509, with the chip-ID switch moved into
+ * w100_chip_info.graphic_ctrl. The scanout start for a turned or flipped
+ * frame is the framebuffer corner the chip begins its walk from, rounded
+ * down to a 32-bit word as w100fb did.
  */
 static void w100_set_dispregs(struct w100_device *w100, const struct w100_hw_mode *hw)
 {
+	unsigned int portrait = w100->portrait;
+	u32 pitch = hw->xres * 2 /* RGB565 */;
+	u32 offset = 0;
 	u32 val;
+
+	if (portrait != W100_PORTRAIT_0) {
+		pitch = w100->scan_pitch;
+		if (portrait == W100_PORTRAIT_180)
+			offset = pitch * (w100->scan_height - 1) + (w100->scan_width - 1) * 2;
+		else if (portrait == W100_PORTRAIT_90)
+			offset = pitch * (w100->scan_height - 1);
+		else
+			offset = (w100->scan_width - 1) * 2;
+		offset &= ~3u;
+	}
 
 	val = FIELD_PREP(W100_PCLK_CNTL_SRC_SEL, hw->xtal_clk ? 0 /* CLK_SRC_XTAL */ :
 							       1 /* CLK_SRC_PLL */) |
-	      FIELD_PREP(W100_PCLK_CNTL_POST_DIV, hw->pixclk_divider);
+	      FIELD_PREP(W100_PCLK_CNTL_POST_DIV, w100_portrait_turned(portrait) ?
+					       hw->pixclk_divider_rotated :
+					       hw->pixclk_divider);
 	writel(val, w100->regs + W100_REG_PCLK_CNTL);
 
-	writel(w100->info->graphic_ctrl(hw), w100->regs + W100_REG_GRAPHIC_CTRL);
+	writel(w100->info->graphic_ctrl(hw, portrait), w100->regs + W100_REG_GRAPHIC_CTRL);
 
-	writel(W100_FB_BASE, w100->regs + W100_REG_GRAPHIC_OFFSET);
-	writel(hw->xres * 2 /* RGB565 */, w100->regs + W100_REG_GRAPHIC_PITCH);
+	writel(W100_FB_BASE + offset, w100->regs + W100_REG_GRAPHIC_OFFSET);
+	writel(pitch, w100->regs + W100_REG_GRAPHIC_PITCH);
 }
 
 /*
@@ -3273,17 +3332,46 @@ static const u64 w100_primary_plane_format_modifiers[] = {
 	DRM_FORMAT_MOD_INVALID,
 };
 
+/*
+ * DRM rotations turn the image counter-clockwise; see W100_PORTRAIT_90
+ * for the direction of the chip's own values.
+ */
+static unsigned int w100_rotation_to_portrait(unsigned int rotation)
+{
+	switch (rotation & DRM_MODE_ROTATE_MASK) {
+	case DRM_MODE_ROTATE_90:
+		return W100_PORTRAIT_270;
+	case DRM_MODE_ROTATE_180:
+		return W100_PORTRAIT_180;
+	case DRM_MODE_ROTATE_270:
+		return W100_PORTRAIT_90;
+	default:
+		return W100_PORTRAIT_0;
+	}
+}
+
 static int w100_primary_plane_helper_atomic_check(struct drm_plane *plane,
 						    struct drm_atomic_commit *state)
 {
 	struct drm_plane_state *new_plane_state = drm_atomic_get_new_plane_state(state, plane);
+	struct drm_plane_state *old_plane_state = drm_atomic_get_old_plane_state(state, plane);
 	struct drm_crtc *new_crtc = new_plane_state->crtc;
 	struct drm_crtc_state *new_crtc_state = NULL;
 	struct drm_framebuffer *fb = new_plane_state->fb;
 	int ret;
 
-	if (new_crtc)
+	/*
+	 * The plane update reprograms a rotation only with the CRTC state
+	 * in hand, so a rotation change has to bring the CRTC into the
+	 * commit.
+	 */
+	if (new_crtc && old_plane_state->rotation != new_plane_state->rotation) {
+		new_crtc_state = drm_atomic_get_crtc_state(state, new_crtc);
+		if (IS_ERR(new_crtc_state))
+			return PTR_ERR(new_crtc_state);
+	} else if (new_crtc) {
 		new_crtc_state = drm_atomic_get_new_crtc_state(state, new_crtc);
+	}
 
 	ret = drm_atomic_helper_check_plane_state(new_plane_state, new_crtc_state,
 						  DRM_PLANE_NO_SCALING,
@@ -3292,17 +3380,69 @@ static int w100_primary_plane_helper_atomic_check(struct drm_plane *plane,
 	if (ret || !new_plane_state->visible)
 		return ret;
 
-	/*
-	 * The scanout starts at the base of video memory with a pitch of one
-	 * mode line, and the upload keeps the framebuffer layout, so only a
-	 * framebuffer at the source origin with that pitch shows correctly.
-	 * This also keeps the upload inside the graphics area.
-	 */
-	if (new_plane_state->src.x1 || new_plane_state->src.y1 ||
-	    fb->pitches[0] != new_crtc_state->mode.hdisplay * fb->format->cpp[0])
-		return -EINVAL;
+	if (new_plane_state->rotation == DRM_MODE_ROTATE_0) {
+		/*
+		 * The scanout starts at the base of video memory with a pitch
+		 * of one mode line, and the upload keeps the framebuffer
+		 * layout, so only a framebuffer at the source origin with that
+		 * pitch shows correctly. This also keeps the upload inside the
+		 * graphics area.
+		 */
+		if (new_plane_state->src.x1 || new_plane_state->src.y1 ||
+		    fb->pitches[0] != new_crtc_state->mode.hdisplay * fb->format->cpp[0])
+			return -EINVAL;
+	} else {
+		/*
+		 * A turned scanout starts at the framebuffer corner its walk
+		 * begins from and steps by the framebuffer pitch, so it shows
+		 * the whole framebuffer, which has to fit the graphics area.
+		 */
+		if (new_plane_state->src.x1 || new_plane_state->src.y1 ||
+		    drm_rect_width(&new_plane_state->src) != fb->width << 16 ||
+		    drm_rect_height(&new_plane_state->src) != fb->height << 16 ||
+		    (u64)fb->pitches[0] * fb->height > W100_FB_SIZE)
+			return -EINVAL;
+	}
 
 	return 0;
+}
+
+/*
+ * Reprogram the scanout start, pitch, pixel clock divider and fetch
+ * settings for a new rotation without a modeset, inside the same double
+ * buffer window w100fb's flip attribute used.
+ */
+static void w100_primary_set_rotation(struct w100_device *w100,
+				      const struct drm_plane_state *plane_state,
+				      const struct drm_crtc_state *crtc_state)
+{
+	const struct drm_framebuffer *fb = plane_state->fb;
+	unsigned int portrait = w100_rotation_to_portrait(plane_state->rotation);
+	const struct w100_hw_mode *hw;
+
+	if (portrait == w100->portrait && fb->pitches[0] == w100->scan_pitch &&
+	    fb->width == w100->scan_width && fb->height == w100->scan_height)
+		return;
+
+	w100->portrait = portrait;
+	w100->scan_pitch = fb->pitches[0];
+	w100->scan_width = fb->width;
+	w100->scan_height = fb->height;
+
+	/*
+	 * The W100 commits planes after the CRTC enable, which programmed the
+	 * previous rotation, so a modeset is no reason to skip this.
+	 */
+	if (!crtc_state || !crtc_state->active)
+		return;
+
+	hw = w100_find_hw_mode(w100, crtc_state->mode.hdisplay, crtc_state->mode.vdisplay);
+	if (!hw)
+		return;
+
+	w100_update_disable(w100);
+	w100_set_dispregs(w100, hw);
+	w100_update_enable(w100);
 }
 
 /*
@@ -3424,6 +3564,9 @@ static void w100_primary_plane_helper_atomic_update(struct drm_plane *plane,
 
 	if (plane_state->crtc)
 		crtc_state = drm_atomic_get_new_crtc_state(state, plane_state->crtc);
+
+	if (w100->info->has_rotation)
+		w100_primary_set_rotation(w100, plane_state, crtc_state);
 
 	drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
 	drm_atomic_for_each_plane_damage(&iter, &damage) {
@@ -4282,6 +4425,16 @@ static int w100_pipe_init(struct w100_device *w100)
 	drm_plane_helper_add(primary_plane, &w100_primary_plane_helper_funcs);
 	drm_plane_enable_fb_damage_clips(primary_plane);
 
+	if (w100->info->has_rotation) {
+		ret = drm_plane_create_rotation_property(primary_plane, DRM_MODE_ROTATE_0,
+							 DRM_MODE_ROTATE_0 |
+							 DRM_MODE_ROTATE_90 |
+							 DRM_MODE_ROTATE_180 |
+							 DRM_MODE_ROTATE_270);
+		if (ret)
+			return ret;
+	}
+
 	/* Immutable, to give the overlay plane's own zpos something to be
 	 * above -- the graphics plane is the bottom layer in silicon.
 	 */
@@ -4400,7 +4553,7 @@ static int w100_mode_config_init(struct w100_device *w100)
 	 * w100_primary_plane_helper_atomic_check()'s own can_position=false.
 	 */
 	dev->mode_config.min_width = 1;
-	dev->mode_config.max_width = 480;
+	dev->mode_config.max_width = w100->info->has_rotation ? 640 : 480;
 	dev->mode_config.min_height = 1;
 	dev->mode_config.max_height = 640;
 	dev->mode_config.preferred_depth = 16;
