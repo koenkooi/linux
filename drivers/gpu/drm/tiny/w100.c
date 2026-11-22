@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * DRM driver for the ATI Imageon W3220 ("w32xx"), the external display
- * controller on the HP iPAQ hx4700. It sits on the PXA27x nCS2 static
- * memory bank as a plain 32-bit memory-mapped device with its own 16-byte
- * indirect config window, an 8 KiB register window and up to 2 MiB of
- * on-chip SDRAM. There is no PXA LCD controller involved: the chip drives
- * the Sony panel's parallel RGB interface itself.
+ * controller on the HP iPAQ hx4700, and the older Imageon W100 of the
+ * Sharp Zaurus SL-C7x0. The chip sits on a PXA nCS2 static memory bank as
+ * a plain 32-bit memory-mapped device with its own 16-byte indirect
+ * config window, an 8 KiB register window and up to 2 MiB of SDRAM.
+ * There is no PXA LCD controller involved: the chip drives the panel's
+ * parallel RGB interface itself.
  *
  * The structure follows mq11xx.c: a shmem-backed shadow plane that is
  * damage-clipped and copied into video memory on each atomic update. The
@@ -45,14 +46,28 @@
  * the mplayer libvo backend vo_imageon.c as the reference consumer. The
  * overlay section below cites the per-register sources.
  *
- * Not carried over: the chip-ID branches for the W100 and W3200, the
- * rotate/flip modes (the two modes here are independent panel timings),
- * suspend/resume, and the chip interrupt, which is not described in the
- * device tree. Vblank events come from a timer instead.
+ * The W100 differs in its GRAPHIC_CTRL layout, takes no bus-master
+ * memory settings and runs its QVGA timing from the crystal; the corgi
+ * board data comes from the former arch/arm/mach-pxa/corgi.c. The W3200
+ * is not supported. Not carried over: the rotate/flip modes (the two
+ * modes here are independent panel timings) and the chip interrupt,
+ * which is not described in the device tree. Vblank events come from a
+ * timer instead.
  *
- * Panel power is board GPIO sequencing, ported from the former
- * sony_lcd_init() and sony_lcd_off(), and is driven from the CRTC's
- * atomic_enable and atomic_disable. The chip's own reset line is
+ * System sleep follows w100fb: the atomic helpers switch the display
+ * and the bridge chain off, the chip's clocks and memory interface go
+ * into their low-power state, and resume repeats the probe-time bring-up
+ * before the display state is restored. The restored frame has to be
+ * uploaded after the CRTC enable has set up the memory controller, so
+ * this is limited to chips without the video overlay, whose programming
+ * expects planes to be committed before the CRTC enable.
+ *
+ * On the hx4700, panel power is board GPIO sequencing, ported from the
+ * former sony_lcd_init() and sony_lcd_off(), and is driven from the
+ * CRTC's atomic_enable and atomic_disable. A device tree that links the
+ * panel through the OF graph instead hands panel power and the backlight
+ * to the bridge chain, which the atomic helpers enable after the CRTC and
+ * disable before it. The chip's own reset line, where there is one, is
  * requested once at probe and never toggled again.
  *
  * w100fb ran its hardware init once at probe and on blank/unblank
@@ -73,7 +88,9 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_graph.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/slab.h>
 
 #include <drm/clients/drm_client_setup.h>
@@ -81,6 +98,8 @@
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic_state_helper.h>
 #include <drm/drm_blend.h>
+#include <drm/drm_bridge.h>
+#include <drm/drm_bridge_connector.h>
 #include <drm/drm_color_mgmt.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_damage_helper.h>
@@ -96,7 +115,9 @@
 #include <drm/drm_gem_shmem_helper.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_modes.h>
+#include <drm/drm_modeset_helper.h>
 #include <drm/drm_modeset_helper_vtables.h>
+#include <drm/drm_of.h>
 #include <drm/drm_plane.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
@@ -106,7 +127,7 @@
 #include <drm/drm_vblank_helper.h>
 
 #define DRIVER_NAME "w100"
-#define DRIVER_DESC "ATI Imageon W3220 display driver"
+#define DRIVER_DESC "ATI Imageon W100/W3220 display driver"
 #define DRIVER_MAJOR 1
 #define DRIVER_MINOR 0
 
@@ -155,6 +176,7 @@
 #define W100_REG_MEM_SDRAM_MODE_REG	0x0198	/* mmMEM_SDRAM_MODE_REG */
 #define W100_REG_MEM_IO_CNTL		0x019c	/* mmMEM_IO_CNTL */
 #define W100_REG_MC_BIST_CTRL		0x01a4	/* mmMC_BIST_CTRL */
+#define W100_REG_MC_PERF_MON_CNTL	0x01b0	/* mmMC_PERF_MON_CNTL */
 #define W100_REG_RBBM_CNTL		0x0144	/* mmRBBM_CNTL */
 
 #define W100_REG_BM_EXT_MEM_BANDWIDTH	0x0a00	/* mmBM_EXT_MEM_BANDWIDTH */
@@ -287,6 +309,7 @@
 #define W100_REG_CP_ME_RAM_DATAL	0x0250	/* mmCP_ME_RAM_DATAL */
 #define W100_REG_CP_CSQ_STAT		0x02ec	/* mmCP_CSQ_STAT */
 
+#define W100_CHIP_ID_W100		0x57411002	/* CHIP_ID_W100 */
 #define W100_CHIP_ID_W3220		0x57441002	/* CHIP_ID_W3220 */
 
 /* defCIF_IO -- fixed drive-strength/timing constant, every known board
@@ -458,6 +481,14 @@
 #define W100_GRAPHIC_CTRL_LCD_SCLK_ON		BIT(24)
 #define W100_GRAPHIC_CTRL_PCLK_RUNNING		BIT(25)	/* read-back: PCLK has stopped when clear */
 #define W100_GRAPHIC_CTRL_SCLK_RUNNING		BIT(26)	/* read-back: SCLK has stopped when clear */
+#define W100_GRAPHIC_CTRL_LOW_POWER_ON		BIT(5)
+
+/* graphic_ctrl_t_w100 -- the W100's own layout: total_req_graphic is one
+ * bit narrower, so everything above it sits one bit lower.
+ */
+#define W100_GRAPHIC_CTRL_W100_TOTAL_REQ_GRAPHIC	GENMASK(21, 13)
+#define W100_GRAPHIC_CTRL_W100_LCD_PCLK_ON	BIT(22)
+#define W100_GRAPHIC_CTRL_W100_LCD_SCLK_ON	BIT(23)
 
 /* video_ctrl_t, transcribed from libw100's lib/w100regs.h:1465-1485 (LSB
  * first; field-identical to the recovered w100fb.h:533-553). Only the
@@ -800,13 +831,12 @@ struct w100_gen_regs {
 
 /*
  * Fields dropped relative to the recovered w100_mode struct
- * (include/video/w100fb.h), because both hx4700.c:431-477 hw modes carry
- * an identical value and no other board's data will ever be added here:
- * fast_pll_freq (0, "fast pll mode" is never engaged by this driver),
- * pixclk_divider_rotated (identical to pixclk_divider for both modes --
- * rotation is dropped entirely, see the file comment), sysclk_src
- * (always CLK_SRC_PLL) and sysclk_divider (always 0, see
- * w100_init_clocks()'s own comment).
+ * (include/video/w100fb.h), because every board's hw modes carry an
+ * identical value: fast_pll_freq ("fast pll mode" is never engaged by
+ * this driver) and sysclk_divider (always 0, see w100_init_clocks()'s own
+ * comment). pixclk_divider_rotated is dropped with the rotate modes, see
+ * the file comment. sysclk_src and pixclk_src are always equal and
+ * collapse into xtal_clk.
  */
 struct w100_hw_mode {
 	unsigned int xres;
@@ -826,6 +856,9 @@ struct w100_hw_mode {
 	u32 crtc_ps1_active;
 	u8 pll_freq;		/* PLL Fout, MHz -- w100_pll_entry.freq units */
 	u8 pixclk_divider;
+	/* Pixel and system clock from the crystal, PLL left alone. */
+	bool xtal_clk;
+	/* Fixed mode list for boards without an OF graph, NULL otherwise. */
 	const struct drm_display_mode *drm_mode;
 };
 
@@ -1010,6 +1043,87 @@ static const struct w100_hw_mode hx4700_w100_hw_modes[] = {
 };
 
 /*
+ * Sharp Zaurus SL-C7x0 (corgi, shepherd, husky) W100 board data,
+ * transcribed from the removed arch/arm/mach-pxa/corgi.c:187-293
+ * (corgi_fb_mem, corgi_fb_regs, corgi_fb_gpio, corgi_fb_modes[],
+ * corgi_fb_info.xtal_freq = 12500000). The board has no bus-master memory
+ * block settings. What the W100 GPIO pins drive on these boards is not
+ * known; the values are written because the board file wrote them.
+ */
+static const struct w100_gen_regs corgi_w100_regs = {
+	.lcd_format	= 0x00000003,
+	.lcdd_cntl1	= 0x01cc0000,
+	.lcdd_cntl2	= 0x0003ffff,
+	.genlcd_cntl1	= 0x00ffff0d,
+	.genlcd_cntl2	= 0x003f3003,
+	.genlcd_cntl3	= 0x000102aa,
+};
+
+static const struct w100_mem_info corgi_w100_mem = {
+	.ext_cntl	= 0x00040003,
+	.sdram_mode_reg	= 0x00650021,
+	.ext_timing_cntl = 0x10002a4a,
+	.io_cntl	= 0x7ff87012,
+	.size		= 0x1fffff,
+};
+
+static const struct w100_gpio_regs corgi_w100_gpio = {
+	.init_data1	= 0x000000bf,
+	.init_data2	= 0x00000000,
+	.gpio_dir1	= 0x00000000,
+	.gpio_oe1	= 0x03c0feff,
+	.gpio_dir2	= 0x00000000,
+	.gpio_oe2	= 0x00000000,
+};
+
+/* The 75 MHz entry of xtal_12500000[] (w100fb.c:985-992), the only PLL
+ * frequency a corgi mode asks for.
+ */
+static const struct w100_pll_entry corgi_w100_pll_table[] = {
+	/* freq   m  n_int  n_fac  tfgoal  lock_time */
+	{  75,    0,   5,     0,    0xde,      37 },
+};
+
+/*
+ * The VGA timing runs from the 75 MHz PLL, the QVGA one straight from the
+ * 12.5 MHz crystal.
+ */
+static const struct w100_hw_mode corgi_w100_hw_modes[] = {
+	{
+		.xres = 480, .yres = 640,
+		.left_margin = 0x56, .right_margin = 0x55,
+		.upper_margin = 0x03, .lower_margin = 0x00,
+		.crtc_ss	= 0x82360056,
+		.crtc_ls	= 0xa0280000,
+		.crtc_gs	= 0x80280028,
+		.crtc_vpos_gs	= 0x02830002,
+		.crtc_rev	= 0x00400008,
+		.crtc_dclk	= 0xa0000000,
+		.crtc_gclk	= 0x8015010f,
+		.crtc_goe	= 0x80100110,
+		.crtc_ps1_active = 0x41060010,
+		.pll_freq	= 75,
+		.pixclk_divider	= 2,
+	},
+	{
+		.xres = 240, .yres = 320,
+		.left_margin = 0x27, .right_margin = 0x2e,
+		.upper_margin = 0x01, .lower_margin = 0x00,
+		.crtc_ss	= 0x81170027,
+		.crtc_ls	= 0xa0140000,
+		.crtc_gs	= 0xc0140014,
+		.crtc_vpos_gs	= 0x00010141,
+		.crtc_rev	= 0x00400008,
+		.crtc_dclk	= 0xa0000000,
+		.crtc_gclk	= 0x8015010f,
+		.crtc_goe	= 0x80100110,
+		.crtc_ps1_active = 0x41060010,
+		.xtal_clk	= true,
+		.pixclk_divider	= 1,
+	},
+};
+
+/*
  * Everything that differs between the chips and boards this driver
  * serves, selected by the device tree compatible.
  */
@@ -1024,6 +1138,53 @@ struct w100_chip_info {
 	unsigned int num_pll;
 	const struct w100_hw_mode *hw_modes;
 	unsigned int num_hw_modes;
+	u32 (*graphic_ctrl)(const struct w100_hw_mode *hw);
+	bool has_overlay;
+};
+
+/* w100fb.c:1486-1497, the W3200/W3220 arm. */
+static u32 w100_w3220_graphic_ctrl(const struct w100_hw_mode *hw)
+{
+	return FIELD_PREP(W100_GRAPHIC_CTRL_COLOR_DEPTH, 6) |
+	       W100_GRAPHIC_CTRL_EN_CRTC | W100_GRAPHIC_CTRL_EN_GRAPHIC_REQ |
+	       W100_GRAPHIC_CTRL_EN_GRAPHIC_CRTC |
+	       FIELD_PREP(W100_GRAPHIC_CTRL_TOTAL_REQ_GRAPHIC, hw->xres >> 1) |
+	       W100_GRAPHIC_CTRL_LCD_PCLK_ON | W100_GRAPHIC_CTRL_LCD_SCLK_ON;
+}
+
+/*
+ * w100fb.c:1449-1485, the W100 arm. The request frequency and total
+ * request count are the values w100fb carried for the Zaurus ("Zaurus
+ * needs this").
+ */
+static u32 w100_w100_graphic_ctrl(const struct w100_hw_mode *hw)
+{
+	u32 val = FIELD_PREP(W100_GRAPHIC_CTRL_COLOR_DEPTH, 6) |
+		  W100_GRAPHIC_CTRL_EN_CRTC | W100_GRAPHIC_CTRL_EN_GRAPHIC_REQ |
+		  W100_GRAPHIC_CTRL_EN_GRAPHIC_CRTC |
+		  W100_GRAPHIC_CTRL_W100_LCD_PCLK_ON |
+		  W100_GRAPHIC_CTRL_W100_LCD_SCLK_ON;
+
+	if (hw->xres != 480)
+		return val | FIELD_PREP(W100_GRAPHIC_CTRL_W100_TOTAL_REQ_GRAPHIC, 0xa0);
+
+	val |= W100_GRAPHIC_CTRL_LOW_POWER_ON |
+	       FIELD_PREP(W100_GRAPHIC_CTRL_REQ_FREQ, 5);
+
+	return val | FIELD_PREP(W100_GRAPHIC_CTRL_W100_TOTAL_REQ_GRAPHIC, 0xf0);
+}
+
+static const struct w100_chip_info w100_w100_info = {
+	.chip_id	= W100_CHIP_ID_W100,
+	.name		= "W100",
+	.regs		= &corgi_w100_regs,
+	.mem		= &corgi_w100_mem,
+	.gpio		= &corgi_w100_gpio,
+	.pll_table	= corgi_w100_pll_table,
+	.num_pll	= ARRAY_SIZE(corgi_w100_pll_table),
+	.hw_modes	= corgi_w100_hw_modes,
+	.num_hw_modes	= ARRAY_SIZE(corgi_w100_hw_modes),
+	.graphic_ctrl	= w100_w100_graphic_ctrl,
 };
 
 static const struct w100_chip_info w100_w3220_info = {
@@ -1037,6 +1198,8 @@ static const struct w100_chip_info w100_w3220_info = {
 	.num_pll	= ARRAY_SIZE(hx4700_w100_pll_table),
 	.hw_modes	= hx4700_w100_hw_modes,
 	.num_hw_modes	= ARRAY_SIZE(hx4700_w100_hw_modes),
+	.graphic_ctrl	= w100_w3220_graphic_ctrl,
+	.has_overlay	= true,
 };
 
 struct w100_device {
@@ -1090,6 +1253,13 @@ struct w100_device {
 	struct gpio_desc *n2v7_gpio;		/* GPIO112 LCD_N2V7_7V3_ON */
 
 	struct backlight_device *backlight;	/* NULL if DT names none */
+
+	/*
+	 * The panel, or the device that powers it, when the device tree
+	 * links one through the OF graph. It then owns panel power and the
+	 * backlight, and none of the GPIOs above are requested.
+	 */
+	struct drm_bridge *bridge;
 
 	/*
 	 * Persistent clock-programming state, mirrors the recovered
@@ -1490,18 +1660,24 @@ static void w100_init_clocks(struct w100_device *w100, const struct w100_hw_mode
 {
 	int ret;
 
+	if (hw->xtal_clk) {
+		w100->sclk_cntl = FIELD_PREP(W100_SCLK_CNTL_SRC_SEL, 0 /* CLK_SRC_XTAL */) |
+				   (w100->sclk_cntl & W100_SCLK_CNTL_CLKON_HYS);
+		writel(w100->sclk_cntl, w100->regs + W100_REG_SCLK_CNTL);
+		return;
+	}
+
 	ret = w100_set_pll_freq(w100, hw->pll_freq);
 	if (ret)
 		drm_warn(&w100->drm, "PLL calibration for %u MHz did not converge\n",
 			 hw->pll_freq);
 
 	/*
-	 * sysclk_src/sysclk_divider from the recovered w100_mode struct are
-	 * dropped from struct w100_hw_mode (see its own comment): both
-	 * hx4700.c:431-477 hw modes carry the identical
-	 * .sysclk_src=CLK_SRC_PLL, .sysclk_divider=0, so src=PLL and
-	 * post_div_fast=post_div_slow=0 are hardcoded here rather than
-	 * threaded through as per-mode fields with only one real value.
+	 * sysclk_divider from the recovered w100_mode struct is dropped
+	 * from struct w100_hw_mode (see its own comment): every board's hw
+	 * modes carry .sysclk_divider=0, so post_div_fast=post_div_slow=0
+	 * are hardcoded here rather than threaded through as a per-mode
+	 * field with only one real value.
 	 */
 	w100->sclk_cntl = FIELD_PREP(W100_SCLK_CNTL_SRC_SEL, 1 /* CLK_SRC_PLL */) |
 			   (w100->sclk_cntl & W100_SCLK_CNTL_CLKON_HYS);
@@ -1624,23 +1800,19 @@ static void w100_init_lcd(struct w100_device *w100, const struct w100_hw_mode *h
 }
 
 /* w100fb.c:1424-1509, with the rotation/flip branch (rot always 0,
- * offset always 0 -- see the file comment) and the W100/W3200 chip-ID
- * branches (this driver only ever targets W3220) both dropped.
+ * offset always 0 -- see the file comment) dropped and the chip-ID switch
+ * moved into w100_chip_info.graphic_ctrl.
  */
 static void w100_set_dispregs(struct w100_device *w100, const struct w100_hw_mode *hw)
 {
 	u32 val;
 
-	val = FIELD_PREP(W100_PCLK_CNTL_SRC_SEL, 1 /* CLK_SRC_PLL, both hx4700 modes */) |
+	val = FIELD_PREP(W100_PCLK_CNTL_SRC_SEL, hw->xtal_clk ? 0 /* CLK_SRC_XTAL */ :
+							       1 /* CLK_SRC_PLL */) |
 	      FIELD_PREP(W100_PCLK_CNTL_POST_DIV, hw->pixclk_divider);
 	writel(val, w100->regs + W100_REG_PCLK_CNTL);
 
-	val = FIELD_PREP(W100_GRAPHIC_CTRL_COLOR_DEPTH, 6) |
-	      W100_GRAPHIC_CTRL_EN_CRTC | W100_GRAPHIC_CTRL_EN_GRAPHIC_REQ |
-	      W100_GRAPHIC_CTRL_EN_GRAPHIC_CRTC |
-	      FIELD_PREP(W100_GRAPHIC_CTRL_TOTAL_REQ_GRAPHIC, hw->xres >> 1) |
-	      W100_GRAPHIC_CTRL_LCD_PCLK_ON | W100_GRAPHIC_CTRL_LCD_SCLK_ON;
-	writel(val, w100->regs + W100_REG_GRAPHIC_CTRL);
+	writel(w100->info->graphic_ctrl(hw), w100->regs + W100_REG_GRAPHIC_CTRL);
 
 	writel(W100_FB_BASE, w100->regs + W100_REG_GRAPHIC_OFFSET);
 	writel(hw->xres * 2 /* RGB565 */, w100->regs + W100_REG_GRAPHIC_PITCH);
@@ -3040,6 +3212,52 @@ static void w100_panel_power_down(struct w100_device *w100)
 	gpiod_set_value_cansleep(w100->lvdd_gpio, 0);
 }
 
+/*
+ * w100_suspend(W100_SUSPEND_ALL) of w100fb.c, with its values: the
+ * external memory interface parked, the system clock stopped and the PLL
+ * and LCD interface powered down. No source documents the individual
+ * memory controller bits.
+ */
+static void w100_chip_suspend(struct w100_device *w100)
+{
+	u32 val;
+
+	writel(0x7fff8000, w100->regs + W100_REG_MC_EXT_MEM_LOCATION);
+	writel(0x00ff0000, w100->regs + W100_REG_MC_PERF_MON_CNTL);
+
+	val = readl(w100->regs + W100_REG_MEM_EXT_TIMING_CNTL);
+	val &= ~BIT(20);
+	val |= 0xff000000;
+	writel(val, w100->regs + W100_REG_MEM_EXT_TIMING_CNTL);
+
+	val = readl(w100->regs + W100_REG_MEM_EXT_CNTL);
+	val &= ~BIT(18);
+	val |= BIT(19);
+	writel(val, w100->regs + W100_REG_MEM_EXT_CNTL);
+	udelay(1);
+
+	writel(0x00000000, w100->regs + W100_REG_SCLK_CNTL);
+	writel(0x000000bf, w100->regs + W100_REG_CLK_PIN_CNTL);
+	writel(0x00000015, w100->regs + W100_REG_PWRMGT_CNTL);
+	udelay(5);
+
+	val = readl(w100->regs + W100_REG_PLL_CNTL);
+	writel(val | BIT(2), w100->regs + W100_REG_PLL_CNTL);
+
+	writel(0, w100->regs + W100_REG_LCDD_CNTL1);
+	writel(0, w100->regs + W100_REG_LCDD_CNTL2);
+	writel(0, w100->regs + W100_REG_GENLCD_CNTL1);
+	writel(0, w100->regs + W100_REG_GENLCD_CNTL2);
+	writel(0, w100->regs + W100_REG_GENLCD_CNTL3);
+
+	val = readl(w100->regs + W100_REG_MEM_EXT_CNTL);
+	val |= 0xf0000000;
+	val &= ~BIT(0);
+	writel(val, w100->regs + W100_REG_MEM_EXT_CNTL);
+
+	writel(0x0000001d, w100->regs + W100_REG_PWRMGT_CNTL);
+}
+
 /* ------------------------------------------------------------------ */
 /* Shadow-plane atomic pipeline, structurally identical to mq11xx.c's own
  * (see that file's own comment for the cirrus-qemu.c/sharp-memory.c
@@ -3920,7 +4138,13 @@ static void w100_crtc_helper_atomic_enable(struct drm_crtc *crtc, struct drm_ato
 	if (!drm_dev_enter(&w100->drm, &idx))
 		return;
 
-	w100_panel_power_up(w100);
+	/*
+	 * With an OF graph the bridge chain powers the panel and its
+	 * backlight from its own enable hook, which the atomic helpers call
+	 * after this one, so the chip is already scanning out by then.
+	 */
+	if (!w100->bridge)
+		w100_panel_power_up(w100);
 	w100_apply_mode(w100, hw);
 	w100_overlay_replay(w100, hw);
 
@@ -3929,7 +4153,8 @@ static void w100_crtc_helper_atomic_enable(struct drm_crtc *crtc, struct drm_ato
 	 * scanning out -- the same order drm_panel_enable() gives panel
 	 * drivers.
 	 */
-	backlight_enable(w100->backlight);
+	if (!w100->bridge)
+		backlight_enable(w100->backlight);
 
 	drm_dev_exit(idx);
 
@@ -3948,7 +4173,8 @@ static void w100_crtc_helper_atomic_disable(struct drm_crtc *crtc, struct drm_at
 	 * backlight turns a blanked screen white instead of dark. This is
 	 * the order drm_panel_disable() gives panel drivers.
 	 */
-	backlight_disable(w100->backlight);
+	if (!w100->bridge)
+		backlight_disable(w100->backlight);
 
 	/*
 	 * Not guarded by drm_dev_enter/exit, matching mq11xx.c's own
@@ -3974,7 +4200,13 @@ static void w100_crtc_helper_atomic_disable(struct drm_crtc *crtc, struct drm_at
 	w100_cp_ring_fini_locked(w100);
 	mutex_unlock(&w100->accel_lock);
 
-	w100_panel_power_down(w100);
+	/*
+	 * The bridge chain has already switched the panel off. w100fb left
+	 * the chip scanning out across a blank, and so does this path; the
+	 * next enable reprograms it in full.
+	 */
+	if (!w100->bridge)
+		w100_panel_power_down(w100);
 }
 
 static const struct drm_crtc_helper_funcs w100_crtc_helper_funcs = {
@@ -4074,7 +4306,9 @@ static int w100_pipe_init(struct w100_device *w100)
 	 * way, and an older device tree describing only the 1 MiB this driver
 	 * used to need keeps working.
 	 */
-	if (w100->vram_size >= W100_OVERLAY_VRAM_OFFSET + W100_OVERLAY_VRAM_SIZE) {
+	if (!w100->info->has_overlay) {
+		/* No source describes the video front-end of this chip. */
+	} else if (w100->vram_size >= W100_OVERLAY_VRAM_OFFSET + W100_OVERLAY_VRAM_SIZE) {
 		ret = w100_overlay_plane_init(w100);
 		if (ret)
 			return ret;
@@ -4094,6 +4328,34 @@ static int w100_pipe_init(struct w100_device *w100)
 		return ret;
 	encoder->possible_crtcs = drm_crtc_mask(crtc);
 
+	if (w100->bridge) {
+		ret = drm_bridge_attach(encoder, w100->bridge, NULL,
+					DRM_BRIDGE_ATTACH_NO_CONNECTOR);
+		if (ret)
+			return ret;
+
+		connector = drm_bridge_connector_init(dev, encoder);
+		if (IS_ERR(connector))
+			return PTR_ERR(connector);
+
+		/*
+		 * The bridge connector reports the mounting rotation of a
+		 * drm_panel only, and the panels behind this chip are
+		 * bridges of their own.
+		 */
+		if (w100->bridge->of_node) {
+			enum drm_panel_orientation orientation;
+
+			ret = drm_of_get_panel_orientation(w100->bridge->of_node,
+							   &orientation);
+			if (ret)
+				return ret;
+			drm_connector_set_panel_orientation(connector, orientation);
+		}
+
+		return drm_connector_attach_encoder(connector, encoder);
+	}
+
 	ret = drm_connector_init(dev, connector, &w100_connector_funcs,
 				  DRM_MODE_CONNECTOR_DPI);
 	if (ret)
@@ -4109,6 +4371,11 @@ static const struct drm_mode_config_funcs w100_mode_config_funcs = {
 	.fb_create = drm_gem_fb_create_with_dirty,
 	.atomic_check = drm_atomic_helper_check,
 	.atomic_commit = drm_atomic_helper_commit,
+};
+
+/* Disables, then enables, then planes on active CRTCs only. */
+static const struct drm_mode_config_helper_funcs w100_mode_config_helper_funcs_rpm = {
+	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
 };
 
 static int w100_mode_config_init(struct w100_device *w100)
@@ -4139,6 +4406,8 @@ static int w100_mode_config_init(struct w100_device *w100)
 	dev->mode_config.preferred_depth = 16;
 	dev->mode_config.prefer_shadow = 0;
 	dev->mode_config.funcs = &w100_mode_config_funcs;
+	if (!w100->info->has_overlay)
+		dev->mode_config.helper_private = &w100_mode_config_helper_funcs_rpm;
 
 	return 0;
 }
@@ -4211,6 +4480,59 @@ static void w100_wrap_init(struct w100_device *w100, struct platform_device *pde
 	w100->wrap = wrap;
 }
 
+/* The hx4700 panel lines, used when the device tree has no OF graph. */
+static int w100_get_panel_gpios(struct w100_device *w100)
+{
+	struct device *dev = w100->drm.dev;
+
+	/*
+	 * The six panel-power lines below and panel_reset_gpio just after
+	 * are all requested deasserted/off (rails low, reset asserted),
+	 * *not* the recovered global_gpios[]'s own GPIOF_OUT_INIT_HIGH
+	 * defaults -- that init-high default described the state a
+	 * pre-kernel bootloader had already sequenced the panel into by
+	 * the time hx4700.c's own arch_initcall ran, which this driver's
+	 * probe() has no equivalent assumption to inherit. Starting
+	 * deasserted and letting w100_crtc_helper_atomic_enable() run the
+	 * real sony_lcd_init() sequence (w100_panel_power_up()) on first
+	 * enable is the conservative choice, not a transcribed one.
+	 */
+	w100->sqn_gpio = devm_gpiod_get(dev, "sqn", GPIOD_OUT_LOW);
+	if (IS_ERR(w100->sqn_gpio))
+		return dev_err_probe(dev, PTR_ERR(w100->sqn_gpio), "failed to get sqn gpio\n");
+
+	w100->lvdd_gpio = devm_gpiod_get(dev, "lvdd", GPIOD_OUT_LOW);
+	if (IS_ERR(w100->lvdd_gpio))
+		return dev_err_probe(dev, PTR_ERR(w100->lvdd_gpio), "failed to get lvdd gpio\n");
+
+	w100->avdd_gpio = devm_gpiod_get(dev, "avdd", GPIOD_OUT_LOW);
+	if (IS_ERR(w100->avdd_gpio))
+		return dev_err_probe(dev, PTR_ERR(w100->avdd_gpio), "failed to get avdd gpio\n");
+
+	w100->slin1_gpio = devm_gpiod_get(dev, "slin1", GPIOD_OUT_LOW);
+	if (IS_ERR(w100->slin1_gpio))
+		return dev_err_probe(dev, PTR_ERR(w100->slin1_gpio), "failed to get slin1 gpio\n");
+
+	w100->panel_reset_gpio = devm_gpiod_get(dev, "panel-reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(w100->panel_reset_gpio))
+		return dev_err_probe(dev, PTR_ERR(w100->panel_reset_gpio),
+				      "failed to get panel reset gpio\n");
+
+	w100->pc1_gpio = devm_gpiod_get(dev, "pc1", GPIOD_OUT_LOW);
+	if (IS_ERR(w100->pc1_gpio))
+		return dev_err_probe(dev, PTR_ERR(w100->pc1_gpio), "failed to get pc1 gpio\n");
+
+	w100->n2v7_gpio = devm_gpiod_get(dev, "n2v7", GPIOD_OUT_LOW);
+	if (IS_ERR(w100->n2v7_gpio))
+		return dev_err_probe(dev, PTR_ERR(w100->n2v7_gpio), "failed to get n2v7 gpio\n");
+
+	w100->backlight = devm_of_find_backlight(dev);
+	if (IS_ERR(w100->backlight))
+		return dev_err_probe(dev, PTR_ERR(w100->backlight), "failed to get backlight\n");
+
+	return 0;
+}
+
 static int w100_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -4278,57 +4600,28 @@ static int w100_probe(struct platform_device *pdev)
 	w100_wrap_init(w100, pdev, res->start - W100_FB_BASE);
 
 	/* W3220_nRESET (PXA GPIO61) -- deasserted once here and never
-	 * toggled again, see struct w100_device's own field comment.
+	 * toggled again, see struct w100_device's own field comment. The W100
+	 * boards wire no reset line to the host.
 	 */
-	w100->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
+	w100->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(w100->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(w100->reset_gpio),
 				      "failed to get chip reset gpio\n");
 
-	/*
-	 * The six panel-power lines below and panel_reset_gpio just after
-	 * are all requested deasserted/off (rails low, reset asserted),
-	 * *not* the recovered global_gpios[]'s own GPIOF_OUT_INIT_HIGH
-	 * defaults -- that init-high default described the state a
-	 * pre-kernel bootloader had already sequenced the panel into by
-	 * the time hx4700.c's own arch_initcall ran, which this driver's
-	 * probe() has no equivalent assumption to inherit. Starting
-	 * deasserted and letting w100_crtc_helper_atomic_enable() run the
-	 * real sony_lcd_init() sequence (w100_panel_power_up()) on first
-	 * enable is the conservative choice, not a transcribed one.
-	 */
-	w100->sqn_gpio = devm_gpiod_get(dev, "sqn", GPIOD_OUT_LOW);
-	if (IS_ERR(w100->sqn_gpio))
-		return dev_err_probe(dev, PTR_ERR(w100->sqn_gpio), "failed to get sqn gpio\n");
+	if (of_graph_is_present(dev->of_node)) {
+		w100->bridge = devm_drm_of_get_bridge(dev, dev->of_node, 0, 0);
+		if (IS_ERR(w100->bridge))
+			return dev_err_probe(dev, PTR_ERR(w100->bridge),
+					     "failed to find the panel or bridge\n");
+	} else {
+		if (!w100->info->hw_modes[0].drm_mode)
+			return dev_err_probe(dev, -EINVAL,
+					     "missing OF graph port to the panel\n");
 
-	w100->lvdd_gpio = devm_gpiod_get(dev, "lvdd", GPIOD_OUT_LOW);
-	if (IS_ERR(w100->lvdd_gpio))
-		return dev_err_probe(dev, PTR_ERR(w100->lvdd_gpio), "failed to get lvdd gpio\n");
-
-	w100->avdd_gpio = devm_gpiod_get(dev, "avdd", GPIOD_OUT_LOW);
-	if (IS_ERR(w100->avdd_gpio))
-		return dev_err_probe(dev, PTR_ERR(w100->avdd_gpio), "failed to get avdd gpio\n");
-
-	w100->slin1_gpio = devm_gpiod_get(dev, "slin1", GPIOD_OUT_LOW);
-	if (IS_ERR(w100->slin1_gpio))
-		return dev_err_probe(dev, PTR_ERR(w100->slin1_gpio), "failed to get slin1 gpio\n");
-
-	w100->panel_reset_gpio = devm_gpiod_get(dev, "panel-reset", GPIOD_OUT_HIGH);
-	if (IS_ERR(w100->panel_reset_gpio))
-		return dev_err_probe(dev, PTR_ERR(w100->panel_reset_gpio),
-				      "failed to get panel reset gpio\n");
-
-	w100->pc1_gpio = devm_gpiod_get(dev, "pc1", GPIOD_OUT_LOW);
-	if (IS_ERR(w100->pc1_gpio))
-		return dev_err_probe(dev, PTR_ERR(w100->pc1_gpio), "failed to get pc1 gpio\n");
-
-	w100->n2v7_gpio = devm_gpiod_get(dev, "n2v7", GPIOD_OUT_LOW);
-	if (IS_ERR(w100->n2v7_gpio))
-		return dev_err_probe(dev, PTR_ERR(w100->n2v7_gpio), "failed to get n2v7 gpio\n");
-
-	w100->backlight = devm_of_find_backlight(dev);
-	if (IS_ERR(w100->backlight))
-		return dev_err_probe(dev, PTR_ERR(w100->backlight), "failed to get backlight\n");
+		ret = w100_get_panel_gpios(w100);
+		if (ret)
+			return ret;
+	}
 
 	/*
 	 * The recovered board file released W3220_nRESET once, early at
@@ -4354,7 +4647,8 @@ static int w100_probe(struct platform_device *pdev)
 	 * nothing in this driver touches it again unless an overlay commit
 	 * does, so park it disabled once, here.
 	 */
-	w100_overlay_park(w100);
+	if (w100->info->has_overlay)
+		w100_overlay_park(w100);
 
 	ret = w100_mode_config_init(w100);
 	if (ret)
@@ -4387,7 +4681,44 @@ static void w100_remove(struct platform_device *pdev)
 	drm_atomic_helper_shutdown(&w100->drm);
 }
 
+static int w100_suspend(struct device *dev)
+{
+	struct w100_device *w100 = dev_get_drvdata(dev);
+	int ret;
+
+	if (w100->info->has_overlay)
+		return 0;
+
+	ret = drm_mode_config_helper_suspend(&w100->drm);
+	if (ret)
+		return ret;
+
+	w100_chip_suspend(w100);
+
+	return 0;
+}
+
+static int w100_resume(struct device *dev)
+{
+	struct w100_device *w100 = dev_get_drvdata(dev);
+
+	if (w100->info->has_overlay)
+		return 0;
+
+	/* The soft reset below wipes the 2D engine state. */
+	mutex_lock(&w100->accel_lock);
+	w100->accel_ready = false;
+	mutex_unlock(&w100->accel_lock);
+
+	w100_chip_bringup(w100);
+
+	return drm_mode_config_helper_resume(&w100->drm);
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(w100_pm_ops, w100_suspend, w100_resume);
+
 static const struct of_device_id w100_of_match[] = {
+	{ .compatible = "amd,imageon-w100", .data = &w100_w100_info },
 	{ .compatible = "amd,imageon-w3220", .data = &w100_w3220_info },
 	{ }
 };
@@ -4399,6 +4730,7 @@ static struct platform_driver w100_platform_driver = {
 	.driver	= {
 		.name = DRIVER_NAME,
 		.of_match_table = w100_of_match,
+		.pm = pm_sleep_ptr(&w100_pm_ops),
 	},
 };
 module_platform_driver(w100_platform_driver);
