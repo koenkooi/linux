@@ -3,7 +3,10 @@ dtb-$(CONFIG_ARCH_PXA) += \
 	pxa250-hp-ipaq-h2200.dtb \
 	pxa250-hp-ipaq-h3900.dtb \
 	pxa250-hp-ipaq-h5000.dtb \
+	pxa250-sharp-corgi.dtb \
 	pxa250-sharp-poodle.dtb \
+	pxa255-sharp-husky.dtb \
+	pxa255-sharp-shepherd.dtb \
 	pxa270-hp-ipaq-hx4700.dtb \
 	pxa300-raumfeld-connector.dtb \
 	pxa300-raumfeld-controller.dtb \
