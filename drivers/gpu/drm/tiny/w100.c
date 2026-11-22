@@ -72,6 +72,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 
@@ -1008,8 +1009,39 @@ static const struct w100_hw_mode hx4700_w100_hw_modes[] = {
 	},
 };
 
+/*
+ * Everything that differs between the chips and boards this driver
+ * serves, selected by the device tree compatible.
+ */
+struct w100_chip_info {
+	u32 chip_id;
+	const char *name;
+	const struct w100_gen_regs *regs;
+	const struct w100_mem_info *mem;
+	const struct w100_bm_mem_info *bm_mem;
+	const struct w100_gpio_regs *gpio;
+	const struct w100_pll_entry *pll_table;
+	unsigned int num_pll;
+	const struct w100_hw_mode *hw_modes;
+	unsigned int num_hw_modes;
+};
+
+static const struct w100_chip_info w100_w3220_info = {
+	.chip_id	= W100_CHIP_ID_W3220,
+	.name		= "W3220",
+	.regs		= &hx4700_w100_regs,
+	.mem		= &hx4700_w100_mem,
+	.bm_mem		= &hx4700_w100_bm_mem,
+	.gpio		= &hx4700_w100_gpio,
+	.pll_table	= hx4700_w100_pll_table,
+	.num_pll	= ARRAY_SIZE(hx4700_w100_pll_table),
+	.hw_modes	= hx4700_w100_hw_modes,
+	.num_hw_modes	= ARRAY_SIZE(hx4700_w100_hw_modes),
+};
+
 struct w100_device {
 	struct drm_device drm;
+	const struct w100_chip_info *info;
 
 	void __iomem *cfg;	/* 16 B indirect CIF config window */
 	void __iomem *regs;	/* 8 KiB memory-mapped register window */
@@ -1141,6 +1173,7 @@ static void w100_soft_reset(struct w100_device *w100)
 
 static void w100_chip_bringup(struct w100_device *w100)
 {
+	const struct w100_gpio_regs *gpio;
 	u32 val;
 	unsigned int i;
 
@@ -1219,13 +1252,14 @@ static void w100_chip_bringup(struct w100_device *w100)
 	val |= BIT(23);
 	writel(val, w100->regs + W100_REG_DISP_DEBUG2);
 
-	/* The W3220's own GPIO block -- w100fb.c:959-967. */
-	writel(hx4700_w100_gpio.init_data1, w100->regs + W100_REG_GPIO_DATA);
-	writel(hx4700_w100_gpio.init_data2, w100->regs + W100_REG_GPIO_DATA2);
-	writel(hx4700_w100_gpio.gpio_dir1, w100->regs + W100_REG_GPIO_CNTL1);
-	writel(hx4700_w100_gpio.gpio_oe1, w100->regs + W100_REG_GPIO_CNTL2);
-	writel(hx4700_w100_gpio.gpio_dir2, w100->regs + W100_REG_GPIO_CNTL3);
-	writel(hx4700_w100_gpio.gpio_oe2, w100->regs + W100_REG_GPIO_CNTL4);
+	/* The chip's own GPIO block -- w100fb.c:959-967. */
+	gpio = w100->info->gpio;
+	writel(gpio->init_data1, w100->regs + W100_REG_GPIO_DATA);
+	writel(gpio->init_data2, w100->regs + W100_REG_GPIO_DATA2);
+	writel(gpio->gpio_dir1, w100->regs + W100_REG_GPIO_CNTL1);
+	writel(gpio->gpio_oe1, w100->regs + W100_REG_GPIO_CNTL2);
+	writel(gpio->gpio_dir2, w100->regs + W100_REG_GPIO_CNTL3);
+	writel(gpio->gpio_oe2, w100->regs + W100_REG_GPIO_CNTL4);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1373,9 +1407,9 @@ static int w100_set_pll_freq(struct w100_device *w100, unsigned int freq)
 {
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(hx4700_w100_pll_table); i++) {
-		if (hx4700_w100_pll_table[i].freq == freq)
-			return w100_pll_set_clk(w100, &hx4700_w100_pll_table[i]);
+	for (i = 0; i < w100->info->num_pll; i++) {
+		if (w100->info->pll_table[i].freq == freq)
+			return w100_pll_set_clk(w100, &w100->info->pll_table[i]);
 	}
 
 	return -EINVAL;
@@ -1485,8 +1519,8 @@ static void w100_init_clocks(struct w100_device *w100, const struct w100_hw_mode
  */
 static void w100_setup_memory(struct w100_device *w100)
 {
-	const struct w100_mem_info *mem = &hx4700_w100_mem;
-	const struct w100_bm_mem_info *bm = &hx4700_w100_bm_mem;
+	const struct w100_mem_info *mem = w100->info->mem;
+	const struct w100_bm_mem_info *bm = w100->info->bm_mem;
 
 	/* Internal SRAM stays at its own default location -- nothing on
 	 * the host side maps or touches it.
@@ -1517,6 +1551,9 @@ static void w100_setup_memory(struct w100_device *w100)
 	writel(mem->ext_timing_cntl, w100->regs + W100_REG_MEM_EXT_TIMING_CNTL);
 	writel(mem->io_cntl, w100->regs + W100_REG_MEM_IO_CNTL);
 
+	if (!bm)
+		return;
+
 	writel(bm->ext_mem_bw, w100->regs + W100_REG_BM_EXT_MEM_BANDWIDTH);
 	writel(bm->offset, w100->regs + W100_REG_BM_OFFSET);
 	writel(bm->ext_timing_ctl, w100->regs + W100_REG_BM_MEM_EXT_TIMING_CNTL);
@@ -1531,6 +1568,7 @@ static void w100_setup_memory(struct w100_device *w100)
 
 static void w100_init_lcd(struct w100_device *w100, const struct w100_hw_mode *hw)
 {
+	const struct w100_gen_regs *regs = w100->info->regs;
 	u32 val;
 
 	/* w3200 doesn't like undefined bits being set, so every register
@@ -1567,12 +1605,12 @@ static void w100_init_lcd(struct w100_device *w100, const struct w100_hw_mode *h
 	writel(hw->crtc_goe, w100->regs + W100_REG_CRTC_GOE);
 	writel(hw->crtc_ps1_active, w100->regs + W100_REG_CRTC_PS1_ACTIVE);
 
-	writel(hx4700_w100_regs.lcd_format, w100->regs + W100_REG_LCD_FORMAT);
-	writel(hx4700_w100_regs.lcdd_cntl1, w100->regs + W100_REG_LCDD_CNTL1);
-	writel(hx4700_w100_regs.lcdd_cntl2, w100->regs + W100_REG_LCDD_CNTL2);
-	writel(hx4700_w100_regs.genlcd_cntl1, w100->regs + W100_REG_GENLCD_CNTL1);
-	writel(hx4700_w100_regs.genlcd_cntl2, w100->regs + W100_REG_GENLCD_CNTL2);
-	writel(hx4700_w100_regs.genlcd_cntl3, w100->regs + W100_REG_GENLCD_CNTL3);
+	writel(regs->lcd_format, w100->regs + W100_REG_LCD_FORMAT);
+	writel(regs->lcdd_cntl1, w100->regs + W100_REG_LCDD_CNTL1);
+	writel(regs->lcdd_cntl2, w100->regs + W100_REG_LCDD_CNTL2);
+	writel(regs->genlcd_cntl1, w100->regs + W100_REG_GENLCD_CNTL1);
+	writel(regs->genlcd_cntl2, w100->regs + W100_REG_GENLCD_CNTL2);
+	writel(regs->genlcd_cntl3, w100->regs + W100_REG_GENLCD_CNTL3);
 
 	writel(0x00000000, w100->regs + W100_REG_CRTC_FRAME);
 	writel(0x00000000, w100->regs + W100_REG_CRTC_FRAME_VPOS);
@@ -2873,14 +2911,16 @@ static void w100_apply_mode(struct w100_device *w100, const struct w100_hw_mode 
 	w100_update_enable(w100);
 }
 
-static const struct w100_hw_mode *w100_find_hw_mode(int hdisplay, int vdisplay)
+static const struct w100_hw_mode *w100_find_hw_mode(struct w100_device *w100,
+						    int hdisplay, int vdisplay)
 {
+	const struct w100_chip_info *info = w100->info;
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(hx4700_w100_hw_modes); i++) {
-		if (hx4700_w100_hw_modes[i].xres == hdisplay &&
-		    hx4700_w100_hw_modes[i].yres == vdisplay)
-			return &hx4700_w100_hw_modes[i];
+	for (i = 0; i < info->num_hw_modes; i++) {
+		if (info->hw_modes[i].xres == hdisplay &&
+		    info->hw_modes[i].yres == vdisplay)
+			return &info->hw_modes[i];
 	}
 
 	return NULL;
@@ -3578,7 +3618,7 @@ static void w100_overlay_plane_helper_atomic_update(struct drm_plane *plane,
 	 * before w100_crtc_helper_atomic_enable() has programmed the chip.
 	 */
 	crtc_state = drm_atomic_get_new_crtc_state(state, plane_state->crtc);
-	hw = w100_find_hw_mode(crtc_state->mode.hdisplay, crtc_state->mode.vdisplay);
+	hw = w100_find_hw_mode(w100, crtc_state->mode.hdisplay, crtc_state->mode.vdisplay);
 	if (WARN_ON(!hw))
 		goto out;
 
@@ -3846,7 +3886,7 @@ static int w100_overlay_plane_init(struct w100_device *w100)
 static enum drm_mode_status w100_crtc_helper_mode_valid(struct drm_crtc *crtc,
 							  const struct drm_display_mode *mode)
 {
-	if (!w100_find_hw_mode(mode->hdisplay, mode->vdisplay))
+	if (!w100_find_hw_mode(to_w100(crtc->dev), mode->hdisplay, mode->vdisplay))
 		return MODE_BAD;
 
 	return MODE_OK;
@@ -3854,12 +3894,13 @@ static enum drm_mode_status w100_crtc_helper_mode_valid(struct drm_crtc *crtc,
 
 static int w100_crtc_helper_atomic_check(struct drm_crtc *crtc, struct drm_atomic_commit *state)
 {
+	struct w100_device *w100 = to_w100(crtc->dev);
 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
 
 	if (!crtc_state->enable)
 		return 0;
 
-	if (!w100_find_hw_mode(crtc_state->mode.hdisplay, crtc_state->mode.vdisplay))
+	if (!w100_find_hw_mode(w100, crtc_state->mode.hdisplay, crtc_state->mode.vdisplay))
 		return -EINVAL;
 
 	return drm_atomic_helper_check_crtc_primary_plane(crtc_state);
@@ -3872,7 +3913,7 @@ static void w100_crtc_helper_atomic_enable(struct drm_crtc *crtc, struct drm_ato
 	const struct w100_hw_mode *hw;
 	int idx;
 
-	hw = w100_find_hw_mode(crtc_state->mode.hdisplay, crtc_state->mode.vdisplay);
+	hw = w100_find_hw_mode(w100, crtc_state->mode.hdisplay, crtc_state->mode.vdisplay);
 	if (WARN_ON(!hw))
 		return;
 
@@ -3961,11 +4002,12 @@ static const struct drm_encoder_funcs w100_encoder_funcs = {
 static int w100_connector_helper_get_modes(struct drm_connector *connector)
 {
 	struct drm_device *dev = connector->dev;
+	const struct w100_chip_info *info = to_w100(dev)->info;
 	struct drm_display_mode *mode;
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(hx4700_w100_hw_modes); i++) {
-		mode = drm_mode_duplicate(dev, hx4700_w100_hw_modes[i].drm_mode);
+	for (i = 0; i < info->num_hw_modes; i++) {
+		mode = drm_mode_duplicate(dev, info->hw_modes[i].drm_mode);
 		if (!mode)
 			continue;
 		drm_mode_probed_add(connector, mode);
@@ -3973,7 +4015,7 @@ static int w100_connector_helper_get_modes(struct drm_connector *connector)
 		connector->display_info.height_mm = mode->height_mm;
 	}
 
-	return ARRAY_SIZE(hx4700_w100_hw_modes);
+	return info->num_hw_modes;
 }
 
 static const struct drm_connector_helper_funcs w100_connector_helper_funcs = {
@@ -4185,6 +4227,10 @@ static int w100_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, w100);
 
+	w100->info = of_device_get_match_data(dev);
+	if (!w100->info)
+		return -ENODEV;
+
 	ret = drmm_mutex_init(drm, &w100->accel_lock);
 	if (ret)
 		return ret;
@@ -4296,11 +4342,11 @@ static int w100_probe(struct platform_device *pdev)
 	usleep_range(1000, 2000);
 
 	chip_id = readl(w100->regs + W100_REG_CHIP_ID);
-	if (chip_id != W100_CHIP_ID_W3220)
+	if (chip_id != w100->info->chip_id)
 		return dev_err_probe(dev, -ENODEV,
-				      "unexpected chip ID 0x%08x (expected W3220 0x%08x)\n",
-				      chip_id, W100_CHIP_ID_W3220);
-	drm_info(drm, "Found W3220 (chip ID 0x%08x)\n", chip_id);
+				      "unexpected chip ID 0x%08x (expected %s 0x%08x)\n",
+				      chip_id, w100->info->name, w100->info->chip_id);
+	drm_info(drm, "Found %s (chip ID 0x%08x)\n", w100->info->name, chip_id);
 
 	w100_chip_bringup(w100);
 
@@ -4342,7 +4388,7 @@ static void w100_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id w100_of_match[] = {
-	{ .compatible = "amd,imageon-w3220" },
+	{ .compatible = "amd,imageon-w3220", .data = &w100_w3220_info },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, w100_of_match);
