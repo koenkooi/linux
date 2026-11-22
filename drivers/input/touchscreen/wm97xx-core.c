@@ -38,6 +38,11 @@
 #include <linux/string.h>
 #include <linux/proc_fs.h>
 #include <linux/pm.h>
+#include <linux/iio/iio.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/property.h>
+#include <linux/regulator/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/bitops.h>
 #include <linux/mfd/wm97xx.h>
@@ -600,9 +605,180 @@ static void wm97xx_unregister_touch(struct wm97xx *wm)
 	platform_device_unregister(wm->touch_dev);
 }
 
+struct wm97xx_aux_adc {
+	struct wm97xx *wm;
+	int vref_mv;
+};
+
+#define WM97XX_AUX_CHANNEL(_ch, _sel, _scale) {				\
+	.type = IIO_VOLTAGE,						\
+	.indexed = 1,							\
+	.channel = (_ch),						\
+	.address = (_sel),						\
+	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),			\
+	.info_mask_shared_by_type = (_scale) ? BIT(IIO_CHAN_INFO_SCALE) : 0, \
+	.datasheet_name = "AUX" #_ch,					\
+}
+
+static const struct iio_chan_spec wm97xx_aux_channels[] = {
+	WM97XX_AUX_CHANNEL(1, WM97XX_AUX_ID1, 0),
+	WM97XX_AUX_CHANNEL(2, WM97XX_AUX_ID2, 0),
+	WM97XX_AUX_CHANNEL(3, WM97XX_AUX_ID3, 0),
+	WM97XX_AUX_CHANNEL(4, WM97XX_AUX_ID4, 0),
+};
+
+static const struct iio_chan_spec wm97xx_aux_channels_scaled[] = {
+	WM97XX_AUX_CHANNEL(1, WM97XX_AUX_ID1, 1),
+	WM97XX_AUX_CHANNEL(2, WM97XX_AUX_ID2, 1),
+	WM97XX_AUX_CHANNEL(3, WM97XX_AUX_ID3, 1),
+	WM97XX_AUX_CHANNEL(4, WM97XX_AUX_ID4, 1),
+};
+
+static int wm97xx_aux_read_raw(struct iio_dev *indio_dev,
+			       struct iio_chan_spec const *chan,
+			       int *val, int *val2, long mask)
+{
+	struct wm97xx_aux_adc *aux = iio_priv(indio_dev);
+	int ret;
+
+	switch (mask) {
+	case IIO_CHAN_INFO_RAW:
+		ret = wm97xx_read_aux_adc(aux->wm, chan->address);
+		if (ret < 0)
+			return ret;
+		*val = ret;
+		return IIO_VAL_INT;
+	case IIO_CHAN_INFO_SCALE:
+		*val = aux->vref_mv;
+		*val2 = 12;
+		return IIO_VAL_FRACTIONAL_LOG2;
+	default:
+		return -EINVAL;
+	}
+}
+
+/* Specifiers name the input as the datasheet does, AUX1 to AUX4. */
+static int wm97xx_aux_fwnode_xlate(struct iio_dev *indio_dev,
+				   const struct fwnode_reference_args *iiospec)
+{
+	unsigned int i;
+
+	for (i = 0; i < indio_dev->num_channels; i++)
+		if (indio_dev->channels[i].channel == iiospec->args[0])
+			return i;
+
+	return -EINVAL;
+}
+
+static const struct iio_info wm97xx_aux_info = {
+	.read_raw = wm97xx_aux_read_raw,
+	.fwnode_xlate = wm97xx_aux_fwnode_xlate,
+};
+
+static void wm97xx_aux_vref_put(void *vref)
+{
+	regulator_put(vref);
+}
+
+static void wm97xx_aux_vref_disable(void *vref)
+{
+	regulator_disable(vref);
+}
+
+/*
+ * The supply is looked up on the codec node but held for this driver's
+ * binding only: the codec device outlives an unbind of the touch cell.
+ */
+static int wm97xx_aux_get_vref(struct wm97xx *wm, struct device *node_dev)
+{
+	struct regulator *vref;
+	int ret;
+
+	vref = regulator_get_optional(node_dev, "vref");
+	if (IS_ERR(vref)) {
+		ret = PTR_ERR(vref);
+		if (ret == -ENODEV)
+			return 0;
+		return dev_err_probe(wm->dev, ret, "failed to get vref\n");
+	}
+
+	ret = devm_add_action_or_reset(wm->dev, wm97xx_aux_vref_put, vref);
+	if (ret)
+		return ret;
+
+	ret = regulator_enable(vref);
+	if (ret)
+		return dev_err_probe(wm->dev, ret, "failed to enable vref\n");
+
+	ret = devm_add_action_or_reset(wm->dev, wm97xx_aux_vref_disable, vref);
+	if (ret)
+		return ret;
+
+	ret = regulator_get_voltage(vref);
+	if (ret < 0)
+		return dev_err_probe(wm->dev, ret, "failed to read vref\n");
+
+	return ret;
+}
+
+/*
+ * The AUX inputs as IIO channels for devicetree consumers such as battery
+ * drivers. The node is the AC97 codec node: that is the device itself on
+ * the AC97 bus, or the parent of the MFD cell this driver binds to.
+ */
+static int wm97xx_register_aux_adc(struct wm97xx *wm)
+{
+	struct fwnode_handle *fwnode = dev_fwnode(wm->dev);
+	struct device *node_dev = wm->dev;
+	struct wm97xx_aux_adc *aux;
+	struct iio_dev *indio_dev;
+	int ret;
+
+	if (!IS_REACHABLE(CONFIG_IIO))
+		return 0;
+
+	/*
+	 * Only the parent of an MFD cell is the codec. The parent of a
+	 * device on the AC97 bus is the controller or the sound card.
+	 */
+	if (!fwnode && dev_is_platform(wm->dev) && wm->dev->parent) {
+		node_dev = wm->dev->parent;
+		fwnode = dev_fwnode(node_dev);
+	}
+	if (!is_of_node(fwnode))
+		return 0;
+
+	indio_dev = devm_iio_device_alloc(wm->dev, sizeof(*aux));
+	if (!indio_dev)
+		return -ENOMEM;
+
+	aux = iio_priv(indio_dev);
+	aux->wm = wm;
+
+	/* Without a reference supply only raw readings are offered. */
+	ret = wm97xx_aux_get_vref(wm, node_dev);
+	if (ret < 0)
+		return ret;
+	if (ret > 0) {
+		aux->vref_mv = ret / 1000;
+		indio_dev->channels = wm97xx_aux_channels_scaled;
+	} else {
+		indio_dev->channels = wm97xx_aux_channels;
+	}
+
+	device_set_node(&indio_dev->dev, fwnode);
+	indio_dev->name = "wm97xx-aux";
+	indio_dev->modes = INDIO_DIRECT_MODE;
+	indio_dev->info = &wm97xx_aux_info;
+	indio_dev->num_channels = ARRAY_SIZE(wm97xx_aux_channels);
+
+	return devm_iio_device_register(wm->dev, indio_dev);
+}
+
 static int _wm97xx_probe(struct wm97xx *wm)
 {
 	int id = 0;
+	int ret;
 
 	mutex_init(&wm->codec_mutex);
 	dev_set_drvdata(wm->dev, wm);
@@ -653,6 +829,10 @@ static int _wm97xx_probe(struct wm97xx *wm)
 	wm->gpio[3] = wm97xx_reg_read(wm, AC97_GPIO_WAKEUP);
 	wm->gpio[4] = wm97xx_reg_read(wm, AC97_GPIO_STATUS);
 	wm->gpio[5] = wm97xx_reg_read(wm, AC97_MISC_AFE);
+
+	ret = wm97xx_register_aux_adc(wm);
+	if (ret)
+		return ret;
 
 	return wm97xx_register_touch(wm);
 }
