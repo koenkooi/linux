@@ -86,12 +86,14 @@
 		 * the same block and the pinctrl driver does not claim the
 		 * region exclusively. There is no "gpio-ranges" on "gpio":
 		 * sa1100_init_gpio() adds the gpiochip at IRQCHIP_DECLARE time,
-		 * long before this device exists, and cannot defer.
+		 * long before this device exists, and cannot defer. The third
+		 * window is PGSR of the power manager, the sleep levels of the
+		 * output pins, which the clock node's PPCR window sits next to.
 		 */
 		pinctrl: pinctrl@9004001c {
 			compatible = "intel,sa1110-pinctrl", "intel,sa1100-pinctrl";
-			reg = <0x9004001c 0x4>, <0x90040004 0x4>;
-			reg-names = "gafr", "gpdr";
+			reg = <0x9004001c 0x4>, <0x90040004 0x4>, <0x90020018 0x4>;
+			reg-names = "gafr", "gpdr", "pgsr";
 		};
 
 		/*
