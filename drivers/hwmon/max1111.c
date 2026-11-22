@@ -186,6 +186,10 @@ static int max1111_probe(struct spi_device *spi)
 	struct max1111_data *data;
 	int err;
 
+	/* Devicetree nodes are served by the IIO driver, drivers/iio/adc/max1111.c */
+	if (dev_of_node(&spi->dev))
+		return -ENODEV;
+
 	spi->bits_per_word = 8;
 	spi->mode = SPI_MODE_0;
 	err = spi_setup(spi);
