@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/sharp,tosa-lcd.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp SL-6000 LCD timing generator and panel
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  The 480x640 transflective TFT of the Sharp Zaurus SL-6000 is driven by
+  a Sharp LCD timing generator that takes parallel RGB from the display
+  controller and is programmed over a write-only SPI link with one-byte
+  frames (register address in bits 7:5, data in bits 4:0). The timing
+  generator sequences the panel supplies, selects VGA or QVGA scanning and
+  has a general purpose output that enables the backlight.
+
+  The panel common voltage and the backlight duty cycle are the two
+  outputs of a dual 8-bit DAC on I2C address 0x4e, reached as IIO
+  channels. The removed board support wrote it with the M62332 protocol
+  (channel number, then value); that the part is an M62332 is inferred
+  from the address and the protocol, not documented. A further GPIO
+  selects the backlight current range and acts as bit 8 of the
+  brightness.
+
+allOf:
+  - $ref: panel-common.yaml#
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+properties:
+  compatible:
+    const: sharp,tosa-lcd
+
+  reg:
+    maxItems: 1
+
+  power-gpios:
+    maxItems: 1
+    description: Power input of the timing generator.
+
+  vr-gpios:
+    maxItems: 1
+    description: Backlight current range select, bit 8 of the brightness.
+
+  io-channels:
+    items:
+      - description: DAC output for the panel common voltage.
+      - description: DAC output for the backlight duty cycle.
+
+  io-channel-names:
+    items:
+      - const: comadj
+      - const: duty
+
+  nvmem-cells:
+    maxItems: 1
+    description:
+      Factory common voltage stored by the boot loader, as the 32-bit
+      little-endian keyword "CMAD" followed by the 32-bit little-endian
+      value. A cell whose keyword does not match is ignored.
+
+  nvmem-cell-names:
+    const: comadj
+
+  sharp,comadj-default:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 255
+    default: 97
+    description:
+      Common voltage DAC code used when no valid factory value is
+      available.
+
+  backlight: false
+  width-mm: true
+  height-mm: true
+  port: true
+
+required:
+  - compatible
+  - reg
+  - power-gpios
+  - io-channels
+  - io-channel-names
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "sharp,tosa-lcd";
+            reg = <0>;
+            spi-max-frequency = <28750>;
+            power-gpios = <&tc6393xb 0 GPIO_ACTIVE_LOW>;
+            vr-gpios = <&tc6393xb 3 GPIO_ACTIVE_HIGH>;
+            io-channels = <&dac 0>, <&dac 1>;
+            io-channel-names = "comadj", "duty";
+            nvmem-cells = <&param_comadj>;
+            nvmem-cell-names = "comadj";
+            width-mm = <61>;
+            height-mm = <81>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&lcdc_out>;
+                };
+            };
+        };
+    };
+...
