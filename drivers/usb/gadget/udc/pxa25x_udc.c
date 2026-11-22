@@ -2487,7 +2487,13 @@ static int pxa25x_udc_probe(struct platform_device *pdev)
 	udc_disable(dev);
 	udc_reinit(dev);
 
-	dev->vbus = 0;
+	/*
+	 * Without a transceiver nothing ever calls vbus_session(), so a board
+	 * that cannot sense VBUS would never enable the UDC or its pull-up.
+	 * Treat the cable as always present there; the host sees the device
+	 * whenever a gadget driver is bound.
+	 */
+	dev->vbus = IS_ERR_OR_NULL(dev->transceiver);
 
 	/* irq setup after old hardware state is cleaned up */
 	retval = devm_request_irq(&pdev->dev, irq, pxa25x_udc_irq, 0,
