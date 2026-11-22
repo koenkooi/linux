@@ -1053,6 +1053,18 @@ config MAX11100
 	  To compile this driver as a module, choose M here: the module will be
 	  called max11100.
 
+config MAX1111_ADC
+	tristate "Maxim max1110/max1111/max1112/max1113 ADCs driver"
+	depends on SPI && OF
+	help
+	  Say yes here to build support for the Maxim MAX1110, MAX1111,
+	  MAX1112 and MAX1113 8-bit multichannel ADCs described in
+	  devicetree, as found in some older ARM handhelds where they
+	  measure battery voltage and temperature.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called max1111-adc.
+
 config MAX1118
 	tristate "Maxim max1117/max1118/max1119 ADCs driver"
 	depends on SPI
