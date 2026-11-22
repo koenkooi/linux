@@ -1,66 +1,46 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * LoCoMo keyboard driver for Linux-based ARM PDAs:
- * 	- SHARP Zaurus Collie (SL-5500)
- * 	- SHARP Zaurus Poodle (SL-5600)
+ * Keyboard matrix scanner of the Sharp LoCoMo companion chip
  *
  * Copyright (c) 2005 John Lenz
  * Based on from xtkbd.c
  */
 
-#include <linux/slab.h>
-#include <linux/module.h>
-#include <linux/init.h>
-#include <linux/input.h>
+#include <linux/bits.h>
 #include <linux/delay.h>
-#include <linux/device.h>
+#include <linux/input.h>
+#include <linux/input/matrix_keypad.h>
 #include <linux/interrupt.h>
-#include <linux/ioport.h>
-
-#include <asm/hardware/locomo.h>
-#include <asm/irq.h>
-
-MODULE_AUTHOR("John Lenz <lenz@cs.wisc.edu>");
-MODULE_DESCRIPTION("LoCoMo keyboard driver");
-MODULE_LICENSE("GPL");
-
-#define LOCOMOKBD_NUMKEYS	128
-
-#define KEY_ACTIVITY		KEY_F16
-#define KEY_CONTACT		KEY_F18
-#define KEY_CENTER		KEY_F15
-
-static const unsigned char
-locomokbd_keycode[LOCOMOKBD_NUMKEYS] = {
-	0, KEY_ESC, KEY_ACTIVITY, 0, 0, 0, 0, 0, 0, 0,				/* 0 - 9 */
-	0, 0, 0, 0, 0, 0, 0, KEY_MENU, KEY_HOME, KEY_CONTACT,			/* 10 - 19 */
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,						/* 20 - 29 */
-	0, 0, 0, KEY_CENTER, 0, KEY_MAIL, 0, 0, 0, 0,				/* 30 - 39 */
-	0, 0, 0, 0, 0, 0, 0, 0, 0, KEY_RIGHT,					/* 40 - 49 */
-	KEY_UP, KEY_LEFT, 0, 0, KEY_P, 0, KEY_O, KEY_I, KEY_Y, KEY_T,		/* 50 - 59 */
-	KEY_E, KEY_W, 0, 0, 0, 0, KEY_DOWN, KEY_ENTER, 0, 0,			/* 60 - 69 */
-	KEY_BACKSPACE, 0, KEY_L, KEY_U, KEY_H, KEY_R, KEY_D, KEY_Q, 0, 0,	/* 70 - 79 */
-	0, 0, 0, 0, 0, 0, KEY_ENTER, KEY_RIGHTSHIFT, KEY_K, KEY_J,		/* 80 - 89 */
-	KEY_G, KEY_F, KEY_X, KEY_S, 0, 0, 0, 0, 0, 0,				/* 90 - 99 */
-	0, 0, KEY_DOT, 0, KEY_COMMA, KEY_N, KEY_B, KEY_C, KEY_Z, KEY_A,		/* 100 - 109 */
-	KEY_LEFTSHIFT, KEY_TAB, KEY_LEFTCTRL, 0, 0, 0, 0, 0, 0, 0,		/* 110 - 119 */
-	KEY_M, KEY_SPACE, KEY_V, KEY_APOSTROPHE, KEY_SLASH, 0, 0, 0		/* 120 - 128 */
-};
+#include <linux/mfd/locomo.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <linux/platform_device.h>
+#include <linux/pm_wakeirq.h>
+#include <linux/property.h>
+#include <linux/regmap.h>
+#include <linux/spinlock.h>
+#include <linux/timer.h>
 
 #define KB_ROWS			16
 #define KB_COLS			8
-#define KB_ROWMASK(r)		(1 << (r))
-#define SCANCODE(c,r)		( ((c)<<4) + (r) + 1 )
+#define KB_ROW_SHIFT		3	/* get_count_order(KB_COLS) */
 
+/* Settling time after a column strobe before the rows are sensed. */
 #define KB_DELAY		8
-#define SCAN_INTERVAL		(HZ/10)
+#define SCAN_INTERVAL		(HZ / 10)
+
+/* KIC: bit 0 key pressed, bit 4 interrupt enable, bit 8 request (W0C). */
+#define LOCOMO_KIC_KEY		BIT(0)
+#define LOCOMO_KIC_IE		BIT(4)
+#define LOCOMO_KIC_REQ		BIT(8)
 
 struct locomokbd {
-	unsigned char keycode[LOCOMOKBD_NUMKEYS];
+	unsigned short keycode[KB_ROWS << KB_ROW_SHIFT];
 	struct input_dev *input;
-	char phys[32];
+	struct regmap *regmap;
+	int irq;
 
-	unsigned long base;
+	/* Serialises the scan between the interrupt and the release timer. */
 	spinlock_t lock;
 
 	struct timer_list timer;
@@ -68,273 +48,232 @@ struct locomokbd {
 	unsigned int count_cancel;
 };
 
-/* helper functions for reading the keyboard matrix */
-static inline void locomokbd_charge_all(unsigned long membase)
+static void locomokbd_charge_all(struct locomokbd *kbd)
 {
-	locomo_writel(0x00FF, membase + LOCOMO_KSC);
+	regmap_write(kbd->regmap, LOCOMO_KSC, 0x00ff);
 }
 
-static inline void locomokbd_activate_all(unsigned long membase)
+static void locomokbd_activate_all(struct locomokbd *kbd)
 {
-	unsigned long r;
-
-	locomo_writel(0, membase + LOCOMO_KSC);
-	r = locomo_readl(membase + LOCOMO_KIC);
-	r &= 0xFEFF;
-	locomo_writel(r, membase + LOCOMO_KIC);
+	regmap_write(kbd->regmap, LOCOMO_KSC, 0);
+	regmap_clear_bits(kbd->regmap, LOCOMO_KIC, LOCOMO_KIC_REQ);
 }
 
-static inline void locomokbd_activate_col(unsigned long membase, int col)
+static void locomokbd_activate_col(struct locomokbd *kbd, int col)
 {
-	unsigned short nset;
-	unsigned short nbset;
+	u16 nset = 0xff & ~BIT(col);
 
-	nset = 0xFF & ~(1 << col);
-	nbset = (nset << 8) + nset;
-	locomo_writel(nbset, membase + LOCOMO_KSC);
+	regmap_write(kbd->regmap, LOCOMO_KSC, (nset << 8) | nset);
 }
 
-static inline void locomokbd_reset_col(unsigned long membase, int col)
+static void locomokbd_reset_col(struct locomokbd *kbd, int col)
 {
-	unsigned short nbset;
-
-	nbset = ((0xFF & ~(1 << col)) << 8) + 0xFF;
-	locomo_writel(nbset, membase + LOCOMO_KSC);
+	regmap_write(kbd->regmap, LOCOMO_KSC, ((0xff & ~BIT(col)) << 8) | 0xff);
 }
 
 /*
- * The LoCoMo keyboard only generates interrupts when a key is pressed.
- * So when a key is pressed, we enable a timer.  This timer scans the
- * keyboard, and this is how we detect when the key is released.
+ * The scanner only interrupts when a key goes down, so while any key is
+ * held the matrix is rescanned from a timer to see it come up again.
  */
-
-/* Scan the hardware keyboard and push any changes up through the input layer */
-static void locomokbd_scankeyboard(struct locomokbd *locomokbd)
+static void locomokbd_scankeyboard(struct locomokbd *kbd)
 {
 	unsigned int row, col, rowd;
-	unsigned int num_pressed;
-	unsigned long membase = locomokbd->base;
+	unsigned int num_pressed = 0;
 
-	guard(spinlock_irqsave)(&locomokbd->lock);
+	guard(spinlock_irqsave)(&kbd->lock);
 
-	locomokbd_charge_all(membase);
+	locomokbd_charge_all(kbd);
 
-	num_pressed = 0;
 	for (col = 0; col < KB_COLS; col++) {
-
-		locomokbd_activate_col(membase, col);
+		locomokbd_activate_col(kbd, col);
 		udelay(KB_DELAY);
 
-		rowd = ~locomo_readl(membase + LOCOMO_KIB);
+		if (regmap_read(kbd->regmap, LOCOMO_KIB, &rowd))
+			rowd = 0xffff;
+		rowd = ~rowd;
+
 		for (row = 0; row < KB_ROWS; row++) {
-			unsigned int scancode, pressed, key;
+			unsigned int code = MATRIX_SCAN_CODE(row, col, KB_ROW_SHIFT);
+			unsigned int key = kbd->keycode[code];
+			bool pressed = rowd & BIT(row);
 
-			scancode = SCANCODE(col, row);
-			pressed = rowd & KB_ROWMASK(row);
-			key = locomokbd->keycode[scancode];
-
-			input_report_key(locomokbd->input, key, pressed);
+			input_report_key(kbd->input, key, pressed);
 			if (likely(!pressed))
 				continue;
 
 			num_pressed++;
 
-			/* The "Cancel/ESC" key is labeled "On/Off" on
-			 * Collie and Poodle and should suspend the device
-			 * if it was pressed for more than a second. */
+			/*
+			 * The key that produces KEY_ESC is labelled On/Off and
+			 * asks for suspend when held for more than a second.
+			 */
 			if (unlikely(key == KEY_ESC)) {
-				if (!time_after(jiffies,
-					locomokbd->suspend_jiffies + HZ))
+				if (!time_after(jiffies, kbd->suspend_jiffies + HZ))
 					continue;
-				if (locomokbd->count_cancel++
-					!= (HZ/SCAN_INTERVAL + 1))
+				if (kbd->count_cancel++ != (HZ / SCAN_INTERVAL + 1))
 					continue;
-				input_event(locomokbd->input, EV_PWR,
-					KEY_SUSPEND, 1);
-				locomokbd->suspend_jiffies = jiffies;
-			} else
-				locomokbd->count_cancel = 0;
+				input_event(kbd->input, EV_PWR, KEY_SUSPEND, 1);
+				kbd->suspend_jiffies = jiffies;
+			} else {
+				kbd->count_cancel = 0;
+			}
 		}
-		locomokbd_reset_col(membase, col);
+		locomokbd_reset_col(kbd, col);
 	}
-	locomokbd_activate_all(membase);
+	locomokbd_activate_all(kbd);
 
-	input_sync(locomokbd->input);
+	input_sync(kbd->input);
 
-	/* if any keys are pressed, enable the timer */
 	if (num_pressed)
-		mod_timer(&locomokbd->timer, jiffies + SCAN_INTERVAL);
+		mod_timer(&kbd->timer, jiffies + SCAN_INTERVAL);
 	else
-		locomokbd->count_cancel = 0;
+		kbd->count_cancel = 0;
 }
 
-/*
- * LoCoMo keyboard interrupt handler.
- */
 static irqreturn_t locomokbd_interrupt(int irq, void *dev_id)
 {
-	struct locomokbd *locomokbd = dev_id;
-	u16 r;
+	struct locomokbd *kbd = dev_id;
+	unsigned int kic;
 
-	r = locomo_readl(locomokbd->base + LOCOMO_KIC);
-	if ((r & 0x0001) == 0)
+	if (regmap_read(kbd->regmap, LOCOMO_KIC, &kic))
+		return IRQ_NONE;
+	if (!(kic & LOCOMO_KIC_KEY))
 		return IRQ_HANDLED;
 
-	locomo_writel(r & ~0x0100, locomokbd->base + LOCOMO_KIC); /* Ack */
+	regmap_write(kbd->regmap, LOCOMO_KIC, kic & ~LOCOMO_KIC_REQ);
 
-	/** wait chattering delay **/
+	/* A request resent after close must not restart the scan. */
+	if (!(kic & LOCOMO_KIC_IE))
+		return IRQ_HANDLED;
+
+	/* Contact bounce settles before the matrix is read. */
 	udelay(100);
 
-	locomokbd_scankeyboard(locomokbd);
+	locomokbd_scankeyboard(kbd);
+
 	return IRQ_HANDLED;
 }
 
-/*
- * LoCoMo timer checking for released keys
- */
 static void locomokbd_timer_callback(struct timer_list *t)
 {
-	struct locomokbd *locomokbd = timer_container_of(locomokbd, t, timer);
+	struct locomokbd *kbd = timer_container_of(kbd, t, timer);
 
-	locomokbd_scankeyboard(locomokbd);
+	locomokbd_scankeyboard(kbd);
 }
 
 static int locomokbd_open(struct input_dev *dev)
 {
-	struct locomokbd *locomokbd = input_get_drvdata(dev);
-	u16 r;
-	
-	r = locomo_readl(locomokbd->base + LOCOMO_KIC) | 0x0010;
-	locomo_writel(r, locomokbd->base + LOCOMO_KIC);
-	return 0;
+	struct locomokbd *kbd = input_get_drvdata(dev);
+
+	return regmap_set_bits(kbd->regmap, LOCOMO_KIC, LOCOMO_KIC_IE);
 }
 
 static void locomokbd_close(struct input_dev *dev)
 {
-	struct locomokbd *locomokbd = input_get_drvdata(dev);
-	u16 r;
-	
-	r = locomo_readl(locomokbd->base + LOCOMO_KIC) & ~0x0010;
-	locomo_writel(r, locomokbd->base + LOCOMO_KIC);
+	struct locomokbd *kbd = input_get_drvdata(dev);
+
+	/* A scan still running from the interrupt would re-arm the timer. */
+	disable_irq(kbd->irq);
+	regmap_clear_bits(kbd->regmap, LOCOMO_KIC, LOCOMO_KIC_IE);
+	timer_delete_sync(&kbd->timer);
+	enable_irq(kbd->irq);
 }
 
-static int locomokbd_probe(struct locomo_dev *dev)
+static void locomokbd_timer_shutdown(void *data)
 {
-	struct locomokbd *locomokbd;
-	struct input_dev *input_dev;
-	int i, err;
+	struct locomokbd *kbd = data;
 
-	locomokbd = kzalloc_obj(*locomokbd);
-	input_dev = input_allocate_device();
-	if (!locomokbd || !input_dev) {
-		err = -ENOMEM;
-		goto err_free_mem;
-	}
+	timer_shutdown_sync(&kbd->timer);
+}
 
-	/* try and claim memory region */
-	if (!request_mem_region((unsigned long) dev->mapbase,
-				dev->length,
-				LOCOMO_DRIVER_NAME(dev))) {
-		err = -EBUSY;
-		printk(KERN_ERR "locomokbd: Can't acquire access to io memory for keyboard\n");
-		goto err_free_mem;
-	}
+static int locomokbd_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct locomokbd *kbd;
+	struct input_dev *input;
+	int irq, err;
 
-	locomo_set_drvdata(dev, locomokbd);
+	kbd = devm_kzalloc(dev, sizeof(*kbd), GFP_KERNEL);
+	if (!kbd)
+		return -ENOMEM;
 
-	locomokbd->base = (unsigned long) dev->mapbase;
+	kbd->regmap = dev_get_regmap(dev->parent, NULL);
+	if (!kbd->regmap)
+		return dev_err_probe(dev, -ENODEV, "no parent register map\n");
 
-	spin_lock_init(&locomokbd->lock);
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return irq;
+	kbd->irq = irq;
 
-	timer_setup(&locomokbd->timer, locomokbd_timer_callback, 0);
+	input = devm_input_allocate_device(dev);
+	if (!input)
+		return -ENOMEM;
 
-	locomokbd->suspend_jiffies = jiffies;
+	kbd->input = input;
+	spin_lock_init(&kbd->lock);
+	timer_setup(&kbd->timer, locomokbd_timer_callback, 0);
+	kbd->suspend_jiffies = jiffies;
 
-	locomokbd->input = input_dev;
-	strcpy(locomokbd->phys, "locomokbd/input0");
-
-	input_dev->name = "LoCoMo keyboard";
-	input_dev->phys = locomokbd->phys;
-	input_dev->id.bustype = BUS_HOST;
-	input_dev->id.vendor = 0x0001;
-	input_dev->id.product = 0x0001;
-	input_dev->id.version = 0x0100;
-	input_dev->open = locomokbd_open;
-	input_dev->close = locomokbd_close;
-	input_dev->dev.parent = &dev->dev;
-
-	input_dev->evbit[0] = BIT_MASK(EV_KEY) | BIT_MASK(EV_REP) |
-				BIT_MASK(EV_PWR);
-	input_dev->keycode = locomokbd->keycode;
-	input_dev->keycodesize = sizeof(locomokbd_keycode[0]);
-	input_dev->keycodemax = ARRAY_SIZE(locomokbd_keycode);
-
-	input_set_drvdata(input_dev, locomokbd);
-
-	memcpy(locomokbd->keycode, locomokbd_keycode, sizeof(locomokbd->keycode));
-	for (i = 0; i < LOCOMOKBD_NUMKEYS; i++)
-		set_bit(locomokbd->keycode[i], input_dev->keybit);
-	clear_bit(0, input_dev->keybit);
-
-	/* attempt to get the interrupt */
-	err = request_irq(dev->irq[0], locomokbd_interrupt, 0, "locomokbd", locomokbd);
-	if (err) {
-		printk(KERN_ERR "locomokbd: Can't get irq for keyboard\n");
-		goto err_release_region;
-	}
-
-	err = input_register_device(locomokbd->input);
+	err = devm_add_action_or_reset(dev, locomokbd_timer_shutdown, kbd);
 	if (err)
-		goto err_free_irq;
+		return err;
+
+	input->name = "LoCoMo keyboard";
+	input->phys = "locomokbd/input0";
+	input->id.bustype = BUS_HOST;
+	input->id.vendor = 0x0001;
+	input->id.product = 0x0001;
+	input->id.version = 0x0100;
+	input->open = locomokbd_open;
+	input->close = locomokbd_close;
+
+	err = matrix_keypad_build_keymap(NULL, NULL, KB_ROWS, KB_COLS,
+					 kbd->keycode, input);
+	if (err)
+		return dev_err_probe(dev, err, "failed to build keymap\n");
+
+	__set_bit(EV_REP, input->evbit);
+	__set_bit(EV_PWR, input->evbit);
+	input_set_drvdata(input, kbd);
+
+	/* The interrupt stays masked in KIC until the device is opened. */
+	err = devm_request_irq(dev, irq, locomokbd_interrupt, 0,
+			       "locomokbd", kbd);
+	if (err)
+		return dev_err_probe(dev, err, "failed to request interrupt\n");
+
+	err = input_register_device(input);
+	if (err)
+		return err;
+
+	if (device_property_read_bool(dev, "wakeup-source")) {
+		err = devm_device_init_wakeup(dev);
+		if (err)
+			return err;
+		err = devm_pm_set_wake_irq(dev, irq);
+		if (err)
+			return err;
+	}
 
 	return 0;
-
- err_free_irq:
-	free_irq(dev->irq[0], locomokbd);
- err_release_region:
-	release_mem_region((unsigned long) dev->mapbase, dev->length);
-	locomo_set_drvdata(dev, NULL);
- err_free_mem:
-	input_free_device(input_dev);
-	kfree(locomokbd);
-
-	return err;
 }
 
-static void locomokbd_remove(struct locomo_dev *dev)
-{
-	struct locomokbd *locomokbd = locomo_get_drvdata(dev);
-
-	free_irq(dev->irq[0], locomokbd);
-
-	timer_shutdown_sync(&locomokbd->timer);
-
-	input_unregister_device(locomokbd->input);
-	locomo_set_drvdata(dev, NULL);
-
-	release_mem_region((unsigned long) dev->mapbase, dev->length);
-
-	kfree(locomokbd);
-}
-
-static struct locomo_driver keyboard_driver = {
-	.drv = {
-		.name = "locomokbd"
-	},
-	.devid	= LOCOMO_DEVID_KEYBOARD,
-	.probe	= locomokbd_probe,
-	.remove	= locomokbd_remove,
+static const struct of_device_id locomokbd_of_match[] = {
+	{ .compatible = "sharp,locomo-keyboard" },
+	{ }
 };
+MODULE_DEVICE_TABLE(of, locomokbd_of_match);
 
-static int __init locomokbd_init(void)
-{
-	return locomo_driver_register(&keyboard_driver);
-}
+static struct platform_driver locomokbd_driver = {
+	.probe = locomokbd_probe,
+	.driver = {
+		.name = "locomo-keyboard",
+		.of_match_table = locomokbd_of_match,
+	},
+};
+module_platform_driver(locomokbd_driver);
 
-static void __exit locomokbd_exit(void)
-{
-	locomo_driver_unregister(&keyboard_driver);
-}
-
-module_init(locomokbd_init);
-module_exit(locomokbd_exit);
+MODULE_AUTHOR("John Lenz <lenz@cs.wisc.edu>");
+MODULE_DESCRIPTION("LoCoMo keyboard driver");
+MODULE_LICENSE("GPL");
