@@ -27,6 +27,10 @@
 #include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/gpio/driver.h>
+#include <linux/gpio/consumer.h>
+#include <linux/irqdomain.h>
+#include <linux/of.h>
+#include <linux/of_irq.h>
 
 static DEFINE_MUTEX(ucb1x00_mutex);
 static LIST_HEAD(ucb1x00_drivers);
@@ -366,10 +370,9 @@ static int ucb1x00_irq_set_type(struct irq_data *data, unsigned int type)
 static int ucb1x00_irq_set_wake(struct irq_data *data, unsigned int on)
 {
 	struct ucb1x00 *ucb = irq_data_get_irq_chip_data(data);
-	struct ucb1x00_plat_data *pdata = ucb->mcp->attached_device.platform_data;
 	unsigned mask = 1 << (data->irq - ucb->irq_base);
 
-	if (!pdata || !pdata->can_wakeup)
+	if (!ucb->can_wakeup)
 		return -EINVAL;
 
 	raw_spin_lock(&ucb->irq_lock);
@@ -501,14 +504,32 @@ EXPORT_SYMBOL_GPL(ucb1x00_gpiochip_node);
 static int ucb1x00_probe(struct mcp *mcp)
 {
 	struct ucb1x00_plat_data *pdata = mcp->attached_device.platform_data;
+	struct device_node *np = dev_of_node(&mcp->attached_device);
 	struct ucb1x00_driver *drv;
+	struct gpio_desc *reset;
 	struct ucb1x00 *ucb;
 	unsigned id, i, irq_base;
 	int ret = -ENODEV;
+	int of_irq = 0;
 
 	/* Tell the platform to deassert the UCB1x00 reset */
 	if (pdata && pdata->reset)
 		pdata->reset(UCB_RST_PROBE);
+
+	/* Deasserted only: no source gives a reset pulse width. */
+	reset = devm_gpiod_get_optional(&mcp->attached_device, "reset",
+					GPIOD_OUT_LOW);
+	if (IS_ERR(reset))
+		return dev_err_probe(&mcp->attached_device, PTR_ERR(reset),
+				     "failed to get reset GPIO\n");
+
+	if (np) {
+		of_irq = of_irq_get(np, 0);
+		if (of_irq == -EPROBE_DEFER)
+			return of_irq;
+		if (of_irq < 0)
+			of_irq = 0;
+	}
 
 	mcp_enable(mcp);
 	id = mcp_reg_read(mcp, UCB_ID);
@@ -535,6 +556,9 @@ static int ucb1x00_probe(struct mcp *mcp)
 
 	ucb->id  = id;
 	ucb->mcp = mcp;
+	ucb->reset = reset;
+	ucb->can_wakeup = pdata ? pdata->can_wakeup :
+			  of_property_read_bool(np, "wakeup-source");
 
 	ret = device_add_software_node(&ucb->dev, &ucb1x00_gpiochip_node);
 	if (ret)
@@ -544,9 +568,13 @@ static int ucb1x00_probe(struct mcp *mcp)
 	if (ret)
 		goto err_dev_add;
 
-	ucb1x00_enable(ucb);
-	ucb->irq = ucb1x00_detect_irq(ucb);
-	ucb1x00_disable(ucb);
+	if (of_irq) {
+		ucb->irq = of_irq;
+	} else {
+		ucb1x00_enable(ucb);
+		ucb->irq = ucb1x00_detect_irq(ucb);
+		ucb1x00_disable(ucb);
+	}
 	if (!ucb->irq) {
 		dev_err(&ucb->dev, "IRQ probe failed\n");
 		ret = -ENODEV;
@@ -571,14 +599,31 @@ static int ucb1x00_probe(struct mcp *mcp)
 		irq_clear_status_flags(irq, IRQ_NOREQUEST);
 	}
 
-	irq_set_irq_type(ucb->irq, IRQ_TYPE_EDGE_RISING);
+	if (np) {
+		ucb->domain = irq_domain_create_legacy(of_fwnode_handle(np), 16,
+						       ucb->irq_base, 0,
+						       &irq_domain_simple_ops,
+						       ucb);
+		if (!ucb->domain) {
+			ret = -ENOMEM;
+			goto err_irq_alloc;
+		}
+	}
+
+	/* The devicetree interrupt specifier carries its own trigger type. */
+	if (!of_irq)
+		irq_set_irq_type(ucb->irq, IRQ_TYPE_EDGE_RISING);
 	irq_set_chained_handler_and_data(ucb->irq, ucb1x00_irq, ucb);
 
-	if (pdata && pdata->gpio_base) {
+	if ((pdata && pdata->gpio_base) ||
+	    of_property_read_bool(np, "gpio-controller")) {
 		ucb->gpio.label = dev_name(&ucb->dev);
 		ucb->gpio.parent = &ucb->dev;
 		ucb->gpio.owner = THIS_MODULE;
-		ucb->gpio.base = pdata->gpio_base;
+		if (pdata && pdata->gpio_base)
+			ucb->gpio.base = pdata->gpio_base;
+		else
+			ucb->gpio.fwnode = of_fwnode_handle(np);
 		ucb->gpio.ngpio = 10;
 		ucb->gpio.set = ucb1x00_gpio_set;
 		ucb->gpio.get = ucb1x00_gpio_get;
@@ -586,15 +631,16 @@ static int ucb1x00_probe(struct mcp *mcp)
 		ucb->gpio.direction_output = ucb1x00_gpio_direction_output;
 		ucb->gpio.to_irq = ucb1x00_to_irq;
 		ret = gpiochip_add_data(&ucb->gpio, ucb);
-		if (ret)
+		if (ret) {
+			ucb->gpio.ngpio = 0;
 			goto err_gpio_add;
+		}
 	} else
 		dev_info(&ucb->dev, "gpio_base not set so no gpiolib support");
 
 	mcp_set_drvdata(mcp, ucb);
 
-	if (pdata)
-		device_set_wakeup_capable(&ucb->dev, pdata->can_wakeup);
+	device_set_wakeup_capable(&ucb->dev, ucb->can_wakeup);
 
 	INIT_LIST_HEAD(&ucb->devs);
 	mutex_lock(&ucb1x00_mutex);
@@ -608,6 +654,8 @@ static int ucb1x00_probe(struct mcp *mcp)
 
  err_gpio_add:
 	irq_set_chained_handler(ucb->irq, NULL);
+	if (ucb->domain)
+		irq_domain_remove(ucb->domain);
  err_irq_alloc:
 	if (ucb->irq_base > 0)
 		irq_free_descs(ucb->irq_base, 16);
@@ -637,10 +685,12 @@ static void ucb1x00_remove(struct mcp *mcp)
 	}
 	mutex_unlock(&ucb1x00_mutex);
 
-	if (ucb->gpio.base != -1)
+	if (ucb->gpio.ngpio)
 		gpiochip_remove(&ucb->gpio);
 
 	irq_set_chained_handler(ucb->irq, NULL);
+	if (ucb->domain)
+		irq_domain_remove(ucb->domain);
 	irq_free_descs(ucb->irq_base, 16);
 	device_del(&ucb->dev);
 	device_remove_software_node(&ucb->dev);
