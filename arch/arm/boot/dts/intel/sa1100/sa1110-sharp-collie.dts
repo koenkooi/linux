@@ -190,6 +190,25 @@
 	};
 
 	/*
+	 * The CompactFlash slot is socket 0 of the SA-1110, controlled by
+	 * the SCOOP. CF_IRQ is GPIO14 and CF_CD GPIO22.
+	 */
+	pcmcia {
+		compatible = "sharp,scoop-pcmcia";
+		clocks = <&clks SA1100_CLK_CPU>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		socket@0 {
+			reg = <0>;
+			sharp,scoop = <&scoop>;
+			interrupts-extended = <&gpio 14 IRQ_TYPE_EDGE_FALLING>,
+					      <&gpio 22 IRQ_TYPE_EDGE_BOTH>;
+			interrupt-names = "ready", "detect";
+		};
+	};
+
+	/*
 	 * Ser3, the console. The modem lines are LoCoMo GPIOs; RTS and DTR
 	 * are asserted by driving them low. CTS and DSR are taken to be active
 	 * low as well, since they pass through the same line driver.
