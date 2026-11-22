@@ -425,7 +425,8 @@ static int pxamci_get_ro(struct mmc_host *mmc)
 {
 	struct pxamci_host *host = mmc_priv(mmc);
 
-	if (host->use_ro_gpio)
+	/* mmc_of_parse() has already requested a devicetree wp-gpios line. */
+	if (host->use_ro_gpio || !host->pdata)
 		return mmc_gpio_get_ro(mmc);
 	if (host->pdata && host->pdata->get_ro)
 		return !!host->pdata->get_ro(mmc_dev(mmc));
