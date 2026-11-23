@@ -34,4 +34,16 @@ config SND_SA11X0_SOC_IPAQ_H3800
 	  ASIC2 audio-clock tap, the SSP's SerClkDiv and the codec's own
 	  sample-rate divider on every rate change.
 
+config SND_SA11X0_SOC_COLLIE
+	tristate "SoC Audio support for Sharp SL-5500 (PCM1741)"
+	depends on SND_SA11X0_SOC_SSP && (SA1100_COLLIE || COMPILE_TEST)
+	depends on SPI_MASTER && IIO && MFD_SHARP_LOCOMO
+	select SND_SOC_PCM1741
+	select SND_SOC_LOCOMO_AUDIO
+	help
+	  Say Y or M here to support audio playback on the Sharp Zaurus
+	  SL-5500 (collie): a PCM1741 DAC fed by the SA-1110 SSP through
+	  the PCM audio interface of the LoCoMo companion chip, with the
+	  analog level set by an M62332 DAC channel.
+
 endmenu
