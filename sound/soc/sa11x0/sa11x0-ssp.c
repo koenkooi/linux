@@ -2,9 +2,10 @@
 /*
  * sa11x0-ssp.c -- ASoC CPU DAI driver for the SA-1110 Ser4 SSP
  *
- * Wired on the HP/Compaq iPAQ h38xx family to a UDA1341TS codec, with a
- * 16-bit TI-format frame. The SSP drives both the bit clock and the frame;
- * it divides the bit clock from a reference clock on GPIO19 (SSCR1_ECS).
+ * Wired on the HP/Compaq iPAQ h38xx family to a UDA1341TS codec, and on
+ * the Sharp SL-5500 to a PCM1741 DAC, with a 16-bit TI-format frame. The
+ * SSP drives both the bit clock and the frame; it divides the bit clock
+ * from a reference clock on GPIO19 (SSCR1_ECS).
  *
  * Capture is not implemented: the SSP is frame master, so RX never
  * advances unless a TX DMA stream is also running, and that dummy-transmit
@@ -14,6 +15,7 @@
  */
 
 #include <linux/bitops.h>
+#include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/dmaengine.h>
 #include <linux/io.h>
@@ -45,15 +47,35 @@ struct sa11x0_ssp {
 	struct device *dev;
 	void __iomem *base;
 	phys_addr_t phys_base;
+	/* GPIO19 reference, when the devicetree names its source */
+	struct clk *clk;
+	bool clk_on;
 	unsigned int sysclk;
 	struct snd_dmaengine_dai_dma_data dma_playback;
 };
+
+static void sa11x0_ssp_clk_off(struct sa11x0_ssp *priv)
+{
+	if (!priv->clk_on)
+		return;
+
+	clk_disable_unprepare(priv->clk);
+	priv->clk_on = false;
+}
 
 static void sa11x0_ssp_shutdown(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
 {
 	struct sa11x0_ssp *priv = dev_get_drvdata(dai->dev);
 
 	writel_relaxed(0, priv->base + SSP_SSCR0);
+	sa11x0_ssp_clk_off(priv);
+}
+
+static int sa11x0_ssp_hw_free(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
+{
+	sa11x0_ssp_clk_off(dev_get_drvdata(dai->dev));
+
+	return 0;
 }
 
 static int sa11x0_ssp_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
@@ -81,10 +103,10 @@ static int sa11x0_ssp_set_sysclk(struct snd_soc_dai *dai, int clk_id, unsigned i
 	struct sa11x0_ssp *priv = dev_get_drvdata(dai->dev);
 
 	/*
-	 * freq is the ASIC2 audio-clock tap rate feeding both the SYSCLK of
-	 * the codec and the GPIO19 reference that this SSP divides its bit
-	 * clock from, which are the same physical signal. It is always an input as far as this
-	 * DAI is concerned.
+	 * freq is the rate of the GPIO19 reference that this SSP divides its
+	 * bit clock from. On the h38xx it is the ASIC2 audio-clock tap, which
+	 * is also the SYSCLK of the codec. It is always an input as far as
+	 * this DAI is concerned.
 	 */
 	if (dir != SND_SOC_CLOCK_IN)
 		return -EINVAL;
@@ -106,16 +128,19 @@ static int sa11x0_ssp_hw_params(struct snd_pcm_substream *substream,
 
 	if (!priv->sysclk) {
 		dev_err(priv->dev,
-			"no SYSCLK set, call set_sysclk() with the ASIC2 audio-clock tap rate first\n");
+			"no SYSCLK set, call set_sysclk() with the GPIO19 reference rate first\n");
 		return -EINVAL;
 	}
 
 	/*
-	 * SerClkDiv(8)/(12)/(16) for 256/384/512 fs all yield the same 32 x fs
-	 * bit clock. The machine driver must keep this call and the SC field
-	 * of the codec in lock-step to preserve that.
+	 * SerClkDiv(2)/(8)/(12)/(16) for 64/256/384/512 fs all yield the same
+	 * 32 x fs bit clock. The machine driver must keep this call and the
+	 * SC field of the codec in lock-step to preserve that.
 	 */
 	switch (priv->sysclk / rate) {
+	case 64:
+		div = SSCR0_SERCLKDIV(2);
+		break;
 	case 256:
 		div = SSCR0_SERCLKDIV(8);
 		break;
@@ -126,9 +151,17 @@ static int sa11x0_ssp_hw_params(struct snd_pcm_substream *substream,
 		div = SSCR0_SERCLKDIV(16);
 		break;
 	default:
-		dev_err(priv->dev, "SYSCLK %u Hz is not 256/384/512x the %u Hz rate\n",
+		dev_err(priv->dev, "SYSCLK %u Hz is not 64/256/384/512x the %u Hz rate\n",
 			priv->sysclk, rate);
 		return -EINVAL;
+	}
+
+	if (!priv->clk_on) {
+		int ret = clk_prepare_enable(priv->clk);
+
+		if (ret)
+			return ret;
+		priv->clk_on = true;
 	}
 
 	sscr0 = readl_relaxed(priv->base + SSP_SSCR0);
@@ -188,6 +221,7 @@ static const struct snd_soc_dai_ops sa11x0_ssp_dai_ops = {
 	.probe		= sa11x0_ssp_dai_probe,
 	.shutdown	= sa11x0_ssp_shutdown,
 	.hw_params	= sa11x0_ssp_hw_params,
+	.hw_free	= sa11x0_ssp_hw_free,
 	.set_fmt	= sa11x0_ssp_set_fmt,
 	.set_sysclk	= sa11x0_ssp_set_sysclk,
 };
@@ -245,6 +279,11 @@ static int sa11x0_ssp_probe(struct platform_device *pdev)
 	priv->base = devm_ioremap_resource(dev, res);
 	if (IS_ERR(priv->base))
 		return PTR_ERR(priv->base);
+
+	priv->clk = devm_clk_get_optional(dev, NULL);
+	if (IS_ERR(priv->clk))
+		return dev_err_probe(dev, PTR_ERR(priv->clk),
+				     "cannot get the reference clock\n");
 
 	priv->dma_playback.addr = priv->phys_base + SSP_SSDR;
 	priv->dma_playback.addr_width = DMA_SLAVE_BUSWIDTH_2_BYTES;
