@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/reset/sharp,sl-reboot.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp SL series PXA25x restart and power off
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  The PXA25x based Sharp Zaurus handhelds cannot switch their own supply
+  off. Power off resets the SoC instead, and the Sharp boot loader is
+  expected to halt rather than start the system again (inferred, not
+  confirmed on a board). A restart resets the SoC in the same way, so
+  on some models the boot loader reads a signal left by the kernel to
+  tell the two apart:
+
+  - SL-C750 and SL-C760: the level of an LED at the reset; lit means
+    restart, dark means stay off.
+  - SL-6000: a restart code in the upper half of the MSC0 static memory
+    control register.
+
+  No such signal is known for the SL-C700 and SL-5600. The reset itself
+  is left to the SoC restart handler or a gpio-restart node.
+
+properties:
+  compatible:
+    oneOf:
+      - enum:
+          - sharp,corgi-reboot
+          - sharp,shepherd-reboot
+          - sharp,tosa-reboot
+      - items:
+          - const: sharp,poodle-reboot
+          - const: sharp,corgi-reboot
+
+  leds:
+    maxItems: 1
+    description:
+      The LED whose level the boot loader reads at the reset.
+
+required:
+  - compatible
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: sharp,shepherd-reboot
+    then:
+      required:
+        - leds
+    else:
+      properties:
+        leds: false
+
+additionalProperties: false
+
+examples:
+  - |
+    reboot {
+        compatible = "sharp,shepherd-reboot";
+        leds = <&led_mail>;
+    };
+...
