@@ -303,11 +303,8 @@
 
 	/*
 	 * Restart through the reset generator on GPIO19: low, high, then
-	 * low again, 2 ms apart, as the removed board support did. That
-	 * support also set the boot loader's reboot flag in MSC0 first and
-	 * used the same reset for power off; neither is described here, so
-	 * the boot loader may treat a restart as a power off (inferred) and
-	 * a power off halts. The line stays an input until restart.
+	 * low again, 2 ms apart, as the removed board support did. The
+	 * line stays an input until restart.
 	 */
 	restart {
 		compatible = "gpio-restart";
@@ -317,6 +314,15 @@
 		active-delay = <2>;
 		inactive-delay = <2>;
 		wait-delay = <10>;
+	};
+
+	/*
+	 * Power off is the same reset, after which the boot loader is
+	 * expected to halt (inferred); before a restart the reboot node
+	 * leaves the boot loader's restart code in MSC0.
+	 */
+	reboot {
+		compatible = "sharp,tosa-reboot";
 	};
 
 	/*
