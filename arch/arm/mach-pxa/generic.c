@@ -91,6 +91,25 @@ void __iomem *pxa_smemc_get_mdrefr(void)
 	return MDREFR;
 }
 
+/* MSC0 to MSC2 each hold the timing of two static chip selects. */
+u32 pxa_smemc_msc_read(unsigned int idx)
+{
+	if (WARN_ON(idx > 2))
+		return 0;
+
+	return __raw_readl(MSC0 + 4 * idx);
+}
+EXPORT_SYMBOL_GPL(pxa_smemc_msc_read);
+
+void pxa_smemc_msc_write(unsigned int idx, u32 val)
+{
+	if (WARN_ON(idx > 2))
+		return;
+
+	__raw_writel(val, MSC0 + 4 * idx);
+}
+EXPORT_SYMBOL_GPL(pxa_smemc_msc_write);
+
 /*
  * Intel PXA2xx internal register mapping.
  *

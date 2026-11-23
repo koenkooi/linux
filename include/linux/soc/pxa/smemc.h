@@ -10,6 +10,20 @@ int pxa2xx_smemc_get_sdram_rows(void);
 unsigned int pxa3xx_smemc_get_memclkdiv(void);
 void __iomem *pxa_smemc_get_mdrefr(void);
 
+#ifdef CONFIG_ARCH_PXA
+u32 pxa_smemc_msc_read(unsigned int idx);
+void pxa_smemc_msc_write(unsigned int idx, u32 val);
+#else
+static inline u32 pxa_smemc_msc_read(unsigned int idx)
+{
+	return 0;
+}
+
+static inline void pxa_smemc_msc_write(unsigned int idx, u32 val)
+{
+}
+#endif
+
 /*
  * Once fully converted to the clock framework, all these functions should be
  * removed, and replaced with a clk_get(NULL, "core").
