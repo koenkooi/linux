@@ -231,6 +231,20 @@ config POWER_RESET_RESTART
 	  Instead they restart, and u-boot holds the SoC until the
 	  user presses a key. u-boot then boots into Linux.
 
+config POWER_RESET_SHARPSL
+	bool "Sharp SL series restart and power off"
+	depends on ARCH_PXA || COMPILE_TEST
+	depends on OF
+	depends on LEDS_CLASS=y || LEDS_CLASS=n
+	help
+	  Power off and restart for the PXA25x Sharp Zaurus handhelds.
+	  Power off resets the SoC, after which the Sharp boot loader is
+	  expected to halt, and a restart leaves the signal that tells that
+	  boot loader to start the system again. The SL-C750 and SL-C760
+	  need LEDS_CLASS for that signal.
+
+	  Say Y if you have a Sharp SL-C7x0, SL-5600 or SL-6000.
+
 config POWER_RESET_ST
 	bool "ST restart driver"
 	depends on ARCH_STI
