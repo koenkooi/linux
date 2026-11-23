@@ -53,6 +53,14 @@ properties:
       floats in sleep, the hardware reset state. Without this property the
       sleep direction of the lines is left as it is.
 
+  intel,ssp-pin-reassignment:
+    type: boolean
+    description:
+      The SSP of serial port 4 uses GPIO 10 to 13 instead of the TXD4,
+      RXD4, SCLK and SFRM pins (the SPR bit of PPAR), so that it can run
+      at the same time as the MCP of serial port 4. Without this property
+      the pin assignment is left as it is.
+
 required:
   - compatible
   - reg
@@ -71,6 +79,7 @@ examples:
         gpio-line-names = "", "", "", "", "", "", "", "", "", "", "", "",
                           "COM_DTR", "NSD_WP";
         intel,sleep-low-lines = <0 1 2 3 4 5 6 7 8 9 10 11 12 14 16 18 20 21>;
+        intel,ssp-pin-reassignment;
     };
 
 ...
