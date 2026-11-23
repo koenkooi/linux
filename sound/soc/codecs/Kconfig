@@ -2946,6 +2946,19 @@ config SND_SOC_TPA6130A2
 	tristate "Texas Instruments TPA6130A2 headphone amplifier"
 	depends on I2C
 
+config SND_SOC_LOCOMO_AUDIO
+	tristate "Sharp LoCoMo audio clock and PCM interface"
+	depends on MFD_SHARP_LOCOMO && COMMON_CLK
+	help
+	  Enable support for the audio block of the Sharp LoCoMo companion
+	  chip: the clock generator for an external DAC and the host serial
+	  port, and the PCM audio interface between the two. The clocks are
+	  registered with the common clock framework and the interface is a
+	  DAPM supply of the sound card.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called snd-soc-locomo-audio.
+
 config SND_SOC_LPASS_MACRO_COMMON
 	tristate
 
