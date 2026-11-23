@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/sharp,collie-audio.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp Zaurus SL-5500 audio
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description:
+  The SA-1110 SSP, as bit and frame clock master in TI frame format, feeds
+  a PCM1741 DAC through the PCM audio interface of the LoCoMo companion
+  chip, which turns the SSP frames into a right-justified stream. LoCoMo
+  generates the DAC system clock and the SSP reference clock. A channel of
+  an M62332 DAC sets the analog output level, and two board lines mute the
+  left and right outputs.
+
+properties:
+  compatible:
+    const: sharp,collie-audio
+
+  cpu-dai:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The SSP. It is also the card's PCM platform, since the SSP driver
+      registers a combined CPU DAI and PCM component.
+
+  audio-codec:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The PCM1741 DAC.
+
+  audio-interface:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The LoCoMo audio controller.
+
+  io-channels:
+    maxItems: 1
+    description: DAC channel that sets the analog output level.
+
+  io-channel-names:
+    const: volume
+
+  mute-gpios:
+    items:
+      - description: Left output mute, asserted when muted.
+      - description: Right output mute, asserted when muted.
+
+required:
+  - compatible
+  - cpu-dai
+  - audio-codec
+  - audio-interface
+  - io-channels
+  - io-channel-names
+  - mute-gpios
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    sound {
+        compatible = "sharp,collie-audio";
+        cpu-dai = <&ssp>;
+        audio-codec = <&pcm1741>;
+        audio-interface = <&locomo_audio>;
+        io-channels = <&dac 1>;
+        io-channel-names = "volume";
+        mute-gpios = <&scoop 3 GPIO_ACTIVE_LOW>, <&scoop 4 GPIO_ACTIVE_LOW>;
+    };
