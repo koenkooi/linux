@@ -21,6 +21,8 @@
 	aliases {
 		serial0 = &uart3;
 		serial1 = &uart1;
+		spi0 = &sd_spi;
+		spi1 = &dac_spi;
 	};
 
 	chosen {
@@ -209,6 +211,75 @@
 	};
 
 	/*
+	 * The two audio oscillators of LoCoMo. No source gives their
+	 * frequencies; these are the only ones that turn the dividers of the
+	 * vendor rate table into 256 fs for each of its rates.
+	 */
+	osc_audio_44k1: clock-22579200 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <22579200>;
+	};
+
+	osc_audio_48k: clock-24576000 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24576000>;
+	};
+
+	/*
+	 * DAC_ON powers the PCM1741; the vendor driver waits 200 ms after
+	 * raising it.
+	 */
+	dac_power: regulator-dac {
+		compatible = "regulator-fixed";
+		regulator-name = "DAC_ON";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&locomo 8 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <200000>;
+	};
+
+	/*
+	 * The control port of the PCM1741, bit-banged on LoCoMo lines. The
+	 * vendor driver holds DAC_SLOAD high during a word, while the DAC
+	 * latches a word on the rising edge of ML, so the chip select is
+	 * taken to be inverted on the way to ML.
+	 */
+	dac_spi: spi {
+		compatible = "spi-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		sck-gpios = <&locomo 11 GPIO_ACTIVE_HIGH>;
+		mosi-gpios = <&locomo 10 GPIO_ACTIVE_HIGH>;
+		cs-gpios = <&locomo 12 GPIO_ACTIVE_HIGH>;
+		num-chipselects = <1>;
+
+		pcm1741: audio-codec@0 {
+			compatible = "ti,pcm1741";
+			reg = <0>;
+			spi-max-frequency = <1000000>;
+			spi-cs-high;
+			spi-cs-inactive-delay-ns = <1500>;
+			clocks = <&locomo_audio LOCOMO_AUDIO_CLK_MCLK>;
+			vdd-supply = <&dac_power>;
+			vcc-supply = <&dac_power>;
+			#sound-dai-cells = <0>;
+		};
+	};
+
+	sound {
+		compatible = "sharp,collie-audio";
+		cpu-dai = <&ssp>;
+		audio-codec = <&pcm1741>;
+		audio-interface = <&locomo_audio>;
+		io-channels = <&dac 1>;
+		io-channel-names = "volume";
+		mute-gpios = <&scoop 3 GPIO_ACTIVE_LOW>, <&scoop 4 GPIO_ACTIVE_LOW>;
+	};
+
+	/*
 	 * Ser3, the console. The modem lines are LoCoMo GPIOs; RTS and DTR
 	 * are asserted by driving them low. CTS and DSR are taken to be active
 	 * low as well, since they pass through the same line driver.
@@ -301,14 +372,11 @@
 
 &pinctrl {
 	pinctrl-names = "default";
-	pinctrl-0 = <&ssp_txd_pins>, <&ssp_sclk_pins>, <&ssp_sfrm_pins>,
-		    <&ssp_clk_pins>, <&clk_out_pins>, <&sleep_high_pins>,
-		    <&sleep_low_pins>;
+	pinctrl-0 = <&clk_out_pins>, <&sleep_high_pins>, <&sleep_low_pins>;
 
 	/*
-	 * The board code gives these pins to the SSP although nothing on the
-	 * board is known to use it; the pin controller holds them so that
-	 * they are set up as the legacy board code sets them.
+	 * The SSP of the audio DAC, reassigned to GPIO 10, 12 and 13, and its
+	 * reference clock on GPIO19. There is no receive line.
 	 */
 	ssp_txd_pins: ssp-txd-pins {
 		pins = "P10";
@@ -588,7 +656,14 @@
 		 * The SD slot runs in SPI mode. Card detect reads low with a
 		 * card inserted; write protect reads high on a locked card.
 		 */
-		spi {
+		locomo_audio: audio-controller {
+			compatible = "sharp,locomo-audio";
+			clocks = <&osc_audio_44k1>, <&osc_audio_48k>;
+			clock-names = "xsel0", "xsel1";
+			#clock-cells = <1>;
+		};
+
+		sd_spi: spi {
 			compatible = "sharp,locomo-spi";
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -605,10 +680,9 @@
 	};
 
 	/*
-	 * SCOOP lines PA11 to PA19. MUTE_L and MUTE_R mute the outputs when
-	 * low; they stay high (not muted), as the board code sets them. The
-	 * other lines keep the level the boot loader left until a consumer
-	 * claims them.
+	 * SCOOP lines PA11 to PA19. MUTE_L and MUTE_R, which mute the
+	 * outputs when low, belong to the sound node. The other lines keep
+	 * the level the boot loader left until a consumer claims them.
 	 */
 	scoop: gpio@4,800000 {
 		compatible = "sharp,scoop";
@@ -619,14 +693,19 @@
 		gpio-line-names = "CHARGE_ON", "DIAG_BOOT1", "DIAG_BOOT2",
 				  "MUTE_L", "MUTE_R", "5VON", "AMP_ON", "VPEN",
 				  "LB_VOL_CHG";
-
-		mute-hog {
-			gpio-hog;
-			gpios = <3 GPIO_ACTIVE_HIGH>, <4 GPIO_ACTIVE_HIGH>;
-			output-high;
-			line-name = "mute";
-		};
 	};
+};
+
+/*
+ * The SSP clocks the PCM1741 through the LoCoMo audio interface, from
+ * the 64 fs output of LoCoMo on GPIO19.
+ */
+&ssp {
+	pinctrl-names = "default";
+	pinctrl-0 = <&ssp_txd_pins>, <&ssp_sclk_pins>, <&ssp_sfrm_pins>,
+		    <&ssp_clk_pins>;
+	clocks = <&locomo_audio LOCOMO_AUDIO_CLK_64FS>;
+	status = "okay";
 };
 
 /*
@@ -644,8 +723,10 @@
 
 /*
  * In sleep only the four receive lines RXD1-4 float; the LCD lines, the
- * transmit lines and the Ser4 clock and frame are driven low.
+ * transmit lines and the Ser4 clock and frame are driven low. The SSP
+ * moves to GPIO 10 to 13 so that it runs next to the MCP of the codec.
  */
 &ppc {
 	intel,sleep-low-lines = <0 1 2 3 4 5 6 7 8 9 10 11 12 14 16 18 20 21>;
+	intel,ssp-pin-reassignment;
 };
