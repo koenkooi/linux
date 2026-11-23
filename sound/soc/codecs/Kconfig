@@ -181,6 +181,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_NAU8825
 	imply SND_SOC_HDMI_CODEC
 	imply SND_SOC_PCM1681
+	imply SND_SOC_PCM1741
 	imply SND_SOC_PCM1754
 	imply SND_SOC_PCM1789_I2C
 	imply SND_SOC_PCM179X_I2C
@@ -1545,6 +1546,20 @@ config SND_SOC_MSM8916_WCD_DIGITAL
 config SND_SOC_PCM1681
 	tristate "Texas Instruments PCM1681 CODEC"
 	depends on I2C
+
+config SND_SOC_PCM1741
+	tristate "Texas Instruments PCM1741 DAC"
+	depends on SPI_MASTER
+	select REGMAP_SPI
+	help
+	  Enable support for the Texas Instruments (Burr-Brown) PCM1741
+	  stereo audio DAC, controlled through its 3-wire port on an SPI
+	  bus. The driver handles the attenuation, soft mute, de-emphasis
+	  and audio format registers through a register cache, since the
+	  control port cannot be read back.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called snd-soc-pcm1741.
 
 config SND_SOC_PCM1754
 	tristate "Texas Instruments PCM1754 CODEC"
