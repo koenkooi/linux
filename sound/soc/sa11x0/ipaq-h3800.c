@@ -110,9 +110,9 @@ struct ipaq_h3800_audio {
  * Rate -> ASIC2 tap rate: 8k/16k use the 4.096 MHz tap, 32k/48k the
  * 12.288 MHz tap, the 10985 Hz behind the usual "11025" label the 5.6245
  * MHz tap, and 22.05k/44.1k the 11.2896 MHz tap. This matches
- * sa11x0_ssp_rates[] in sa11x0-ssp.c exactly; the tap switch itself
- * happens in the clk_hw of drivers/mfd/asic2.c, and this table only has to
- * agree with it on which rates are valid and which tap rate each implies.
+ * ipaq_h3800_rates[] below exactly; the tap switch itself happens in the
+ * clk_hw of drivers/mfd/asic2.c, and this table only has to agree with it
+ * on which rates are valid and which tap rate each implies.
  */
 static const struct {
 	unsigned int rate;
@@ -126,6 +126,26 @@ static const struct {
 	{ 22050,  11289600UL },
 	{ 44100,  11289600UL },
 };
+
+/*
+ * 10985 Hz fits no standard SNDRV_PCM_RATE_* bit, so the SSP DAI declares
+ * SNDRV_PCM_RATE_KNOT and the rates are this constraint list.
+ */
+static const unsigned int ipaq_h3800_rates[] = {
+	8000, 16000, 32000, 48000, 10985, 22050, 44100,
+};
+
+static const struct snd_pcm_hw_constraint_list ipaq_h3800_rate_list = {
+	.count	= ARRAY_SIZE(ipaq_h3800_rates),
+	.list	= ipaq_h3800_rates,
+};
+
+static int ipaq_h3800_startup(struct snd_pcm_substream *substream)
+{
+	return snd_pcm_hw_constraint_list(substream->runtime, 0,
+					  SNDRV_PCM_HW_PARAM_RATE,
+					  &ipaq_h3800_rate_list);
+}
 
 static unsigned long ipaq_h3800_tap_rate(unsigned int rate)
 {
@@ -336,6 +356,7 @@ static void ipaq_h3800_shutdown(struct snd_pcm_substream *substream)
 }
 
 static const struct snd_soc_ops ipaq_h3800_ops = {
+	.startup	= ipaq_h3800_startup,
 	.shutdown	= ipaq_h3800_shutdown,
 	.hw_params	= ipaq_h3800_hw_params,
 	.trigger	= ipaq_h3800_trigger,

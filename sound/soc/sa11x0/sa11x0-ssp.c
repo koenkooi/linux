@@ -49,33 +49,6 @@ struct sa11x0_ssp {
 	struct snd_dmaengine_dai_dma_data dma_playback;
 };
 
-/*
- * The rates this hardware supports, from the four fixed audio-clock taps of
- * ASIC2. 10985 Hz is the real rate behind the usual "11025" label. It fits
- * no standard SNDRV_PCM_RATE_* bit, so SNDRV_PCM_RATE_KNOT plus this
- * constraint list is needed to express it.
- */
-static const unsigned int sa11x0_ssp_rates[] = {
-	8000, 16000, 32000, 48000, 10985, 22050, 44100,
-};
-
-static const struct snd_pcm_hw_constraint_list sa11x0_ssp_rate_list = {
-	.count	= ARRAY_SIZE(sa11x0_ssp_rates),
-	.list	= sa11x0_ssp_rates,
-};
-
-static int sa11x0_ssp_startup(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
-{
-	int ret;
-
-	ret = snd_pcm_hw_constraint_list(substream->runtime, 0, SNDRV_PCM_HW_PARAM_RATE,
-					 &sa11x0_ssp_rate_list);
-	if (ret < 0)
-		return ret;
-
-	return 0;
-}
-
 static void sa11x0_ssp_shutdown(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
 {
 	struct sa11x0_ssp *priv = dev_get_drvdata(dai->dev);
@@ -213,13 +186,16 @@ static int sa11x0_ssp_dai_probe(struct snd_soc_dai *dai)
 
 static const struct snd_soc_dai_ops sa11x0_ssp_dai_ops = {
 	.probe		= sa11x0_ssp_dai_probe,
-	.startup	= sa11x0_ssp_startup,
 	.shutdown	= sa11x0_ssp_shutdown,
 	.hw_params	= sa11x0_ssp_hw_params,
 	.set_fmt	= sa11x0_ssp_set_fmt,
 	.set_sysclk	= sa11x0_ssp_set_sysclk,
 };
 
+/*
+ * The rates depend on the reference clocks of the board, some of which fit
+ * no SNDRV_PCM_RATE_* bit, so the machine driver constrains them.
+ */
 static struct snd_soc_dai_driver sa11x0_ssp_dai = {
 	.name = "sa11x0-ssp",
 	.playback = {
