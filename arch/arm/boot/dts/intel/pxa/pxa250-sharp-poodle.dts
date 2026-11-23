@@ -363,6 +363,14 @@
 	};
 
 	/*
+	 * Power off is a reset after which the boot loader is expected to
+	 * halt (inferred). No restart signal is known for this model.
+	 */
+	reboot {
+		compatible = "sharp,poodle-reboot", "sharp,corgi-reboot";
+	};
+
+	/*
 	 * No board line switches the codec rails, and no source gives
 	 * their voltage.
 	 */
