@@ -49,6 +49,9 @@
 /* TXD1 to RXD3 have a PPFR bit of their own, at the line's position. */
 #define PPC_PPFR_OWN_MASK	GENMASK(17, 12)
 
+/* SSP pin reassignment: the SSP moves to GPIO 10 to 13. */
+#define PPC_PPAR_SPR		BIT(18)
+
 struct sa1100_ppc {
 	struct gpio_generic_chip chip;
 	void __iomem *ppfr;
@@ -130,6 +133,21 @@ static int sa1100_ppc_set_sleep_dir(struct device *dev, void __iomem *regs)
 	return 0;
 }
 
+/*
+ * Only set, never cleared: without the property a boot loader's choice
+ * stands. sa11x0_pm_enter() saves and restores PPAR around sleep.
+ */
+static void sa1100_ppc_set_ssp_pins(struct device *dev, void __iomem *regs)
+{
+	u32 ppar;
+
+	if (!device_property_read_bool(dev, "intel,ssp-pin-reassignment"))
+		return;
+
+	ppar = readl_relaxed(regs + PPC_PPAR);
+	writel_relaxed(ppar | PPC_PPAR_SPR, regs + PPC_PPAR);
+}
+
 static int sa1100_ppc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -164,6 +182,8 @@ static int sa1100_ppc_probe(struct platform_device *pdev)
 	ret = sa1100_ppc_set_sleep_dir(dev, regs);
 	if (ret)
 		return ret;
+
+	sa1100_ppc_set_ssp_pins(dev, regs);
 
 	config = (struct gpio_generic_chip_config) {
 		.dev = dev,
