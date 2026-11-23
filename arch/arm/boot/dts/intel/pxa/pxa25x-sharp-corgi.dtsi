@@ -342,12 +342,20 @@
 			linux,default-trigger = "battery-charging";
 		};
 
-		led-mail {
+		led_mail: led-mail {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_MAIL;
 			gpios = <&scoop 0 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "nand-disk";
 		};
+	};
+
+	/*
+	 * Power off is a reset after which the boot loader is expected to
+	 * halt (inferred). No restart signal is known for the SL-C700.
+	 */
+	reboot: reboot {
+		compatible = "sharp,corgi-reboot";
 	};
 
 	/*

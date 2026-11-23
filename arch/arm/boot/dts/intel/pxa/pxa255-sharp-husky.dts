@@ -21,6 +21,12 @@
 	interrupts-extended = <&gpio 16 IRQ_TYPE_EDGE_BOTH>;
 };
 
+/* The boot loader restarts only if the green LED is lit at the reset. */
+&reboot {
+	compatible = "sharp,shepherd-reboot";
+	leds = <&led_mail>;
+};
+
 /*
  * MAIN_BAT_LOW / battery cover (GPIO11) is a wake source on this model.
  * The vendor code suspended the system when the line fell as the cover
