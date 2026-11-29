@@ -30,6 +30,7 @@
 #include <linux/soc/pxa/cpu.h>
 #include <linux/soc/pxa/smemc.h>
 
+#include <asm/bug.h>
 #include <asm/mach/map.h>
 #include <asm/suspend.h>
 #include "irqs.h"
@@ -46,9 +47,9 @@
  * Various clock factors driven by the CCCR register.
  */
 
-static bool pxa25x_fault_abort;
-
 #ifdef CONFIG_PM
+
+static bool pxa25x_fault_abort;
 
 #define SAVE(x)		sleep_save[SLEEP_SAVE_##x] = x
 #define RESTORE(x)	x = sleep_save[SLEEP_SAVE_##x]
@@ -117,8 +118,88 @@ static void __init pxa25x_init_pm(void)
 {
 	pxa_cpu_pm_fns = &pxa25x_cpu_pm_fns;
 }
+
+#define PXA25X_ICMR	__REG(0x40d00004)
+
+/* CP7 register 4, the CPU core fault register */
+#define PSFS		(1 << 5)	/* Power Source Fault Status */
+
+static u32 pxa25x_read_core_fault(void)
+{
+	u32 cpar, tmp, val;
+
+	/*
+	 * The coprocessor access register gates every coprocessor but
+	 * CP14 and CP15, and the boot code only opens CP6 and CP13.
+	 * Each write is followed by CPWAIT before the change is relied on.
+	 */
+	asm volatile(
+		"mrc	p15, 0, %0, c15, c1, 0\n\t"
+		"orr	%1, %0, #(1 << 7)\n\t"
+		"mcr	p15, 0, %1, c15, c1, 0\n\t"
+		"mrc	p15, 0, %1, c15, c1, 0\n\t"
+		"mov	%1, %1\n\t"
+		"sub	pc, pc, #4\n\t"
+		"mrc	p7, 0, %2, c4, c0, 0\n\t"
+		"mcr	p15, 0, %0, c15, c1, 0\n\t"
+		"mrc	p15, 0, %1, c15, c1, 0\n\t"
+		"mov	%1, %1\n\t"
+		"sub	pc, pc, #4\n\t"
+		: "=&r" (cpar), "=&r" (tmp), "=&r" (val));
+
+	return val;
+}
+
+/*
+ * With PMCR.IDAE set, an assertion of nVDD_FAULT or nBATT_FAULT raises an
+ * imprecise data abort instead of putting the SoC into sleep. The abort
+ * means the main supply is failing, and the system must shut down at
+ * once so that the SoC stops drawing from it; the PXA255 developer's
+ * manual (sections 3.4.9.2 and 3.4.9.3) gives that job to this handler.
+ * PSSR.BFS and PSSR.VFS cannot tell the fault apart before sleep entry,
+ * so the manual has the handler check CP7 register 4 PSFS (section 2.2.1).
+ * It also rules out nested aborts and any return to normal execution, so
+ * the SoC enters sleep from here with PSPR cleared and wakes through a
+ * cold boot, not a resume. Nothing that a resume would need is saved and
+ * the suspend core is bypassed; ICMR is masked so that no pending
+ * interrupt holds off sleep entry.
+ */
+static int pxa25x_power_fault(unsigned long addr, unsigned int fsr,
+			      struct pt_regs *regs)
+{
+	unsigned long flags;
+
+	local_irq_save(flags);
+
+	if (!(pxa25x_read_core_fault() & PSFS)) {
+		local_irq_restore(flags);
+		return 1;
+	}
+
+	PXA25X_ICMR = 0;
+	RCSR = RCSR_HWR | RCSR_WDR | RCSR_SMR | RCSR_GPR;
+	PSPR = 0;
+	pxa25x_finish_suspend(PWRMODE_SLEEP);
+
+	return 0;
+}
+
+/*
+ * The handler needs the sleep entry code, which is only built with
+ * CONFIG_PM; without it PMCR.IDAE stays clear and the SoC enters sleep on
+ * a fault by itself.
+ */
+static void __init pxa25x_init_fault_abort(void)
+{
+	/* FSR 0b10110: imprecise external data abort on XScale */
+	hook_fault_code(16 + 6, pxa25x_power_fault, SIGBUS, BUS_OBJERR,
+			"imprecise external abort");
+	pxa25x_fault_abort = true;
+	PMCR = PMCR_IDAE;
+}
 #else
 static inline void pxa25x_init_pm(void) {}
+static inline void pxa25x_init_fault_abort(void) {}
 #endif
 
 /* PXA25x: supports wakeup from GPIO0..GPIO15 and RTC alarm
@@ -259,10 +340,8 @@ static void __init pxa25x_init_sleep_config(void)
 	np = of_find_compatible_node(NULL, NULL, "marvell,pxa250-pm");
 	if (np && of_property_read_bool(np, "marvell,stop-oscillator-in-sleep"))
 		PCFR |= PCFR_OPDE;
-	if (np && of_property_read_bool(np, "marvell,imprecise-abort-on-fault")) {
-		pxa25x_fault_abort = true;
-		PMCR = PMCR_IDAE;
-	}
+	if (np && of_property_read_bool(np, "marvell,imprecise-abort-on-fault"))
+		pxa25x_init_fault_abort();
 	of_node_put(np);
 }
 
