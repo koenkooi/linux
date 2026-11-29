@@ -611,17 +611,16 @@
 	};
 
 	/*
-	 * VBUS sense for the pxa25x_udc gadget controller, bound by
-	 * compatible string: phy-gpio-vbus-usb.c (USB_GPIO_VBUS) matches
-	 * "gpio-usb-b-connector" and reads "vbus-gpios", and the UDC finds
-	 * the transceiver it registers without a phandle.
+	 * VBUS sense for the pxa25x_udc gadget controller:
+	 * phy-gpio-vbus-usb.c (USB_GPIO_VBUS) matches "gpio-usb-b-connector"
+	 * and reads "vbus-gpios".
 	 *
 	 * The sense line is bit 10 of the ASIC2 GPIO bank (USB_DETECT_N),
 	 * active low. Its interrupt is the ASIC2 one of the same bit, which
 	 * the node does not need to list. The connector defers until ASIC2
 	 * has probed.
 	 */
-	connector {
+	usb_connector: connector {
 		compatible = "gpio-usb-b-connector", "usb-b-connector";
 		vbus-gpios = <&asic2 10 GPIO_ACTIVE_LOW>;
 	};
@@ -1084,6 +1083,11 @@
  */
 &pxa25x_udc {
 	pullup-gpios = <&gpio 20 GPIO_ACTIVE_HIGH>;
+	/*
+	 * By phandle, so that the UDC defers until the VBUS sense has
+	 * registered; the sense itself waits for ASIC2.
+	 */
+	usb-phy = <&usb_connector>;
 	status = "okay";
 };
 
