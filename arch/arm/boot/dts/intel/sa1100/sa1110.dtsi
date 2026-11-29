@@ -228,6 +228,21 @@
 		};
 
 		/*
+		 * The DRAM half of the memory controller. The boot loader has
+		 * already set it up for the SDRAM fitted; a board enables the
+		 * node only to describe that SDRAM's timing, which a change of
+		 * the core clock needs to recompute the registers from.
+		 */
+		dramc: memory-controller@a0000000 {
+			compatible = "intel,sa1110-dram-controller";
+			reg = <0xa0000000 0x10>,
+			      <0xa000001c 0x4>,
+			      <0xa0000020 0xc>;
+			reg-names = "mdcnfg", "mdrefr", "mdcas2";
+			status = "disabled";
+		};
+
+		/*
 		 * MSC0/MSC1/MSC2, the static memory half of the memory
 		 * controller, with one 16-bit timing half per chip select. The
 		 * three "reg" entries are separate because the registers are not
