@@ -46,6 +46,8 @@
  * Various clock factors driven by the CCCR register.
  */
 
+static bool pxa25x_fault_abort;
+
 #ifdef CONFIG_PM
 
 #define SAVE(x)		sleep_save[SLEEP_SAVE_##x] = x
@@ -70,6 +72,10 @@ static void pxa25x_cpu_pm_save(unsigned long *sleep_save)
 static void pxa25x_cpu_pm_restore(unsigned long *sleep_save)
 {
 	RESTORE(PSTR);
+
+	/* Sleep exit clears PMCR.IDAE. */
+	if (pxa25x_fault_abort)
+		PMCR = PMCR_IDAE;
 }
 
 static void pxa25x_cpu_pm_enter(suspend_state_t state)
@@ -253,6 +259,10 @@ static void __init pxa25x_init_sleep_config(void)
 	np = of_find_compatible_node(NULL, NULL, "marvell,pxa250-pm");
 	if (np && of_property_read_bool(np, "marvell,stop-oscillator-in-sleep"))
 		PCFR |= PCFR_OPDE;
+	if (np && of_property_read_bool(np, "marvell,imprecise-abort-on-fault")) {
+		pxa25x_fault_abort = true;
+		PMCR = PMCR_IDAE;
+	}
 	of_node_put(np);
 }
 
