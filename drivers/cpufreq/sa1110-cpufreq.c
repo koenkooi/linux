@@ -21,8 +21,11 @@
 #include <linux/kernel.h>
 #include <linux/limits.h>
 #include <linux/log2.h>
+#include <linux/math.h>
+#include <linux/math64.h>
 #include <linux/moduleparam.h>
 #include <linux/of.h>
+#include <linux/slab.h>
 #include <linux/types.h>
 
 #include <asm/cputype.h>
@@ -117,6 +120,8 @@ static struct sdram_params sdram_tbl[] __initdata = {
 };
 
 static struct sdram_params sdram_params;
+
+static struct cpufreq_frequency_table *sa1110_freq_table = sa11x0_freq_table;
 
 /*
  * Given a period in ns and frequency in khz, calculate the number of
@@ -307,7 +312,7 @@ static int sa1110_target(struct cpufreq_policy *policy, unsigned int ppcr)
 
 static int __init sa1110_cpu_init(struct cpufreq_policy *policy)
 {
-	cpufreq_generic_init(policy, sa11x0_freq_table, 0);
+	cpufreq_generic_init(policy, sa1110_freq_table, 0);
 	return 0;
 }
 
@@ -409,6 +414,75 @@ out:
 	return ret;
 }
 
+static bool __init sa1110_of_opp_listed(struct device_node *opp_table,
+					unsigned int khz)
+{
+	for_each_available_child_of_node_scoped(opp_table, opp) {
+		u64 hz;
+
+		if (of_property_read_u64(opp, "opp-hz", &hz))
+			continue;
+		/* The table rounds each PLL rate to 100 kHz. */
+		if (abs_diff(div_u64(hz, 1000), (u64)khz) < 100)
+			return true;
+	}
+
+	return false;
+}
+
+/*
+ * The PPCR table runs past 221.2 MHz, the highest core clock the SA-1110
+ * supports, and parts are rated lower still. A board that lists its
+ * operating points keeps only those, so that no governor can select a
+ * rate the part fitted is not rated for.
+ */
+static int __init sa1110_of_freq_table(void)
+{
+	struct cpufreq_frequency_table *table, *pos;
+	struct device_node *cpu, *opp_table;
+	unsigned int n = 0, valid = 0;
+	int ret = 0;
+
+	cpu = of_get_cpu_node(0, NULL);
+	if (!cpu)
+		return 0;
+
+	opp_table = of_parse_phandle(cpu, "operating-points-v2", 0);
+	of_node_put(cpu);
+	if (!opp_table)
+		return 0;
+
+	cpufreq_for_each_entry(pos, sa11x0_freq_table)
+		n++;
+
+	table = kmemdup_array(sa11x0_freq_table, n + 1, sizeof(*table),
+			      GFP_KERNEL);
+	if (!table) {
+		ret = -ENOMEM;
+		goto out;
+	}
+
+	cpufreq_for_each_entry(pos, table) {
+		if (sa1110_of_opp_listed(opp_table, pos->frequency))
+			valid++;
+		else
+			pos->frequency = CPUFREQ_ENTRY_INVALID;
+	}
+
+	if (!valid) {
+		pr_err("%pOF: no operating point the PLL can produce\n",
+		       opp_table);
+		kfree(table);
+		ret = -EINVAL;
+		goto out;
+	}
+
+	sa1110_freq_table = table;
+out:
+	of_node_put(opp_table);
+	return ret;
+}
+
 static char sdram_name[16];
 
 static int __init sa1110_clk_init(void)
@@ -444,6 +518,10 @@ found:
 		" twr: %d refresh: %d cas_latency: %d\n",
 		sdram->tck, sdram->trcd, sdram->trp,
 		sdram->twr, sdram->refresh, sdram->cas_latency);
+
+	ret = sa1110_of_freq_table();
+	if (ret)
+		return ret;
 
 	return cpufreq_register_driver(&sa1110_driver);
 }
