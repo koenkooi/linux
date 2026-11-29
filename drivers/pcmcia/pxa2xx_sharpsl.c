@@ -160,7 +160,7 @@ static int sharpsl_pcmcia_configure_socket(struct soc_pcmcia_socket *skt,
 		write_scoop_reg(scoop, SCOOP_MCR, nmcr);
 	if (cpr != ncpr) {
 		if (platform_scoop_config->power_ctrl)
-			platform_scoop_config->power_ctrl(scoop, ncpr , skt->nr);
+			platform_scoop_config->power_ctrl(scoop, ncpr, skt->nr);
 		else
 		        write_scoop_reg(scoop, SCOOP_CPR, ncpr);
 	}
