@@ -139,18 +139,16 @@
 
 	/*
 	 * GPIO3 (USB_DETECT_N) is vbus sensing for the pxa25x_udc gadget
-	 * controller, bound by compatible string rather than by phandle:
-	 * phy-gpio-vbus-usb.c (USB_GPIO_VBUS) matches "gpio-usb-b-connector"
-	 * and reads the "vbus-gpios" property. usb-conn-gpio.c matches the
-	 * same compatible but is an extcon/role-switch driver, which
-	 * pxa25x_udc cannot use: it calls devm_usb_get_phy() for the legacy
-	 * usb_phy that only phy-gpio-vbus-usb.c registers (USB_GPIO_VBUS
-	 * depends on !USB_CONN_GPIO). devm_usb_get_phy() finds the first
-	 * registered phy of the type globally, so no phandle is needed.
+	 * controller: phy-gpio-vbus-usb.c (USB_GPIO_VBUS) matches
+	 * "gpio-usb-b-connector" and reads the "vbus-gpios" property.
+	 * usb-conn-gpio.c matches the same compatible but is an
+	 * extcon/role-switch driver, which pxa25x_udc cannot use: it takes
+	 * the legacy usb_phy that only phy-gpio-vbus-usb.c registers
+	 * (USB_GPIO_VBUS depends on !USB_CONN_GPIO).
 	 *
 	 * The line is active low: it reads low when vbus is present.
 	 */
-	connector {
+	usb_connector: connector {
 		compatible = "gpio-usb-b-connector", "usb-b-connector";
 		vbus-gpios = <&gpio 3 GPIO_ACTIVE_LOW>;
 	};
@@ -486,6 +484,11 @@
  */
 &pxa25x_udc {
 	pullup-gpios = <&gpio 33 GPIO_ACTIVE_LOW>;
+	/*
+	 * By phandle, so that the UDC defers until the VBUS sense has
+	 * registered instead of probing without it.
+	 */
+	usb-phy = <&usb_connector>;
 	status = "okay";
 };
 
