@@ -40,6 +40,49 @@
 		reg = <0xc0000000 0x04000000>;
 	};
 
+	/*
+	 * The CCF rows of the SA-1110 PLL table up to 206.4 MHz, the rate the
+	 * boot loader runs the core at and the grade of the part fitted.
+	 * No core voltage is listed: the supply is fixed.
+	 */
+	cpu_opp_table: opp-table {
+		compatible = "operating-points-v2";
+
+		opp-58982400 {
+			opp-hz = /bits/ 64 <58982400>;
+		};
+		opp-73728000 {
+			opp-hz = /bits/ 64 <73728000>;
+		};
+		opp-88473600 {
+			opp-hz = /bits/ 64 <88473600>;
+		};
+		opp-103219200 {
+			opp-hz = /bits/ 64 <103219200>;
+		};
+		opp-117964800 {
+			opp-hz = /bits/ 64 <117964800>;
+		};
+		opp-132710400 {
+			opp-hz = /bits/ 64 <132710400>;
+		};
+		opp-147456000 {
+			opp-hz = /bits/ 64 <147456000>;
+		};
+		opp-162201600 {
+			opp-hz = /bits/ 64 <162201600>;
+		};
+		opp-176947200 {
+			opp-hz = /bits/ 64 <176947200>;
+		};
+		opp-191692800 {
+			opp-hz = /bits/ 64 <191692800>;
+		};
+		opp-206438400 {
+			opp-hz = /bits/ 64 <206438400>;
+		};
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -429,6 +472,34 @@
 		       "P26", "P27";
 		low-power-disable;
 	};
+};
+
+&{/cpus/cpu@0} {
+	operating-points-v2 = <&cpu_opp_table>;
+};
+
+/*
+ * The SDRAM part is not known. The timing is what the Sharp boot loader
+ * programs at a 206.4 MHz core clock, SDCLK1 at the full 103.2 MHz
+ * memory clock: MDCNFG 0xb464b465 (CAS latency 3, TRP 4 for five memory
+ * clocks of precharge, TWR 2, 15 row address bits of which two select
+ * the bank), MDCAS00 0xaaaaaa7f (four memory clocks from activate to
+ * CAS; 0xaaaaaa9f, three, after a resume from sleep) and MDREFR with
+ * DRI 25 (800 memory clocks, 7.75 us per row). Each time is the longest
+ * that gives the same count at 103.2 MHz, so a slower memory clock never
+ * gets less time than the boot loader allows; tCK is the longest period
+ * that still runs SDCLK1 undivided, and 8192 refresh cycles in 64 ms
+ * match both the 13 row address bits and that DRI.
+ */
+&dramc {
+	status = "okay";
+	intel,sdram-cas-latency = <3>;
+	intel,sdram-tck-ns = <9>;
+	intel,sdram-trcd-ns = <38>;
+	intel,sdram-trp-ns = <48>;
+	intel,sdram-twr-ns = <19>;
+	intel,sdram-refresh-period-ms = <64>;
+	intel,sdram-refresh-cycles = <8192>;
 };
 
 &lcdc {
