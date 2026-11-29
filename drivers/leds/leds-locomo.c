@@ -5,13 +5,27 @@
  * Copyright (C) 2005 John Lenz <lenz@cs.wisc.edu>
  */
 
+#include <linux/bitfield.h>
 #include <linux/leds.h>
+#include <linux/math.h>
+#include <linux/minmax.h>
 #include <linux/mfd/locomo.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+
+/*
+ * TOH and TOL count the on and off phases of the blinker. The SL-C860
+ * kernel from Sharp, whose LEDs are not on a LoCoMo, mimics the fast
+ * (2/2) and slow (7/7) LoCoMo settings in software with 250 ms and
+ * 880 ms phases, so one count is taken as 1/8 s.
+ */
+#define LOCOMO_LED_STEP_MS	125
+#define LOCOMO_LED_MAX_STEPS	FIELD_MAX(LOCOMO_LPT_TOH)
+/* Sharp's "normal" blink, used when the caller leaves the choice open. */
+#define LOCOMO_LED_DEFAULT_STEPS	4
 
 struct locomo_led {
 	struct led_classdev cdev;
@@ -25,6 +39,61 @@ static int locomo_led_set(struct led_classdev *cdev, enum led_brightness value)
 
 	return regmap_write(led->regmap, led->reg,
 			    value ? LOCOMO_LPT_TOFH : LOCOMO_LPT_TOFL);
+}
+
+/* Returns 0 when the blinker cannot get within half a count of @ms. */
+static unsigned int locomo_led_steps(unsigned long ms)
+{
+	unsigned long steps;
+
+	/* The clamp keeps the rounding from overflowing. */
+	steps = DIV_ROUND_CLOSEST(min(ms, (LOCOMO_LED_MAX_STEPS + 1UL) *
+					  LOCOMO_LED_STEP_MS),
+				  LOCOMO_LED_STEP_MS);
+
+	return steps <= LOCOMO_LED_MAX_STEPS ? steps : 0;
+}
+
+/*
+ * A rejected request makes the LED core fall back to its software
+ * blink timer.
+ */
+static int locomo_led_blink_set(struct led_classdev *cdev,
+				unsigned long *delay_on,
+				unsigned long *delay_off)
+{
+	struct locomo_led *led = container_of(cdev, struct locomo_led, cdev);
+	unsigned int on, off;
+	int ret;
+
+	if (!*delay_on && !*delay_off) {
+		on = LOCOMO_LED_DEFAULT_STEPS;
+		off = LOCOMO_LED_DEFAULT_STEPS;
+	} else {
+		on = locomo_led_steps(*delay_on);
+		off = locomo_led_steps(*delay_off);
+		if (!on || !off)
+			return -EINVAL;
+	}
+
+	/*
+	 * Sharp's drivers force the output off before loading new phase
+	 * counts; whether the blinker needs it is not known.
+	 */
+	ret = regmap_write(led->regmap, led->reg, LOCOMO_LPT_TOFL);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(led->regmap, led->reg,
+			   FIELD_PREP(LOCOMO_LPT_TOH, on) |
+			   FIELD_PREP(LOCOMO_LPT_TOL, off));
+	if (ret)
+		return ret;
+
+	*delay_on = on * LOCOMO_LED_STEP_MS;
+	*delay_off = off * LOCOMO_LED_STEP_MS;
+
+	return 0;
 }
 
 static int locomo_leds_probe(struct platform_device *pdev)
@@ -56,6 +125,7 @@ static int locomo_leds_probe(struct platform_device *pdev)
 		led->reg = regs[reg];
 		led->cdev.max_brightness = 1;
 		led->cdev.brightness_set_blocking = locomo_led_set;
+		led->cdev.blink_set = locomo_led_blink_set;
 
 		ret = devm_led_classdev_register_ext(dev, &led->cdev, &init_data);
 		if (ret)
