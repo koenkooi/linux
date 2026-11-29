@@ -11,14 +11,18 @@
  *
  * We ignore rev. A0 and B0 devices; I don't think they're worth supporting.
  *
- * The SDRAM type can be passed on the command line as cpu_sa1110.sdram=type
+ * The SDRAM type can be passed on the command line as cpu_sa1110.sdram=type,
+ * or its timing described by the devicetree DRAM controller node.
  */
 #include <linux/cpufreq.h>
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/limits.h>
+#include <linux/log2.h>
 #include <linux/moduleparam.h>
+#include <linux/of.h>
 #include <linux/types.h>
 
 #include <asm/cputype.h>
@@ -331,17 +335,98 @@ static struct sdram_params *sa1110_find_sdram(const char *name)
 	return NULL;
 }
 
+static int __init sa1110_of_read_u8(struct device_node *np, const char *prop,
+				    u_char *val)
+{
+	u32 v;
+	int ret;
+
+	ret = of_property_read_u32(np, prop, &v);
+	if (ret)
+		return ret;
+	if (!v || v > U8_MAX)
+		return -EINVAL;
+
+	*val = v;
+	return 0;
+}
+
+/*
+ * Returns -ENODEV when the devicetree has no enabled DRAM controller
+ * with SDRAM timing, so that the machine defaults still apply.
+ */
+static int __init sa1110_of_sdram(struct sdram_params *sdram)
+{
+	struct device_node *np;
+	u32 period_ms, cycles;
+	int ret;
+
+	np = of_find_compatible_node(NULL, NULL, "intel,sa1110-dram-controller");
+	if (!np)
+		return -ENODEV;
+
+	ret = -ENODEV;
+	if (!of_device_is_available(np) ||
+	    !of_property_present(np, "intel,sdram-cas-latency"))
+		goto out;
+
+	ret = sa1110_of_read_u8(np, "intel,sdram-cas-latency",
+				&sdram->cas_latency);
+	if (!ret && sdram->cas_latency > 3)
+		ret = -EINVAL;
+	if (!ret)
+		ret = sa1110_of_read_u8(np, "intel,sdram-tck-ns", &sdram->tck);
+	if (!ret)
+		ret = sa1110_of_read_u8(np, "intel,sdram-trcd-ns", &sdram->trcd);
+	if (!ret)
+		ret = sa1110_of_read_u8(np, "intel,sdram-trp-ns", &sdram->trp);
+	if (!ret)
+		ret = sa1110_of_read_u8(np, "intel,sdram-twr-ns", &sdram->twr);
+	if (!ret)
+		ret = of_property_read_u32(np, "intel,sdram-refresh-period-ms",
+					   &period_ms);
+	if (!ret)
+		ret = of_property_read_u32(np, "intel,sdram-refresh-cycles",
+					   &cycles);
+	if (ret)
+		goto invalid;
+
+	/* The refresh interval is computed as the period shifted by "rows". */
+	if (!period_ms || period_ms > U16_MAX / 1000 ||
+	    !is_power_of_2(cycles) || ilog2(cycles) > 16) {
+		ret = -EINVAL;
+		goto invalid;
+	}
+
+	sdram->refresh = period_ms * 1000;
+	sdram->rows = ilog2(cycles);
+	goto out;
+
+invalid:
+	pr_err("%pOF: invalid SDRAM timing: %d\n", np, ret);
+out:
+	of_node_put(np);
+	return ret;
+}
+
 static char sdram_name[16];
 
 static int __init sa1110_clk_init(void)
 {
-	struct sdram_params *sdram;
+	struct sdram_params *sdram = &sdram_params;
 	const char *name = sdram_name;
+	int ret;
 
 	if (!cpu_is_sa1110())
 		return -ENODEV;
 
 	if (!name[0]) {
+		ret = sa1110_of_sdram(sdram);
+		if (!ret)
+			goto found;
+		if (ret != -ENODEV)
+			return ret;
+
 		if (machine_is_assabet())
 			name = "TC59SM716-CL3";
 		if (machine_is_jornada720() || machine_is_h3600())
@@ -349,18 +434,18 @@ static int __init sa1110_clk_init(void)
 	}
 
 	sdram = sa1110_find_sdram(name);
-	if (sdram) {
-		printk(KERN_DEBUG "SDRAM: tck: %d trcd: %d trp: %d"
-			" twr: %d refresh: %d cas_latency: %d\n",
-			sdram->tck, sdram->trcd, sdram->trp,
-			sdram->twr, sdram->refresh, sdram->cas_latency);
+	if (!sdram)
+		return 0;
 
-		memcpy(&sdram_params, sdram, sizeof(sdram_params));
+	memcpy(&sdram_params, sdram, sizeof(sdram_params));
 
-		return cpufreq_register_driver(&sa1110_driver);
-	}
+found:
+	printk(KERN_DEBUG "SDRAM: tck: %d trcd: %d trp: %d"
+		" twr: %d refresh: %d cas_latency: %d\n",
+		sdram->tck, sdram->trcd, sdram->trp,
+		sdram->twr, sdram->refresh, sdram->cas_latency);
 
-	return 0;
+	return cpufreq_register_driver(&sa1110_driver);
 }
 
 module_param_string(sdram, sdram_name, sizeof(sdram_name), 0);
