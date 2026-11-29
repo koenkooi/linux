@@ -104,6 +104,8 @@
 #define PCFR_FP		(1 << 1)	/* Float PCMCIA controls */
 #define PCFR_OPDE	(1 << 0)	/* 3.6864 MHz oscillator power-down enable */
 
+#define PMCR_IDAE	(1 << 0)	/* Imprecise Data Abort Enable */
+
 #define RCSR_GPR	(1 << 3)	/* GPIO Reset */
 #define RCSR_SMR	(1 << 2)	/* Sleep Mode */
 #define RCSR_WDR	(1 << 1)	/* Watchdog Reset */
