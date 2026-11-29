@@ -47,7 +47,7 @@ config ASSABET_NEPONSET
 
 config SA1100_COLLIE
 	bool "Sharp Zaurus SL5500"
-	# FIXME: select ARM_SA11x0_CPUFREQ
+	select ARM_SA1110_CPUFREQ
 	select GPIO_SA1100_PPC
 	select MEMORY
 	select PINCTRL
