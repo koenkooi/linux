@@ -1089,4 +1089,5 @@
 
 &pm {
 	marvell,stop-oscillator-in-sleep;
+	marvell,imprecise-abort-on-fault;
 };
