@@ -3021,14 +3021,30 @@ static int w100_primary_plane_helper_atomic_check(struct drm_plane *plane,
 	struct drm_plane_state *new_plane_state = drm_atomic_get_new_plane_state(state, plane);
 	struct drm_crtc *new_crtc = new_plane_state->crtc;
 	struct drm_crtc_state *new_crtc_state = NULL;
+	struct drm_framebuffer *fb = new_plane_state->fb;
+	int ret;
 
 	if (new_crtc)
 		new_crtc_state = drm_atomic_get_new_crtc_state(state, new_crtc);
 
-	return drm_atomic_helper_check_plane_state(new_plane_state, new_crtc_state,
-						    DRM_PLANE_NO_SCALING,
-						    DRM_PLANE_NO_SCALING,
-						    false, false);
+	ret = drm_atomic_helper_check_plane_state(new_plane_state, new_crtc_state,
+						  DRM_PLANE_NO_SCALING,
+						  DRM_PLANE_NO_SCALING,
+						  false, false);
+	if (ret || !new_plane_state->visible)
+		return ret;
+
+	/*
+	 * The scanout starts at the base of video memory with a pitch of one
+	 * mode line, and the upload keeps the framebuffer layout, so only a
+	 * framebuffer at the source origin with that pitch shows correctly.
+	 * This also keeps the upload inside the graphics area.
+	 */
+	if (new_plane_state->src.x1 || new_plane_state->src.y1 ||
+	    fb->pitches[0] != new_crtc_state->mode.hdisplay * fb->format->cpp[0])
+		return -EINVAL;
+
+	return 0;
 }
 
 /*
