@@ -704,10 +704,9 @@
 	};
 
 	/*
-	 * VBUS sense for the pxa25x_udc gadget controller, bound by compatible
-	 * string: phy-gpio-vbus-usb.c (USB_GPIO_VBUS) matches
-	 * "gpio-usb-b-connector" and reads "vbus-gpios", and the UDC finds
-	 * the transceiver it registers without a phandle.
+	 * VBUS sense for the pxa25x_udc gadget controller:
+	 * phy-gpio-vbus-usb.c (USB_GPIO_VBUS) matches "gpio-usb-b-connector"
+	 * and reads "vbus-gpios".
 	 *
 	 * The sense line is SAMCOP GPA14, active high. SAMCOP has no GPIO
 	 * interrupt for GPA14, so the change comes from one of the chip's
@@ -715,7 +714,7 @@
 	 * on the PXA255 h51xx and h55xx, which this node describes, and
 	 * SAMCOP_IRQ_WAKEUP3 (24) on the PXA250 h54xx.
 	 */
-	connector {
+	usb_connector: connector {
 		compatible = "gpio-usb-b-connector", "usb-b-connector";
 		vbus-gpios = <&samcop 14 GPIO_ACTIVE_HIGH>;
 		interrupts-extended = <&samcop 19 IRQ_TYPE_EDGE_BOTH>;
@@ -828,5 +827,10 @@
  */
 &pxa25x_udc {
 	pullup-gpios = <&gpio 66 GPIO_ACTIVE_HIGH>;
+	/*
+	 * By phandle, so that the UDC defers until the VBUS sense has
+	 * registered; the sense itself waits for SAMCOP.
+	 */
+	usb-phy = <&usb_connector>;
 	status = "okay";
 };
