@@ -205,12 +205,12 @@ static struct pcmcia_low_level sharpsl_pcmcia_ops = {
 
 int pcmcia_collie_init(struct device *dev)
 {
-       int ret = -ENODEV;
+	int ret = -ENODEV;
 
-       if (machine_is_collie())
-               ret = sa11xx_drv_pcmcia_probe(dev, &sharpsl_pcmcia_ops, 0, 1);
+	if (machine_is_collie())
+		ret = sa11xx_drv_pcmcia_probe(dev, &sharpsl_pcmcia_ops, 0, 1);
 
-       return ret;
+	return ret;
 }
 
 #else
