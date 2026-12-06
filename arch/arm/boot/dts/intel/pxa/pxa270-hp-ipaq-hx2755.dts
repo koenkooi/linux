@@ -637,9 +637,10 @@
  * ROM runs SSP3 in SPI mode 3, 8-bit words, SCR 0x82 of the 13 MHz clock
  * (99237 Hz as a spi-pxa2xx rate), with chip select on GPIO83 as a plain
  * GPIO. The Windows Mobile 5 driver names the part AT77C104, which has
- * no binding or driver, so the sensor has no node. GPIO85, GPIO21 and
- * GPIO99 (sensor power in the hx2750 port) are driven by the ROM in roles
- * not yet understood.
+ * no binding or driver, so the sensor has no node. The 2003 SE driver
+ * holds GPIO21 high while the sensor is in use, probably its supply, and
+ * pulses GPIO85 high for 20 ms at start-up, probably its reset. GPIO99,
+ * sensor power in the hx2750 port, belongs to the battery driver.
  */
 &ssp3 {
 	pinctrl-names = "default";
