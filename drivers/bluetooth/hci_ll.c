@@ -64,6 +64,12 @@ enum hcill_states_e {
 	HCILL_AWAKE_TO_ASLEEP
 };
 
+struct ll_init_cmd {
+	u16 opcode;
+	u8 plen;
+	const u8 *param;
+};
+
 /**
  * struct ll_device_data - per-chip power-up parameters
  * @cts_timeout_ms: how long to wait for the chip to raise CTS after the
@@ -72,11 +78,16 @@ enum hcill_states_e {
  *	and redo setup, firmware download included, on every power-up
  * @broken_enhanced_setup: the controller advertises Enhanced Setup
  *	Synchronous Connection but fails SCO setup through it
+ * @init_cmds: vendor commands sent, without waiting for any reply, once
+ *	the controller raises CTS and before the init script
+ * @num_init_cmds: number of entries in @init_cmds
  */
 struct ll_device_data {
 	unsigned int cts_timeout_ms;
 	bool power_off_when_down;
 	bool broken_enhanced_setup;
+	const struct ll_init_cmd *init_cmds;
+	unsigned int num_init_cmds;
 };
 
 static const struct ll_device_data ll_default_data = {
@@ -718,6 +729,23 @@ static int ll_set_bdaddr(struct hci_dev *hdev, const bdaddr_t *bdaddr)
 	return PTR_ERR_OR_ZERO(skb);
 }
 
+static int ll_send_init_cmds(struct hci_dev *hdev,
+			     const struct ll_device_data *data)
+{
+	unsigned int i;
+	int err;
+
+	for (i = 0; i < data->num_init_cmds; i++) {
+		const struct ll_init_cmd *cmd = &data->init_cmds[i];
+
+		err = __hci_cmd_send(hdev, cmd->opcode, cmd->plen, cmd->param);
+		if (err)
+			return err;
+	}
+
+	return 0;
+}
+
 static int ll_shutdown(struct hci_dev *hdev)
 {
 	struct hci_uart *hu = hci_get_drvdata(hdev);
@@ -775,6 +803,10 @@ static int ll_setup(struct hci_uart *hu)
 		 * let it drop the remains.
 		 */
 		set_bit(LL_RX_DISCARD, &ll->rx_flags);
+
+		err = ll_send_init_cmds(hu->hdev, lldev->data);
+		if (err)
+			goto err_power_off;
 
 		err = download_firmware(lldev);
 		if (!err)
@@ -923,6 +955,25 @@ static void hci_ti_remove(struct serdev_device *serdev)
 	hci_uart_unregister_device(&lldev->hu);
 }
 
+static const u8 brf6150_fe16[] = {
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01,
+};
+
+static const u8 brf6150_ff1a[] = { 0x0e, 0x00 };
+static const u8 brf6150_ff1b[] = { 0x0e, 0x01 };
+
+/*
+ * The vendor's Windows Mobile power driver writes these after every
+ * power-on, before its stack runs the init script, and reads no reply.
+ * The init script does not carry them.
+ */
+static const struct ll_init_cmd brf6150_init_cmds[] = {
+	{ 0xfe16, sizeof(brf6150_fe16), brf6150_fe16 },
+	{ 0xff1a, sizeof(brf6150_ff1a), brf6150_ff1a },
+	{ 0xff1b, sizeof(brf6150_ff1b), brf6150_ff1b },
+};
+
 /*
  * The BRF6150 asserts CTS once its firmware is up, typically about 150 ms
  * after enable. Allow 600 ms in all, the settle time the vendor's Windows
@@ -931,6 +982,8 @@ static void hci_ti_remove(struct serdev_device *serdev)
 static const struct ll_device_data brf6150_data = {
 	.cts_timeout_ms = 500,
 	.power_off_when_down = true,
+	.init_cmds = brf6150_init_cmds,
+	.num_init_cmds = ARRAY_SIZE(brf6150_init_cmds),
 };
 
 static const struct ll_device_data wl183x_data = {
