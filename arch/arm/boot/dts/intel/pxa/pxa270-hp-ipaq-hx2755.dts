@@ -177,7 +177,7 @@
 	 * The WinCE PC Card driver switches one rail per socket whatever Vcc
 	 * and Vpp a card asks for and never samples VS1/VS2, so each socket
 	 * has a single fixed supply. 3.3 V is UNVERIFIED: the voltage is not
-	 * in that driver. Both supplies stay disabled with the pcmcia node.
+	 * in that driver.
 	 */
 	reg_cf0: regulator-cf0 {
 		compatible = "regulator-fixed";
@@ -188,7 +188,6 @@
 		regulator-max-microvolt = <3300000>;
 		gpio = <&gpio 17 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
-		status = "disabled";
 	};
 
 	/*
@@ -202,7 +201,6 @@
 		regulator-max-microvolt = <3300000>;
 		gpio = <&latch 0 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
-		status = "disabled";
 	};
 
 	/*
@@ -447,7 +445,6 @@
 		psktsel-gpios = <&gpio 104 GPIO_ACTIVE_HIGH>;
 		#address-cells = <1>;
 		#size-cells = <0>;
-		status = "disabled";
 
 		/* WinCE arms both edges of card detect as a wake source. */
 		socket@0 {
