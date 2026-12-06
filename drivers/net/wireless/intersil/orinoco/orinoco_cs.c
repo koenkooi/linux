@@ -304,6 +304,7 @@ static void orinoco_cs_remove(struct pcmcia_device *link)
 	 * first. free_orinocodev() issues the same calls again later,
 	 * which is harmless.
 	 */
+	cancel_work_sync(&priv->fw_work);
 	cancel_work_sync(&priv->reset_work);
 	cancel_work_sync(&priv->link_work);
 	cancel_work_sync(&priv->join_work);

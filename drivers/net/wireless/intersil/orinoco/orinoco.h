@@ -103,6 +103,8 @@ struct orinoco_private {
 	 * with no error timeout.
 	 */
 	struct mutex prism_fw_lock;
+	/* Automatic Prism firmware download after a resume lost it */
+	struct work_struct fw_work;
 
 	/* driver state */
 	int open;

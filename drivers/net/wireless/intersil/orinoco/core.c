@@ -2140,6 +2140,11 @@ int orinoco_init(struct orinoco_private *priv)
 	if (err)
 		goto out;
 
+	/* After the settings, so that they and the MAC address come from
+	 * the card's own firmware either way.
+	 */
+	orinoco_prism_fw_probe(priv);
+
 	err = orinoco_hw_allocate_fid(priv);
 	if (err) {
 		dev_err(dev, "Failed to allocate NIC buffer!\n");
@@ -2259,6 +2264,7 @@ struct orinoco_private
 	 */
 	priv->hw_unavailable = 1;
 	INIT_WORK(&priv->reset_work, orinoco_reset);
+	INIT_WORK(&priv->fw_work, orinoco_prism_fw_work);
 	INIT_WORK(&priv->link_work, orinoco_process_linkstatus);
 	INIT_WORK(&priv->join_work, orinoco_join_ap);
 
@@ -2372,6 +2378,7 @@ void free_orinocodev(struct orinoco_private *priv)
 	 * has detached the hardware), so a run that started earlier bails
 	 * out at its orinoco_lock(). Same for the other works.
 	 */
+	cancel_work_sync(&priv->fw_work);
 	cancel_work_sync(&priv->reset_work);
 	cancel_work_sync(&priv->link_work);
 	cancel_work_sync(&priv->join_work);

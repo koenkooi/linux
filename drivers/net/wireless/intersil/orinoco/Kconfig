@@ -40,15 +40,19 @@ config HERMES_PRISM_FWDL
 	select FW_LOADER
 	select CRC16
 	help
-	  Say Y to let an operator load an Intersil Prism Secondary/Station
-	  firmware image into the card's RAM at runtime, replacing the
-	  flash-resident firmware until the next hardware-level reset
-	  (power cycle, PCMCIA card/COR reset, or a suspend/resume that
-	  power-cycles the socket). The Hermes INIT command the driver
-	  issues afterwards is not such a reset and does not revert the
-	  download. The download is triggered only by writing "1" to
-	  /sys/class/net/wlanN/prism_download, never automatically at probe
-	  time.
+	  Say Y to load an Intersil Prism Secondary/Station firmware image
+	  into the card's RAM, replacing the flash-resident firmware until
+	  the next hardware-level reset (power cycle, PCMCIA socket reset,
+	  or a suspend/resume that power-cycles the socket). The Hermes INIT
+	  command the driver issues afterwards is not such a reset and does
+	  not revert the download.
+
+	  Writing "1" to /sys/class/net/wlanN/prism_download runs the
+	  download on demand. With the orinoco module parameter
+	  prism_fw_auto=1 it also runs when a card is inserted, and again
+	  after a resume that lost it, if the card's own firmware cannot do
+	  WPA2 and the image files below are installed. That is off by
+	  default.
 
 	  The image is requested as intersil/prism_sta_fw.hex. Images with
 	  PDA-plug records are personalized from the card's own PDA, which

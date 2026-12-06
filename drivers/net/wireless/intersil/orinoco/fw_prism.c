@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* fw_prism.c -- operator-triggered volatile (RAM-only) download of an
- * Intersil Prism Secondary/Station firmware image, gated on
- * FIRMWARE_TYPE_INTERSIL and triggered by a write to
- * /sys/class/net/wlanN/prism_download. Never runs automatically at
- * probe time.
+/* fw_prism.c -- volatile (RAM-only) download of an Intersil Prism
+ * Station firmware image, preceded by a RAM Primary image when the card's
+ * own Primary cannot run it. Gated on FIRMWARE_TYPE_INTERSIL. It runs at
+ * probe time and after a resume that lost the download when the card's
+ * firmware cannot do WPA2 and the image files are installed (module
+ * parameter prism_fw_auto), and on a write of 1 to
+ * /sys/class/net/wlanN/prism_download.
  *
  * Every hardware write in this file goes through hw->ops->init(),
  * ->program_init(), ->program() and ->program_end(), and
@@ -44,6 +46,11 @@
 #define PRISM_FW_PRI_NAME	"intersil/prism_pri_fw.hex"
 MODULE_FIRMWARE(PRISM_FW_NAME);
 MODULE_FIRMWARE(PRISM_FW_PRI_NAME);
+
+static bool prism_fw_auto;
+module_param(prism_fw_auto, bool, 0644);
+MODULE_PARM_DESC(prism_fw_auto,
+		 "Download the Prism RAM firmware at card insertion and after a resume that lost it, when the card's own firmware cannot do WPA2 and the image files are installed (default: off)");
 
 /* S-record sentinel addresses inside the S3 stream. The program-mode
  * entry point is taken from the S7 termination record's address field,
@@ -913,25 +920,34 @@ static bool prism_fw_check_image(struct orinoco_private *priv,
 enum prism_pri_check {
 	PRISM_PRI_OK,
 	PRISM_PRI_NEED_NEWER,
+	PRISM_PRI_UNKNOWN,
 };
 
 /* Does the Primary firmware now running on the card supply the PRI
  * interface range the Station image needs? The two ranges must overlap;
  * a Station image started on a Primary that does not supply its range
- * leaves the card unresponsive. Unknown on either side is a warning, not
- * a refusal.
+ * leaves the card unresponsive. Unknown on either side is a warning when
+ * an operator asked for the download and a refusal (PRISM_PRI_UNKNOWN)
+ * for an automatic one.
  */
 static enum prism_pri_check prism_fw_check_station_pri(struct orinoco_private *priv,
-						       const struct prism_fw_image *sta)
+						       const struct prism_fw_image *sta,
+						       bool automatic)
 {
 	struct device *dev = priv->dev;
 
-	if (!sta->have_req_pri) {
-		dev_warn(dev, "prism_download: station image declares no PRI interface requirement; proceeding without a compatibility check\n");
-		return PRISM_PRI_OK;
-	}
-	if (!priv->has_pri_range) {
-		dev_warn(dev, "prism_download: the card's PRI supplier range could not be read; proceeding without a compatibility check\n");
+	if (!sta->have_req_pri || !priv->has_pri_range) {
+		if (automatic) {
+			dev_info(dev, "prism_download: %s, so no automatic download\n",
+				 !sta->have_req_pri ?
+				 "the station image declares no PRI interface requirement" :
+				 "the card's PRI supplier range could not be read");
+			return PRISM_PRI_UNKNOWN;
+		}
+		dev_warn(dev, "prism_download: %s; proceeding without a compatibility check\n",
+			 !sta->have_req_pri ?
+			 "station image declares no PRI interface requirement" :
+			 "the card's PRI supplier range could not be read");
 		return PRISM_PRI_OK;
 	}
 
@@ -975,16 +991,24 @@ static bool prism_fw_check_primary_supplies(struct device *dev,
 	return true;
 }
 
-/* Read, parse and coalesce one image. Nothing here touches the card. */
+/* Read, parse and coalesce one image. Nothing here touches the card. For
+ * an automatic download a missing file is the normal case (the images
+ * are not shipped) and returns -ENOENT without a warning.
+ */
 static int prism_fw_load(struct device *dev, const char *name,
-			 struct prism_fw_image *img)
+			 struct prism_fw_image *img, bool automatic)
 {
 	const struct firmware *fw;
 	int err;
 
 	dev_info(dev, "prism_download: requesting firmware \"%s\"\n", name);
-	err = request_firmware(&fw, name, dev);
+	if (automatic)
+		err = firmware_request_nowarn(&fw, name, dev);
+	else
+		err = request_firmware(&fw, name, dev);
 	if (err) {
+		if (automatic && err == -ENOENT)
+			return err;
 		dev_err(dev, "prism_download: request_firmware(\"%s\") failed: %d\n",
 			name, err);
 		return err;
@@ -1255,30 +1279,45 @@ static void prism_fw_pair_free(struct prism_fw_pair *fw)
 	prism_fw_free(&fw->pri);
 }
 
+static void prism_fw_auto_missing(struct orinoco_private *priv)
+{
+	dev_info(priv->dev, "prism_download: no %s installed; staying on the card's own firmware (%s)\n",
+		 PRISM_FW_NAME, priv_to_wiphy(priv)->fw_version);
+}
+
 /* The Station image says which PRI interface range it needs; if the
  * Primary the card is running does not supply it, a RAM Primary that
  * does (PRISM_FW_PRI_NAME) goes first. An incompatible pairing with no
  * Primary available is refused here, before the card is touched.
  */
 static int prism_fw_select(struct orinoco_private *priv,
-			   struct prism_fw_pair *fw)
+			   struct prism_fw_pair *fw, bool automatic)
 {
 	struct device *dev = priv->dev;
 	int err;
 
-	err = prism_fw_load(dev, PRISM_FW_NAME, &fw->sta);
-	if (err)
+	err = prism_fw_load(dev, PRISM_FW_NAME, &fw->sta, automatic);
+	if (err) {
+		if (automatic && err == -ENOENT)
+			prism_fw_auto_missing(priv);
 		return err;
+	}
 
 	if (!prism_fw_check_image(priv, &fw->sta, PRISM_FW_COMPONENT_STA, "station"))
 		return -EINVAL;
 
-	if (prism_fw_check_station_pri(priv, &fw->sta) != PRISM_PRI_NEED_NEWER)
+	switch (prism_fw_check_station_pri(priv, &fw->sta, automatic)) {
+	case PRISM_PRI_OK:
 		return 0;
+	case PRISM_PRI_UNKNOWN:
+		return -EINVAL;
+	case PRISM_PRI_NEED_NEWER:
+		break;
+	}
 
 	dev_info(dev, "prism_download: a RAM Primary is needed first; requesting \"%s\"\n",
 		 PRISM_FW_PRI_NAME);
-	err = prism_fw_load(dev, PRISM_FW_PRI_NAME, &fw->pri);
+	err = prism_fw_load(dev, PRISM_FW_PRI_NAME, &fw->pri, automatic);
 	if (err) {
 		dev_err(dev, "prism_download: refusing: the card's Primary supplies PRI [%u,%u] and the station image needs [%u,%u]; provide a RAM Primary that supplies it as /lib/firmware/%s\n",
 			priv->pri_range_bottom, priv->pri_range_top,
@@ -1300,8 +1339,8 @@ static int prism_fw_select(struct orinoco_private *priv,
  * reset that undoes genesis mode is meant to start it again from its
  * flash firmware. The bus glue's hard reset cannot be used: it bounces
  * the socket through the PCMCIA suspend/resume callbacks, which take the
- * device lock, and remove holds that lock while it waits for this
- * download to finish.
+ * device lock, which probe holds and remove holds while it waits for
+ * this download to finish.
  */
 static void prism_fw_restore_flash(struct orinoco_private *priv)
 {
@@ -1379,9 +1418,11 @@ fail:
 }
 
 /* One trigger, one or two images: select them, quiesce the interface,
- * install them and bring the interface back.
+ * install them and bring the interface back. An automatic download does
+ * nothing when the running firmware can already do WPA2.
  */
-static int orinoco_download_intersil(struct orinoco_private *priv)
+static int orinoco_download_intersil(struct orinoco_private *priv,
+				     bool automatic)
 {
 	struct device *dev = priv->dev;
 	struct prism_fw_pair fw = {};
@@ -1390,10 +1431,16 @@ static int orinoco_download_intersil(struct orinoco_private *priv)
 	if (priv->firmware_type != FIRMWARE_TYPE_INTERSIL)
 		return -EOPNOTSUPP;
 
-	if (!mutex_trylock(&priv->prism_fw_lock))
+	if (automatic)
+		mutex_lock(&priv->prism_fw_lock);
+	else if (!mutex_trylock(&priv->prism_fw_lock))
 		return -EBUSY;
 
-	err = prism_fw_select(priv, &fw);
+	err = 0;
+	if (automatic && priv->has_wpa)
+		goto out;
+
+	err = prism_fw_select(priv, &fw, automatic);
 	if (err)
 		goto out;
 
@@ -1424,6 +1471,55 @@ out:
 	prism_fw_pair_free(&fw);
 	mutex_unlock(&priv->prism_fw_lock);
 	return err;
+}
+
+/**
+ * orinoco_prism_fw_probe - download the RAM firmware during probe
+ * @priv: the card, initialised but not yet registered
+ *
+ * Called from orinoco_init() once the card settings, the MAC address
+ * among them, have been read from the card's own firmware, while
+ * hw_unavailable is still set and no net_device exists. Doing it here
+ * rather than after registration means userspace never sees the
+ * interface on a firmware it is about to lose. Returns nothing: on any
+ * failure the card stays on, or is reset back to, its own firmware.
+ */
+void orinoco_prism_fw_probe(struct orinoco_private *priv)
+{
+	struct prism_fw_pair fw = {};
+	int err;
+
+	if (!prism_fw_auto || priv->firmware_type != FIRMWARE_TYPE_INTERSIL ||
+	    priv->has_wpa)
+		return;
+
+	mutex_lock(&priv->prism_fw_lock);
+
+	err = prism_fw_select(priv, &fw, true);
+	if (err)
+		goto out;
+
+	dev_info(priv->dev, "prism_download: %s cannot do WPA2; downloading the RAM firmware\n",
+		 priv_to_wiphy(priv)->fw_version);
+	prism_fw_install(priv, &fw);
+
+out:
+	prism_fw_pair_free(&fw);
+	mutex_unlock(&priv->prism_fw_lock);
+}
+
+/* Freezable: a system suspend waits for a running download. */
+void orinoco_prism_fw_work(struct work_struct *work)
+{
+	struct orinoco_private *priv =
+		container_of(work, struct orinoco_private, fw_work);
+	unsigned long flags;
+
+	if (orinoco_lock(priv, &flags) != 0)
+		return;
+	orinoco_unlock(priv, &flags);
+
+	orinoco_download_intersil(priv, true);
 }
 
 /**
@@ -1470,12 +1566,15 @@ void orinoco_prism_fw_resume(struct orinoco_private *priv)
 		priv->has_wpa = 0;
 		dev_warn(priv->dev, "prism_download: cannot identify the firmware after resume (%d); treating the download as lost\n",
 			 err);
-		return;
+	} else {
+		dev_info(priv->dev, "prism_download: the card came back on %s instead of the downloaded %s\n",
+			 fw_name, wiphy->fw_version);
+		strscpy(wiphy->fw_version, fw_name);
 	}
 
-	dev_info(priv->dev, "prism_download: the card came back on %s instead of the downloaded %s\n",
-		 fw_name, wiphy->fw_version);
-	strscpy(wiphy->fw_version, fw_name);
+	/* Runs once the caller's orinoco_up() has made the card available */
+	if (prism_fw_auto)
+		queue_work(system_freezable_wq, &priv->fw_work);
 }
 EXPORT_SYMBOL(orinoco_prism_fw_resume);
 
@@ -1495,7 +1594,7 @@ static ssize_t prism_download_store(struct device *dev,
 	if (!sysfs_streq(buf, "1"))
 		return -EINVAL;
 
-	err = orinoco_download_intersil(priv);
+	err = orinoco_download_intersil(priv, false);
 
 	return err ? err : count;
 }
