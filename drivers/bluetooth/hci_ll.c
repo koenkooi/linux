@@ -36,6 +36,7 @@
 #include <linux/skbuff.h>
 #include <linux/ti_wilink_st.h>
 #include <linux/clk.h>
+#include <linux/completion.h>
 
 #include <net/bluetooth/bluetooth.h>
 #include <net/bluetooth/hci_core.h>
@@ -77,6 +78,8 @@ struct ll_struct {
 	spinlock_t hcill_lock;		/* HCILL state lock	*/
 	unsigned long hcill_state;	/* HCILL power state	*/
 	struct sk_buff_head tx_wait_q;	/* HCILL wait queue	*/
+	u8 script_evt;			/* event a script step awaits */
+	struct completion script_evt_done;
 };
 
 /*
@@ -122,6 +125,7 @@ static int ll_open(struct hci_uart *hu)
 	skb_queue_head_init(&ll->txq);
 	skb_queue_head_init(&ll->tx_wait_q);
 	spin_lock_init(&ll->hcill_lock);
+	init_completion(&ll->script_evt_done);
 
 	ll->hcill_state = HCILL_AWAKE;
 
@@ -412,10 +416,31 @@ static int ll_recv_frame(struct hci_dev *hdev, struct sk_buff *skb)
 	.lsize = 0, \
 	.maxlen = 0
 
+/*
+ * An init script step may be answered by an event that is not a command
+ * reply, such as Hardware Error, which the core would act on by resetting
+ * the controller. Hand the one the script awaits to the download instead.
+ */
+static int ll_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
+{
+	struct hci_uart *hu = hci_get_drvdata(hdev);
+	struct ll_struct *ll = hu->priv;
+	struct hci_event_hdr *hdr = (void *)skb->data;
+	u8 evt = READ_ONCE(ll->script_evt);
+
+	if (!evt || hdr->evt != evt)
+		return hci_recv_frame(hdev, skb);
+
+	WRITE_ONCE(ll->script_evt, 0);
+	complete(&ll->script_evt_done);
+	kfree_skb(skb);
+	return 0;
+}
+
 static const struct h4_recv_pkt ll_recv_pkts[] = {
 	{ H4_RECV_ACL,       .recv = hci_recv_frame },
 	{ H4_RECV_SCO,       .recv = hci_recv_frame },
-	{ H4_RECV_EVENT,     .recv = hci_recv_frame },
+	{ H4_RECV_EVENT,     .recv = ll_recv_event  },
 	{ LL_RECV_SLEEP_IND, .recv = ll_recv_frame  },
 	{ LL_RECV_SLEEP_ACK, .recv = ll_recv_frame  },
 	{ LL_RECV_WAKE_IND,  .recv = ll_recv_frame  },
@@ -484,8 +509,58 @@ out:
 	return err ? err : version;
 }
 
+static u8 script_wait_event(const unsigned char *ptr, int len, u32 *msec)
+{
+	const struct bts_action *action = (const void *)ptr;
+	const struct bts_action_wait *wait;
+	int skip = sizeof(*action) + action->size;
+
+	if (len < skip + (int)(sizeof(*action) + sizeof(*wait) + 2))
+		return 0;
+
+	action = (const void *)(ptr + skip);
+	if (action->type != ACTION_WAIT_EVENT ||
+	    action->size < sizeof(*wait) + 2)
+		return 0;
+
+	wait = (const void *)action->data;
+	if (wait->size < 2 || wait->data[0] != HCI_EVENT_PKT ||
+	    wait->data[1] == HCI_EV_CMD_COMPLETE ||
+	    wait->data[1] == HCI_EV_CMD_STATUS)
+		return 0;
+
+	*msec = wait->msec;
+	return wait->data[1];
+}
+
+static int send_command_wait_event(struct ll_device *lldev,
+				   struct hci_command *cmd, u8 evt, u32 msec)
+{
+	struct hci_dev *hdev = lldev->hu.hdev;
+	struct ll_struct *ll = lldev->hu.priv;
+	int err;
+
+	reinit_completion(&ll->script_evt_done);
+	WRITE_ONCE(ll->script_evt, evt);
+
+	err = __hci_cmd_send(hdev, cmd->opcode, cmd->plen, &cmd->speed);
+	if (!err &&
+	    !wait_for_completion_timeout(&ll->script_evt_done,
+					 msec ? msecs_to_jiffies(msec) :
+						HCI_INIT_TIMEOUT))
+		err = -ETIMEDOUT;
+
+	WRITE_ONCE(ll->script_evt, 0);
+
+	if (err)
+		bt_dev_err(hdev, "command 0x%4.4x: no event 0x%2.2x (%d)",
+			   cmd->opcode, evt, err);
+	return err;
+}
+
 static int send_command_from_firmware(struct ll_device *lldev,
-				      struct hci_command *cmd)
+				      struct hci_command *cmd,
+				      u8 wait_evt, u32 wait_msec)
 {
 	struct sk_buff *skb;
 
@@ -499,6 +574,9 @@ static int send_command_from_firmware(struct ll_device *lldev,
 	}
 	if (cmd->prefix != 1)
 		bt_dev_dbg(lldev->hu.hdev, "command type %d", cmd->prefix);
+
+	if (wait_evt)
+		return send_command_wait_event(lldev, cmd, wait_evt, wait_msec);
 
 	skb = __hci_cmd_sync(lldev->hu.hdev, cmd->opcode, cmd->plen,
 			     &cmd->speed, HCI_INIT_TIMEOUT);
@@ -523,6 +601,8 @@ static int download_firmware(struct ll_device *lldev)
 	unsigned char bts_scr_name[40];	/* 40 char long bts scr name? */
 	const struct firmware *fw;
 	struct hci_command *cmd;
+	u32 wait_msec = 0;
+	u8 wait_evt;
 
 	version = read_local_version(lldev->hu.hdev);
 	if (version < 0)
@@ -565,7 +645,9 @@ static int download_firmware(struct ll_device *lldev)
 		case ACTION_SEND_COMMAND:	/* action send */
 			bt_dev_dbg(lldev->hu.hdev, "S");
 			cmd = (struct hci_command *)action_ptr;
-			err = send_command_from_firmware(lldev, cmd);
+			wait_evt = script_wait_event(ptr, len, &wait_msec);
+			err = send_command_from_firmware(lldev, cmd, wait_evt,
+							 wait_msec);
 			if (err)
 				goto out_rel_fw;
 			break;
