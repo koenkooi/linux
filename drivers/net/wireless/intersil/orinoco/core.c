@@ -1862,10 +1862,10 @@ void orinoco_reset(struct work_struct *work)
 	 * reverts it to the flash image, which cannot do what the
 	 * connection needs; INIT alone restarts the running one.
 	 */
-	if (priv->hard_reset && !priv->fw_ram) {
-		err = (*priv->hard_reset)(priv);
+	if (priv->boot_reset && !priv->fw_ram) {
+		err = priv->boot_reset(priv);
 		if (err) {
-			netdev_err(dev, "%s: Error %d performing hard reset\n",
+			netdev_err(dev, "%s: Error %d resetting the card\n",
 				   __func__, err);
 			goto disable;
 		}
@@ -2226,7 +2226,6 @@ static const struct ethtool_ops orinoco_ethtool_ops = {
 struct orinoco_private
 *alloc_orinocodev(int sizeof_card,
 		  struct device *device,
-		  int (*hard_reset)(struct orinoco_private *),
 		  int (*stop_fw)(struct orinoco_private *, int))
 {
 	struct orinoco_private *priv;
@@ -2252,7 +2251,6 @@ struct orinoco_private
 	orinoco_wiphy_init(wiphy);
 
 	/* Set up default callbacks */
-	priv->hard_reset = hard_reset;
 	priv->stop_fw = stop_fw;
 
 	spin_lock_init(&priv->lock);
