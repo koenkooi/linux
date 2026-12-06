@@ -174,11 +174,10 @@
 	};
 
 	/*
-	 * The PC Card driver switches one rail per socket whatever Vcc and
-	 * Vpp a card asks for and never samples VS1/VS2, so each socket has
-	 * a single fixed supply. 3.3 V is UNVERIFIED: the voltage is not in
-	 * the driver. Both supplies stay disabled with the pcmcia node, which
-	 * has no driver to switch them.
+	 * The WinCE PC Card driver switches one rail per socket whatever Vcc
+	 * and Vpp a card asks for and never samples VS1/VS2, so each socket
+	 * has a single fixed supply. 3.3 V is UNVERIFIED: the voltage is not
+	 * in that driver. Both supplies stay disabled with the pcmcia node.
 	 */
 	reg_cf0: regulator-cf0 {
 		compatible = "regulator-fixed";
@@ -435,17 +434,17 @@
 	 * power is applied and clears it 100 ms later, so reset is taken as
 	 * active high (inferred).
 	 *
-	 * With socket 1 populated, WinCE holds PSKTSEL (GPIO104) low as a
+	 * With socket 1 powered, WinCE holds PSKTSEL (GPIO104) low as a
 	 * GPIO while it powers socket 0, then returns it to the PC Card
-	 * controller; a socket driver has to do the same.
-	 *
-	 * No binding or driver for this compatible exists yet, so the node
-	 * stays disabled.
+	 * controller; the "gpio" pin state is that GPIO mux.
 	 */
 	pcmcia {
 		compatible = "hp,ipaq-hx2755-pcmcia";
-		pinctrl-names = "default";
-		pinctrl-0 = <&pcmcia_pins>;
+		clocks = <&clks CLK_MEMC>;
+		pinctrl-names = "default", "gpio";
+		pinctrl-0 = <&pcmcia_pins &pcmcia_psktsel_pins>;
+		pinctrl-1 = <&pcmcia_pins &pcmcia_psktsel_gpio_pins>;
+		psktsel-gpios = <&gpio 104 GPIO_ACTIVE_HIGH>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 		status = "disabled";
@@ -462,6 +461,7 @@
 
 		socket@1 {
 			reg = <1>;
+			non-removable;
 			ready-gpios = <&gpio 54 GPIO_ACTIVE_HIGH>;
 			reset-gpios = <&latch 8 GPIO_ACTIVE_HIGH>;
 			vcc-supply = <&reg_cf1>;
@@ -1109,11 +1109,6 @@
 			function = "nPCE<1>";
 		};
 
-		pcmcia-psktsel-pins {
-			groups = "P104";
-			function = "PSKTSEL";
-		};
-
 		pcmcia-pce2-pins {
 			groups = "P105";
 			function = "nPCE<2>";
@@ -1123,5 +1118,15 @@
 			groups = "P11", "P13", "P54";
 			function = "gpio_in";
 		};
+	};
+
+	pcmcia_psktsel_pins: pcmcia-psktsel-pins {
+		groups = "P104";
+		function = "PSKTSEL";
+	};
+
+	pcmcia_psktsel_gpio_pins: pcmcia-psktsel-gpio-pins {
+		groups = "P104";
+		function = "gpio_out";
 	};
 };
