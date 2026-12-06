@@ -373,10 +373,11 @@
 	};
 
 	/*
-	 * AC present on GPIO14, low when plugged. The charge-enable and
-	 * current-select candidates (GPIO22, GPIO107) are not described
-	 * until their polarity is confirmed: gpio-charger drives them at
-	 * probe.
+	 * AC present on GPIO14, low when plugged. GPIO22 low enables charging
+	 * from AC and USB alike; WinCE drives it high on battery and once the
+	 * gauge reports the battery full. GPIO107 follows the USB charge
+	 * mode, but the current it selects is unknown, so it is not
+	 * described.
 	 */
 	charger_ac: charger-ac {
 		compatible = "gpio-charger";
@@ -384,6 +385,7 @@
 		pinctrl-0 = <&ac_pins>;
 		charger-type = "mains";
 		gpios = <&gpio 14 GPIO_ACTIVE_LOW>;
+		charge-enable-gpios = <&gpio 22 GPIO_ACTIVE_LOW>;
 	};
 
 	/*
@@ -614,9 +616,10 @@
 };
 
 /*
- * The power I2C bus carries a device at 7-bit address 0x20 that the ROM
- * writes from an OEMIoControl path. It is unidentified, so the bus is
- * left disabled and no vcc_core regulator is described.
+ * The Windows Mobile 2003 SE kernel writes a device at 7-bit address 0x20
+ * on the power I2C bus; the Windows Mobile 5 kernel never uses that bus.
+ * The device is unidentified, so the bus is left disabled and no vcc_core
+ * regulator is described.
  */
 
 /*
@@ -859,8 +862,16 @@
 	};
 
 	ac_pins: ac-pins {
-		groups = "P14";
-		function = "gpio_in";
+		ac-detect-pins {
+			groups = "P14";
+			function = "gpio_in";
+		};
+
+		charge-enable-pins {
+			groups = "P22";
+			function = "gpio_out";
+			low-power-disable;
+		};
 	};
 
 	mmc_pins: mmc-pins {
