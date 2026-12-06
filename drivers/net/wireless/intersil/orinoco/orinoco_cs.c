@@ -28,36 +28,12 @@
  */
 struct orinoco_pccard {
 	struct pcmcia_device	*p_dev;
-
-	/* pcmcia_reset_card() bounces the socket through the PCMCIA
-	 * layer's suspend/resume callbacks; this flag keeps
-	 * orinoco_cs_suspend()/_resume() from stacking a full down/up
-	 * cycle on top of a hard reset already in progress.
-	 */
-	unsigned long hard_reset_in_progress;
 };
 
-static int orinoco_cs_hard_reset(struct orinoco_private *priv)
-{
-	struct orinoco_pccard *card = priv->card;
-	struct pcmcia_device *link = card->p_dev;
-	int err;
-
-	/* We need atomic ops here, because we're not holding the lock */
-	set_bit(0, &card->hard_reset_in_progress);
-
-	err = pcmcia_reset_card(link->socket);
-	if (!err)
-		msleep(100);
-
-	clear_bit(0, &card->hard_reset_in_progress);
-
-	return err;
-}
-
 /* The two card resets a genesis-mode (RAM Primary) download uses. Both
- * are COR/CCSR writes through the attribute window and neither reverts
- * anything but the card's own CPU state.
+ * are COR/CCSR writes through the attribute window, not a socket reset;
+ * orinoco_cs_boot_reset() says what a COR soft reset can do to the other
+ * configuration registers.
  */
 static int orinoco_cs_cor_sreset(struct orinoco_private *priv)
 {
@@ -116,14 +92,45 @@ static int orinoco_cs_genesis_reset(struct orinoco_private *priv, u8 hcr)
 /* A genesis-mode download leaves a run HCR (0x07 or 0x17) in CCSR, which
  * a COR soft reset alone does not change. Hold the soft reset across a
  * write of 0, the CCSR value after power-up and the one
- * pcmcia_enable_device() writes for this driver on a card that declares
- * the register, so the card restarts the way it does after insertion.
+ * pcmcia_enable_device() writes for this driver, so the card restarts
+ * the way it does after insertion. CCSR is written whether or not the
+ * CIS declares it, as the genesis download itself does.
+ *
+ * A COR soft reset stands for the RESET signal, which also returns the
+ * other configuration registers to their power-up values. Put back the
+ * ones the CIS declares, with the values pcmcia_enable_device() wrote,
+ * or a card with I/O base registers stops decoding the window the
+ * socket maps.
+ *
+ * pcmcia_reset_card() is not used, here or for the reset work: it calls
+ * back into orinoco_cs_suspend()/_resume() under the device lock, which
+ * orinoco_cs_remove() holds while it waits for the reset work to finish.
  */
 static int orinoco_cs_boot_reset(struct orinoco_private *priv)
 {
+	struct orinoco_pccard *card = priv->card;
+	struct pcmcia_device *link = card->p_dev;
+	resource_size_t start = link->resource[0]->start;
 	int err;
 
 	err = orinoco_cs_genesis_reset(priv, 0);
+	if (!err && (link->config_regs & PRESENT_COPY))
+		err = pcmcia_write_config_byte(link, CISREG_SCR, 0);
+	if (!err && (link->config_regs & PRESENT_PIN_REPLACE))
+		err = pcmcia_write_config_byte(link, CISREG_PRR, 0);
+	if (!err && (link->config_regs & PRESENT_EXT_STATUS))
+		err = pcmcia_write_config_byte(link, CISREG_ESR, 0);
+	if (!err && (link->config_regs & PRESENT_IOBASE_0)) {
+		err = pcmcia_write_config_byte(link, CISREG_IOBASE_0,
+					       start & 0xff);
+		if (!err)
+			err = pcmcia_write_config_byte(link, CISREG_IOBASE_1,
+						       (start >> 8) & 0xff);
+	}
+	if (!err && (link->config_regs & PRESENT_IOSIZE))
+		err = pcmcia_write_config_byte(link, CISREG_IOSIZE,
+					       resource_size(link->resource[0]) +
+					       resource_size(link->resource[1]) - 1);
 	if (!err)
 		msleep(100);
 	return err;
@@ -175,8 +182,7 @@ static int orinoco_cs_probe(struct pcmcia_device *link)
 	void __iomem *io_addr;
 	int ret;
 
-	priv = alloc_orinocodev(sizeof(*card), &link->dev,
-				orinoco_cs_hard_reset, NULL);
+	priv = alloc_orinocodev(sizeof(*card), &link->dev, NULL);
 	if (!priv)
 		return -ENOMEM;
 	card = priv->card;
@@ -340,14 +346,6 @@ static void orinoco_cs_remove(struct pcmcia_device *link)
 static int orinoco_cs_suspend(struct pcmcia_device *link)
 {
 	struct orinoco_private *priv = link->priv;
-	struct orinoco_pccard *card = priv->card;
-
-	/* A hard reset bounces the socket through suspend/resume; doubling
-	 * it with a full down/up cycle is both pointless and racy against
-	 * the reset work that triggered it (see struct orinoco_pccard).
-	 */
-	if (test_bit(0, &card->hard_reset_in_progress))
-		return 0;
 
 	/* A firmware download brackets itself with its own down/up */
 	mutex_lock(&priv->prism_fw_lock);
@@ -360,11 +358,7 @@ static int orinoco_cs_suspend(struct pcmcia_device *link)
 static int orinoco_cs_resume(struct pcmcia_device *link)
 {
 	struct orinoco_private *priv = link->priv;
-	struct orinoco_pccard *card = priv->card;
 	int err;
-
-	if (test_bit(0, &card->hard_reset_in_progress))
-		return 0;
 
 	mutex_lock(&priv->prism_fw_lock);
 	orinoco_prism_fw_resume(priv);

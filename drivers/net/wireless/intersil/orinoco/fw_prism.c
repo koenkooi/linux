@@ -1337,10 +1337,10 @@ static int prism_fw_select(struct orinoco_private *priv,
 /* A download that failed half way leaves a card that runs no Station
  * firmware, or none at all, and that used to need a re-seat. A card
  * reset that undoes genesis mode is meant to start it again from its
- * flash firmware. The bus glue's hard reset cannot be used: it bounces
- * the socket through the PCMCIA suspend/resume callbacks, which take the
- * device lock, which probe holds and remove holds while it waits for
- * this download to finish.
+ * flash firmware. A socket reset cannot be used: it goes through the
+ * PCMCIA suspend/resume callbacks, which take the device lock, which
+ * probe holds and remove holds while it waits for this download to
+ * finish.
  */
 static void prism_fw_restore_flash(struct orinoco_private *priv)
 {
@@ -1528,7 +1528,7 @@ void orinoco_prism_fw_work(struct work_struct *work)
  *
  * Socket drivers that cut the card's power across suspend bring it back
  * on its flash firmware, which the driver would otherwise keep treating
- * as the downloaded one: no hard reset on the reset path, and has_wpa
+ * as the downloaded one: no card reset on the reset path, and has_wpa
  * still set for firmware that rejects the WPA RIDs. Re-read the identity
  * and, if it changed, take the capabilities of what is running now.
  * Called with prism_fw_lock held, before orinoco_up().

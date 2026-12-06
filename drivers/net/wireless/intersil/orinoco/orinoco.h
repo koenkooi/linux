@@ -72,7 +72,6 @@ enum fwtype {
 struct orinoco_private {
 	void *card;	/* Pointer to card dependent structure */
 	struct device *dev;
-	int (*hard_reset)(struct orinoco_private *priv);
 	/* Optional bus-glue hooks for genesis-mode (RAM Primary) downloads:
 	 * a card soft reset through COR, and a COR soft reset held across a
 	 * write of @hcr to the CCSR register. NULL where the bus has no such
@@ -82,8 +81,10 @@ struct orinoco_private {
 	int (*genesis_reset)(struct orinoco_private *priv, u8 hcr);
 	/* A COR soft reset that also puts back the CCSR value a card has
 	 * after power-up, for restarting a card that was left in or after
-	 * genesis mode. It does not go through the socket, so it is usable
-	 * under the device lock. NULL where the bus has no such registers.
+	 * genesis mode, and the reset the reset work uses. It does not go
+	 * through the socket, so it is usable under the device lock and
+	 * from work that remove waits for. NULL where the bus has no such
+	 * registers.
 	 */
 	int (*boot_reset)(struct orinoco_private *priv);
 
@@ -255,7 +256,6 @@ struct orinoco_private {
 /********************************************************************/
 
 struct orinoco_private *alloc_orinocodev(int sizeof_card, struct device *device,
-					 int (*hard_reset)(struct orinoco_private *),
 					 int (*stop_fw)(struct orinoco_private *, int));
 void free_orinocodev(struct orinoco_private *priv);
 int orinoco_init(struct orinoco_private *priv);
