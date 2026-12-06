@@ -68,11 +68,14 @@ enum hcill_states_e {
  * struct ll_device_data - per-chip power-up parameters
  * @cts_timeout_ms: how long to wait for the chip to raise CTS after the
  *	100 ms settle that follows enabling it
+ * @power_off_when_down: drop the enable line while the HCI device is down
+ *	and redo setup, firmware download included, on every power-up
  * @broken_enhanced_setup: the controller advertises Enhanced Setup
  *	Synchronous Connection but fails SCO setup through it
  */
 struct ll_device_data {
 	unsigned int cts_timeout_ms;
+	bool power_off_when_down;
 	bool broken_enhanced_setup;
 };
 
@@ -89,8 +92,11 @@ struct ll_device {
 	bdaddr_t bdaddr;
 };
 
+#define LL_RX_DISCARD	0
+
 struct ll_struct {
 	struct sk_buff *rx_skb;
+	unsigned long rx_flags;
 	struct sk_buff_head txq;
 	spinlock_t hcill_lock;		/* HCILL state lock	*/
 	unsigned long hcill_state;	/* HCILL power state	*/
@@ -472,6 +478,11 @@ static int ll_recv(struct hci_uart *hu, const void *data, int count)
 	if (!test_bit(HCI_UART_REGISTERED, &hu->flags))
 		return -EUNATCH;
 
+	if (test_and_clear_bit(LL_RX_DISCARD, &ll->rx_flags)) {
+		kfree_skb(ll->rx_skb);
+		ll->rx_skb = NULL;
+	}
+
 	ll->rx_skb = h4_recv_buf(hu, ll->rx_skb, data, count,
 				 ll_recv_pkts, ARRAY_SIZE(ll_recv_pkts));
 	if (IS_ERR(ll->rx_skb)) {
@@ -707,11 +718,23 @@ static int ll_set_bdaddr(struct hci_dev *hdev, const bdaddr_t *bdaddr)
 	return PTR_ERR_OR_ZERO(skb);
 }
 
+static int ll_shutdown(struct hci_dev *hdev)
+{
+	struct hci_uart *hu = hci_get_drvdata(hdev);
+	struct ll_device *lldev = serdev_device_get_drvdata(hu->serdev);
+
+	gpiod_set_value_cansleep(lldev->enable_gpio, 0);
+
+	return 0;
+}
+
 static int ll_setup(struct hci_uart *hu)
 {
 	int err, retry = 3;
 	struct ll_device *lldev;
 	struct serdev_device *serdev = hu->serdev;
+	struct ll_struct *ll = hu->priv;
+	unsigned long flags;
 	u32 speed;
 
 	if (!serdev)
@@ -720,6 +743,16 @@ static int ll_setup(struct hci_uart *hu)
 	lldev = serdev_device_get_drvdata(serdev);
 
 	hu->hdev->set_bdaddr = ll_set_bdaddr;
+
+	if (lldev->data->power_off_when_down) {
+		hci_set_quirk(hu->hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
+		hu->hdev->shutdown = ll_shutdown;
+	}
+
+	/* The controller is reset below and starts out awake */
+	spin_lock_irqsave(&ll->hcill_lock, flags);
+	ll->hcill_state = HCILL_AWAKE;
+	spin_unlock_irqrestore(&ll->hcill_lock, flags);
 
 	serdev_device_set_flow_control(serdev, true);
 
@@ -733,8 +766,15 @@ static int ll_setup(struct hci_uart *hu)
 						 lldev->data->cts_timeout_ms);
 		if (err) {
 			bt_dev_err(hu->hdev, "Failed to get CTS");
-			return err;
+			goto err_power_off;
 		}
+
+		/*
+		 * A frame cut short when the controller lost power is not the
+		 * start of its first reply. The receive path owns rx_skb, so
+		 * let it drop the remains.
+		 */
+		set_bit(LL_RX_DISCARD, &ll->rx_flags);
 
 		err = download_firmware(lldev);
 		if (!err)
@@ -745,7 +785,7 @@ static int ll_setup(struct hci_uart *hu)
 	} while (retry--);
 
 	if (err)
-		return err;
+		goto err_power_off;
 
 	/* Set BD address if one was specified at probe */
 	if (!bacmp(&lldev->bdaddr, BDADDR_NONE)) {
@@ -785,6 +825,12 @@ static int ll_setup(struct hci_uart *hu)
 	}
 
 	return 0;
+
+err_power_off:
+	/* A failed setup never reaches the shutdown hook */
+	if (lldev->data->power_off_when_down)
+		gpiod_set_value_cansleep(lldev->enable_gpio, 0);
+	return err;
 }
 
 static const struct hci_uart_proto llp;
@@ -884,6 +930,7 @@ static void hci_ti_remove(struct serdev_device *serdev)
  */
 static const struct ll_device_data brf6150_data = {
 	.cts_timeout_ms = 500,
+	.power_off_when_down = true,
 };
 
 static const struct ll_device_data wl183x_data = {
