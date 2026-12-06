@@ -1300,6 +1300,11 @@ static int orinoco_download_intersil(struct orinoco_private *priv)
 	dev_info(dev, "prism_download: quiescing interface before firmware download\n");
 	orinoco_down(priv);
 
+	/* A reset already past its hw_unavailable check would reset and
+	 * reinitialise the card in the middle of the download.
+	 */
+	cancel_work_sync(&priv->reset_work);
+
 	if (have_pri) {
 		err = prism_fw_run_primary_genesis(priv, &pri);
 		if (err)
@@ -1339,6 +1344,59 @@ out_unlock:
 	mutex_unlock(&priv->prism_fw_lock);
 	return err;
 }
+
+/**
+ * orinoco_prism_fw_resume - check a downloaded firmware after a resume
+ * @priv: the card, still quiesced by orinoco_down()
+ *
+ * Socket drivers that cut the card's power across suspend bring it back
+ * on its flash firmware, which the driver would otherwise keep treating
+ * as the downloaded one: no hard reset on the reset path, and has_wpa
+ * still set for firmware that rejects the WPA RIDs. Re-read the identity
+ * and, if it changed, take the capabilities of what is running now.
+ * Called with prism_fw_lock held, before orinoco_up().
+ */
+void orinoco_prism_fw_resume(struct orinoco_private *priv)
+{
+	struct wiphy *wiphy = priv_to_wiphy(priv);
+	struct hermes *hw = &priv->hw;
+	char fw_name[sizeof(wiphy->fw_version)];
+	int err;
+
+	if (!priv->fw_ram)
+		return;
+
+	err = hw->ops->init(hw);
+	if (!err)
+		err = determine_fw_capabilities(priv, fw_name, sizeof(fw_name),
+						NULL);
+	if (!err && !strcmp(fw_name, wiphy->fw_version))
+		return;
+
+	/* The flash firmware has none of the WPA RIDs written, and one
+	 * older than 1.7.0 does not know them: clearing them on the next
+	 * non-WPA commit would fail it.
+	 */
+	priv->fw_ram = 0;
+	priv->wpa_rids_set = 0;
+	if (err) {
+		/* The PRI range is still that of the downloaded Primary,
+		 * which the card may no longer run; a Station image checked
+		 * against it could be downloaded alone onto the flash
+		 * Primary and leave the card dead.
+		 */
+		priv->has_pri_range = false;
+		priv->has_wpa = 0;
+		dev_warn(priv->dev, "prism_download: cannot identify the firmware after resume (%d); treating the download as lost\n",
+			 err);
+		return;
+	}
+
+	dev_info(priv->dev, "prism_download: the card came back on %s instead of the downloaded %s\n",
+		 fw_name, wiphy->fw_version);
+	strscpy(wiphy->fw_version, fw_name);
+}
+EXPORT_SYMBOL(orinoco_prism_fw_resume);
 
 static ssize_t prism_download_store(struct device *dev,
 				    struct device_attribute *attr,

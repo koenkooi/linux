@@ -17,6 +17,7 @@
 #include <pcmcia/cisreg.h>
 #include <pcmcia/ds.h>
 
+#include "fw_prism.h"
 #include "hermes.h"
 #include "orinoco.h"
 
@@ -309,8 +310,13 @@ static int orinoco_cs_suspend(struct pcmcia_device *link)
 	 * it with a full down/up cycle is both pointless and racy against
 	 * the reset work that triggered it (see struct orinoco_pccard).
 	 */
-	if (!test_bit(0, &card->hard_reset_in_progress))
-		orinoco_down(priv);
+	if (test_bit(0, &card->hard_reset_in_progress))
+		return 0;
+
+	/* A firmware download brackets itself with its own down/up */
+	mutex_lock(&priv->prism_fw_lock);
+	orinoco_down(priv);
+	mutex_unlock(&priv->prism_fw_lock);
 
 	return 0;
 }
@@ -319,10 +325,15 @@ static int orinoco_cs_resume(struct pcmcia_device *link)
 {
 	struct orinoco_private *priv = link->priv;
 	struct orinoco_pccard *card = priv->card;
-	int err = 0;
+	int err;
 
-	if (!test_bit(0, &card->hard_reset_in_progress))
-		err = orinoco_up(priv);
+	if (test_bit(0, &card->hard_reset_in_progress))
+		return 0;
+
+	mutex_lock(&priv->prism_fw_lock);
+	orinoco_prism_fw_resume(priv);
+	err = orinoco_up(priv);
+	mutex_unlock(&priv->prism_fw_lock);
 
 	return err;
 }
