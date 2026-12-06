@@ -1377,6 +1377,14 @@ static void orinoco_join_ap(struct work_struct *work)
 	if (strlen(priv->desired_essid) == 0)
 		goto out;
 
+	/* A second join request on a live WPA2 association can make the
+	 * firmware associate again, and the keys do not survive that. Open
+	 * and WEP associations keep the rejoin: after a reset it is what
+	 * brings a pinned BSSID back.
+	 */
+	if (priv->wpa_mode && priv->associated)
+		goto out;
+
 	/* Read scan results from the firmware */
 	err = hw->ops->read_ltv(hw, USER_BAP,
 				HERMES_RID_SCANRESULTSTABLE,
