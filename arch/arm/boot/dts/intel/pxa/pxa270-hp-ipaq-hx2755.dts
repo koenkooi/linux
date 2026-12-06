@@ -263,9 +263,12 @@
 	};
 
 	/*
-	 * Ten direct keys, each a plain GPIO with both edges. The pins are
-	 * read from the ROM's key table; the roles and the active-high level
-	 * are UNVERIFIED, as is the power button on GPIO0 and its level.
+	 * Ten direct keys and the power button, each a plain GPIO that reads
+	 * high while pressed and interrupts on both edges. The application
+	 * keys carry the ROM's default assignments; where each one sits on
+	 * the case is not in the ROM. They can wake the SoC only through
+	 * PKWR, which the GPIO driver cannot set up from DT, so the power
+	 * button is the only key wake source.
 	 */
 	gpio-keys {
 		compatible = "gpio-keys";
@@ -275,7 +278,7 @@
 		key-power {
 			label = "Power";
 			linux,code = <KEY_POWER>;
-			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio 0 GPIO_ACTIVE_HIGH>;
 			wakeup-source;
 		};
 
@@ -309,33 +312,33 @@
 			gpios = <&gpio 96 GPIO_ACTIVE_HIGH>;
 		};
 
-		key-home {
-			label = "Home";
-			linux,code = <KEY_HOMEPAGE>;
+		key-record {
+			label = "Record";
+			linux,code = <KEY_RECORD>;
 			gpios = <&gpio 95 GPIO_ACTIVE_HIGH>;
 		};
 
-		key-prog1 {
-			label = "App 1";
-			linux,code = <KEY_PROG1>;
+		key-calendar {
+			label = "Calendar";
+			linux,code = <KEY_CALENDAR>;
 			gpios = <&gpio 93 GPIO_ACTIVE_HIGH>;
 		};
 
-		key-prog2 {
-			label = "App 2";
-			linux,code = <KEY_PROG2>;
+		key-itask {
+			label = "iTask";
+			linux,code = <KEY_HOMEPAGE>;
 			gpios = <&gpio 94 GPIO_ACTIVE_HIGH>;
 		};
 
-		key-prog3 {
-			label = "App 3";
-			linux,code = <KEY_PROG3>;
+		key-contacts {
+			label = "Contacts";
+			linux,code = <KEY_ADDRESSBOOK>;
 			gpios = <&gpio 97 GPIO_ACTIVE_HIGH>;
 		};
 
-		key-prog4 {
-			label = "App 4";
-			linux,code = <KEY_PROG4>;
+		key-messaging {
+			label = "Messaging";
+			linux,code = <KEY_MAIL>;
 			gpios = <&gpio 98 GPIO_ACTIVE_HIGH>;
 		};
 
