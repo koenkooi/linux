@@ -157,12 +157,19 @@
 		enable-active-high;
 	};
 
-	/* UNVERIFIED: which TSC2101 supply pin this output feeds. */
+	/*
+	 * Which TSC2101 supply pin this output feeds is not known. WinCE turns
+	 * it on at boot and keeps it on while the touch driver is loaded.
+	 * Until the chip has a driver it stays on, so the TSC2101 is not left
+	 * unpowered with its SSP1 chip select driven high.
+	 */
 	reg_tsc: regulator-tsc2101 {
 		compatible = "regulator-fixed";
 		regulator-name = "tsc2101-power";
 		gpio = <&latch 6 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
 	};
 
 	/*
@@ -460,8 +467,9 @@
 	};
 
 	/*
-	 * I2S into the TSC2101 codec, the PXA as clock master with SYSCLK at
-	 * 256 fs feeding MCLK (UNVERIFIED wiring). Disabled with the codec.
+	 * I2S into the TSC2101 codec. The PXA drives BITCLK and SYNC, and its
+	 * SYSCLK output at 256 fs is the codec's MCLK. Disabled with the
+	 * codec.
 	 */
 	sound {
 		compatible = "simple-audio-card";
@@ -588,10 +596,14 @@
 	status = "okay";
 
 	/*
-	 * PINTDAV is GPIO117, falling edge. Disabled until a driver for the
-	 * chip exists. spi-max-frequency is rounded up so that spi-pxa2xx,
-	 * which rounds its divider up, picks the ROM's 13 MHz / 3. The MCLK
-	 * from I2S_SYSCLK has no clock provider to reference yet.
+	 * PINTDAV is GPIO117, falling edge. The codec's headset detect
+	 * output reaches GPIO108; the ROM takes both of its edges and then
+	 * reads the codec's own detect flag, so the line's level is not
+	 * used. The ROM drops touch samples of 0 or 0xfff and up on
+	 * either axis. Disabled until a driver for the chip exists.
+	 * spi-max-frequency is rounded up so that spi-pxa2xx, which rounds
+	 * its divider up, picks the ROM's 13 MHz / 3. The MCLK from
+	 * I2S_SYSCLK has no clock provider to reference yet.
 	 */
 	tsc2101: codec@0 {
 		compatible = "ti,tsc2101";
@@ -600,12 +612,16 @@
 		pinctrl-0 = <&tsc2101_pins>;
 		spi-max-frequency = <4333334>;
 		spi-cpha;
-		interrupts-extended = <&gpio 117 IRQ_TYPE_EDGE_FALLING>;
+		interrupts-extended = <&gpio 117 IRQ_TYPE_EDGE_FALLING>,
+				      <&gpio 108 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "pintdav", "headset";
 		avdd-supply = <&reg_tsc>;
 		#sound-dai-cells = <0>;
 		#io-channel-cells = <1>;
-		touchscreen-size-x = <4096>;
-		touchscreen-size-y = <4096>;
+		touchscreen-min-x = <1>;
+		touchscreen-min-y = <1>;
+		touchscreen-size-x = <4095>;
+		touchscreen-size-y = <4095>;
 		status = "disabled";
 	};
 };
@@ -981,7 +997,7 @@
 	};
 
 	tsc2101_pins: tsc2101-pins {
-		groups = "P117";
+		groups = "P108", "P117";
 		function = "gpio_in";
 	};
 
