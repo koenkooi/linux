@@ -326,10 +326,11 @@ static void orinoco_cs_remove(struct pcmcia_device *link)
 	 * never consults hw_unavailable at all. orinoco_if_del() below
 	 * free_netdev()s exactly that memory, so drain the whole set here
 	 * first. free_orinocodev() issues the same calls again later,
-	 * which is harmless.
+	 * which is harmless. The reset work can queue the firmware work,
+	 * so it goes first.
 	 */
-	cancel_work_sync(&priv->fw_work);
 	cancel_work_sync(&priv->reset_work);
+	cancel_work_sync(&priv->fw_work);
 	cancel_work_sync(&priv->link_work);
 	cancel_work_sync(&priv->join_work);
 	cancel_work_sync(&priv->process_scan);

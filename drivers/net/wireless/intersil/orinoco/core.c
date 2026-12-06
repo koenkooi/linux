@@ -1809,8 +1809,11 @@ void orinoco_reset(struct work_struct *work)
 	struct orinoco_private *priv =
 		container_of(work, struct orinoco_private, reset_work);
 	struct orinoco_ccmp_key *old_keys[ORINOCO_WPA_NKEYS] = {};
+	struct orinoco_ccmp_key *lost_keys[ORINOCO_WPA_NKEYS] = {};
 	struct hermes *hw = &priv->hw;
 	struct net_device *dev;
+	bool fw_lost = false;
+	bool fail_connect = false;
 	bool drop_wpa;
 	int err;
 	unsigned long flags;
@@ -1860,7 +1863,8 @@ void orinoco_reset(struct work_struct *work)
 
 	/* A downloaded firmware lives in the card's RAM and a card reset
 	 * reverts it to the flash image, which cannot do what the
-	 * connection needs; INIT alone restarts the running one.
+	 * connection needs; INIT alone restarts the running one, and the
+	 * card is reset only when that fails.
 	 */
 	if (priv->boot_reset && !priv->fw_ram) {
 		err = priv->boot_reset(priv);
@@ -1872,6 +1876,15 @@ void orinoco_reset(struct work_struct *work)
 	}
 
 	err = orinoco_reinit_firmware(priv);
+	if (err && priv->boot_reset && priv->fw_ram) {
+		netdev_warn(dev, "%s: Error %d restarting the downloaded firmware; resetting the card, which loses it\n",
+			    __func__, err);
+		err = priv->boot_reset(priv);
+		if (!err) {
+			fw_lost = orinoco_prism_fw_check(priv);
+			err = orinoco_reinit_firmware(priv);
+		}
+	}
 	if (err) {
 		netdev_err(dev, "%s: Error %d re-initializing firmware\n",
 			   __func__, err);
@@ -1890,6 +1903,16 @@ void orinoco_reset(struct work_struct *work)
 	if (drop_wpa)
 		priv->associated = 0;
 
+	/* The flash firmware the card fell back to cannot do WPA2, and the
+	 * commit below would write it the WPA RIDs of a connect that is
+	 * still pending or that failed. End such a connect here.
+	 */
+	if (fw_lost && priv->wpa_mode && !priv->has_wpa) {
+		fail_connect = priv->connect_pending;
+		priv->connect_pending = 0;
+		__orinoco_forget_connection(priv, lost_keys);
+	}
+
 	/* priv->open or priv->hw_unavailable might have changed while
 	 * we dropped the lock
 	 */
@@ -1904,6 +1927,14 @@ void orinoco_reset(struct work_struct *work)
 	}
 
 	orinoco_unlock_irq(priv);
+	orinoco_wpa_free_keys(lost_keys);
+
+	if (fail_connect) {
+		netdev_info(dev, "Reset lost the RAM firmware a pending WPA2 connect needs\n");
+		cfg80211_connect_result(dev, NULL, NULL, 0, NULL, 0,
+					WLAN_STATUS_UNSPECIFIED_FAILURE,
+					GFP_KERNEL);
+	}
 
 	/* Reported only once the card is back, so that the reconnect it
 	 * triggers does not find hw_unavailable and fail with -EBUSY.
@@ -1913,6 +1944,9 @@ void orinoco_reset(struct work_struct *work)
 		cfg80211_disconnected(dev, WLAN_REASON_UNSPECIFIED, NULL, 0,
 				      true, GFP_KERNEL);
 	}
+
+	if (fw_lost)
+		orinoco_prism_fw_redownload(priv);
 
 	return;
  disable:
@@ -2375,8 +2409,8 @@ void free_orinocodev(struct orinoco_private *priv)
 	 * has detached the hardware), so a run that started earlier bails
 	 * out at its orinoco_lock(). Same for the other works.
 	 */
-	cancel_work_sync(&priv->fw_work);
 	cancel_work_sync(&priv->reset_work);
+	cancel_work_sync(&priv->fw_work);
 	cancel_work_sync(&priv->link_work);
 	cancel_work_sync(&priv->join_work);
 	mutex_destroy(&priv->prism_fw_lock);
