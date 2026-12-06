@@ -439,8 +439,8 @@
 	 * GPIO while it powers socket 0, then returns it to the PC Card
 	 * controller; a socket driver has to do the same.
 	 *
-	 * No binding or driver for this compatible exists yet; the only
-	 * PXA2xx board socket driver is the single-socket h2200 one.
+	 * No binding or driver for this compatible exists yet, so the node
+	 * stays disabled.
 	 */
 	pcmcia {
 		compatible = "hp,ipaq-hx2755-pcmcia";
@@ -450,9 +450,11 @@
 		#size-cells = <0>;
 		status = "disabled";
 
+		/* WinCE arms both edges of card detect as a wake source. */
 		socket@0 {
 			reg = <0>;
 			detect-gpios = <&gpio 13 GPIO_ACTIVE_LOW>;
+			wakeup-source;
 			ready-gpios = <&gpio 11 GPIO_ACTIVE_HIGH>;
 			reset-gpios = <&latch 7 GPIO_ACTIVE_HIGH>;
 			vcc-supply = <&reg_cf0>;
