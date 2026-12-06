@@ -1191,6 +1191,17 @@ config TOUCHSCREEN_TSC2007_IIO
 	  or ambient light monitoring), temperature and raw input
 	  values.
 
+config TOUCHSCREEN_TSC2101
+	tristate "TSC2101 touchscreen"
+	depends on MFD_TSC2101
+	help
+	  Say Y here if you have a touchscreen on a TI TSC2101.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called tsc2101-ts.
+
 config TOUCHSCREEN_RM_TS
 	tristate "Raydium I2C Touchscreen"
 	depends on I2C
