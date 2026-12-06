@@ -44,4 +44,5 @@ pxa2xx-obj-$(CONFIG_MACH_H3900)		+= pxa2xx_h39xx.o
 pxa2xx-obj-$(CONFIG_MACH_H4700)		+= pxa2xx_h4700.o
 pxa2xx-obj-$(CONFIG_MACH_H5000)		+= pxa2xx_h5000.o
 obj-$(CONFIG_PCMCIA_PXA2XX)			+= pxa2xx_base.o $(pxa2xx-obj-y)
+obj-$(CONFIG_PCMCIA_PXA2XX_HX2755)		+= pxa2xx_hx2755.o
 obj-$(CONFIG_PCMCIA_XXS1500)			+= xxs1500_ss.o

@@ -181,6 +181,16 @@ config PCMCIA_PXA2XX
 	help
 	  Say Y here to include support for the PXA2xx PCMCIA controller
 
+config PCMCIA_PXA2XX_HX2755
+	tristate "HP iPAQ hx2755 CompactFlash sockets"
+	depends on PCMCIA_PXA2XX && OF && REGULATOR
+	help
+	  Say Y here to include support for the two CompactFlash sockets of
+	  the HP iPAQ hx2755: the CompactFlash slot and the internal socket
+	  of the Wi-Fi card.
+
+	  This driver is also available as a module called pxa2xx_hx2755.
+
 config PCMCIA_DEBUG
 	bool "Enable debugging"
 	depends on (PCMCIA_SA1111 || PCMCIA_SA1100 || PCMCIA_PXA2XX)
