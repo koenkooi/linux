@@ -619,9 +619,9 @@
  * high in sleep; control outputs sleep low so nothing is powered or
  * clocked.
  *
- * pinctrl-pxa27x resolves a signal name offered in both directions on
- * one pad to its first, input, entry. That affects LDD<n>, I2S_BITCLK,
- * SSPSCLK and SSPCLK3 below, which must be outputs here.
+ * Pads whose signal can go either way take the direction the ROM
+ * programs: the LCD data, the MMC command and data, the I2S bit clock
+ * and the SSP1 and SSP3 clocks are outputs.
  */
 &pinctrl {
 	ffuart_pins: ffuart-pins {
@@ -724,82 +724,82 @@
 	lcd_pins: lcd-pins {
 		lcd-ldd0-pins {
 			groups = "P58";
-			function = "LDD<0>";
+			function = "LDD<0>_OUT";
 		};
 
 		lcd-ldd1-pins {
 			groups = "P59";
-			function = "LDD<1>";
+			function = "LDD<1>_OUT";
 		};
 
 		lcd-ldd2-pins {
 			groups = "P60";
-			function = "LDD<2>";
+			function = "LDD<2>_OUT";
 		};
 
 		lcd-ldd3-pins {
 			groups = "P61";
-			function = "LDD<3>";
+			function = "LDD<3>_OUT";
 		};
 
 		lcd-ldd4-pins {
 			groups = "P62";
-			function = "LDD<4>";
+			function = "LDD<4>_OUT";
 		};
 
 		lcd-ldd5-pins {
 			groups = "P63";
-			function = "LDD<5>";
+			function = "LDD<5>_OUT";
 		};
 
 		lcd-ldd6-pins {
 			groups = "P64";
-			function = "LDD<6>";
+			function = "LDD<6>_OUT";
 		};
 
 		lcd-ldd7-pins {
 			groups = "P65";
-			function = "LDD<7>";
+			function = "LDD<7>_OUT";
 		};
 
 		lcd-ldd8-pins {
 			groups = "P66";
-			function = "LDD<8>";
+			function = "LDD<8>_OUT";
 		};
 
 		lcd-ldd9-pins {
 			groups = "P67";
-			function = "LDD<9>";
+			function = "LDD<9>_OUT";
 		};
 
 		lcd-ldd10-pins {
 			groups = "P68";
-			function = "LDD<10>";
+			function = "LDD<10>_OUT";
 		};
 
 		lcd-ldd11-pins {
 			groups = "P69";
-			function = "LDD<11>";
+			function = "LDD<11>_OUT";
 		};
 
 		lcd-ldd12-pins {
 			groups = "P70";
-			function = "LDD<12>";
+			function = "LDD<12>_OUT";
 		};
 
 		lcd-ldd13-pins {
 			groups = "P71";
-			function = "LDD<13>";
+			function = "LDD<13>_OUT";
 		};
 
 		lcd-ldd14-pins {
 			groups = "P72";
-			function = "LDD<14>";
+			function = "LDD<14>_OUT";
 		};
 
 		lcd-ldd15-pins {
 			groups = "P73";
-			function = "LDD<15>";
+			function = "LDD<15>_OUT";
 		};
 
 		lcd-fclk-pins {
@@ -853,27 +853,27 @@
 
 		mmc-cmd-pins {
 			groups = "P112";
-			function = "MMCMD";
+			function = "MMCMD_OUT";
 		};
 
 		mmc-dat0-pins {
 			groups = "P92";
-			function = "MMDAT<0>";
+			function = "MMDAT<0>_OUT";
 		};
 
 		mmc-dat1-pins {
 			groups = "P109";
-			function = "MMDAT<1>";
+			function = "MMDAT<1>_OUT";
 		};
 
 		mmc-dat2-pins {
 			groups = "P110";
-			function = "MMDAT<2>";
+			function = "MMDAT<2>_OUT";
 		};
 
 		mmc-dat3-pins {
 			groups = "P111";
-			function = "MMDAT<3>";
+			function = "MMDAT<3>_OUT";
 		};
 
 		mmc-gpio-pins {
@@ -885,7 +885,7 @@
 	i2s_pins: i2s-pins {
 		i2s-bitclk-pins {
 			groups = "P28";
-			function = "I2S_BITCLK";
+			function = "I2S_BITCLK_OUT";
 			low-power-disable;
 		};
 
@@ -916,7 +916,7 @@
 	ssp1_pins: ssp1-pins {
 		ssp1-sclk-pins {
 			groups = "P23";
-			function = "SSPSCLK";
+			function = "SSPSCLK_OUT";
 		};
 
 		ssp1-txd-pins {
@@ -953,7 +953,7 @@
 
 		ssp3-sclk-pins {
 			groups = "P84";
-			function = "SSPCLK3";
+			function = "SSPCLK3_OUT";
 		};
 
 		ssp3-cs-pins {
