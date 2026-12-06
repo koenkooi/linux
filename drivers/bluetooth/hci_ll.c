@@ -32,6 +32,7 @@
 #include <linux/signal.h>
 #include <linux/ioctl.h>
 #include <linux/of.h>
+#include <linux/property.h>
 #include <linux/serdev.h>
 #include <linux/skbuff.h>
 #include <linux/ti_wilink_st.h>
@@ -63,13 +64,29 @@ enum hcill_states_e {
 	HCILL_AWAKE_TO_ASLEEP
 };
 
+/**
+ * struct ll_device_data - per-chip power-up parameters
+ * @cts_timeout_ms: how long to wait for the chip to raise CTS after the
+ *	100 ms settle that follows enabling it
+ * @broken_enhanced_setup: the controller advertises Enhanced Setup
+ *	Synchronous Connection but fails SCO setup through it
+ */
+struct ll_device_data {
+	unsigned int cts_timeout_ms;
+	bool broken_enhanced_setup;
+};
+
+static const struct ll_device_data ll_default_data = {
+	.cts_timeout_ms = 200,
+};
+
 struct ll_device {
 	struct hci_uart hu;
 	struct serdev_device *serdev;
+	const struct ll_device_data *data;
 	struct gpio_desc *enable_gpio;
 	struct clk *ext_clk;
 	bdaddr_t bdaddr;
-	bool broken_enhanced_setup;
 };
 
 struct ll_struct {
@@ -712,7 +729,8 @@ static int ll_setup(struct hci_uart *hu)
 		msleep(5);
 		gpiod_set_value_cansleep(lldev->enable_gpio, 1);
 		mdelay(100);
-		err = serdev_device_wait_for_cts(serdev, true, 200);
+		err = serdev_device_wait_for_cts(serdev, true,
+						 lldev->data->cts_timeout_ms);
 		if (err) {
 			bt_dev_err(hu->hdev, "Failed to get CTS");
 			return err;
@@ -741,7 +759,7 @@ static int ll_setup(struct hci_uart *hu)
 			hci_set_quirk(hu->hdev, HCI_QUIRK_INVALID_BDADDR);
 	}
 
-	if (lldev->broken_enhanced_setup)
+	if (lldev->data->broken_enhanced_setup)
 		hci_set_quirk(hu->hdev,
 			      HCI_QUIRK_BROKEN_ENHANCED_SETUP_SYNC_CONN);
 
@@ -786,6 +804,10 @@ static int hci_ti_probe(struct serdev_device *serdev)
 	serdev_device_set_drvdata(serdev, lldev);
 	lldev->serdev = hu->serdev = serdev;
 
+	lldev->data = device_get_match_data(&serdev->dev);
+	if (!lldev->data)
+		lldev->data = &ll_default_data;
+
 	lldev->enable_gpio = devm_gpiod_get_optional(&serdev->dev,
 						     "enable",
 						     GPIOD_OUT_LOW);
@@ -798,11 +820,6 @@ static int hci_ti_probe(struct serdev_device *serdev)
 
 	of_property_read_u32(serdev->dev.of_node, "max-speed", &max_speed);
 	hci_uart_set_speeds(hu, 115200, max_speed);
-
-	if (of_device_is_compatible(serdev->dev.of_node, "ti,wl1831-st") ||
-	    of_device_is_compatible(serdev->dev.of_node, "ti,wl1835-st") ||
-	    of_device_is_compatible(serdev->dev.of_node, "ti,wl1837-st"))
-		lldev->broken_enhanced_setup = true;
 
 	/* optional BD address from nvram */
 	bdaddr_cell = nvmem_cell_get(&serdev->dev, "bd-address");
@@ -860,7 +877,22 @@ static void hci_ti_remove(struct serdev_device *serdev)
 	hci_uart_unregister_device(&lldev->hu);
 }
 
+/*
+ * The BRF6150 asserts CTS once its firmware is up, typically about 150 ms
+ * after enable. Allow 600 ms in all, the settle time the vendor's Windows
+ * Mobile driver waits after power-on.
+ */
+static const struct ll_device_data brf6150_data = {
+	.cts_timeout_ms = 500,
+};
+
+static const struct ll_device_data wl183x_data = {
+	.cts_timeout_ms = 200,
+	.broken_enhanced_setup = true,
+};
+
 static const struct of_device_id hci_ti_of_match[] = {
+	{ .compatible = "ti,brf6150", .data = &brf6150_data },
 	{ .compatible = "ti,cc2560" },
 	{ .compatible = "ti,wl1271-st" },
 	{ .compatible = "ti,wl1273-st" },
@@ -870,9 +902,9 @@ static const struct of_device_id hci_ti_of_match[] = {
 	{ .compatible = "ti,wl1801-st" },
 	{ .compatible = "ti,wl1805-st" },
 	{ .compatible = "ti,wl1807-st" },
-	{ .compatible = "ti,wl1831-st" },
-	{ .compatible = "ti,wl1835-st" },
-	{ .compatible = "ti,wl1837-st" },
+	{ .compatible = "ti,wl1831-st", .data = &wl183x_data },
+	{ .compatible = "ti,wl1835-st", .data = &wl183x_data },
+	{ .compatible = "ti,wl1837-st", .data = &wl183x_data },
 	{},
 };
 MODULE_DEVICE_TABLE(of, hci_ti_of_match);
