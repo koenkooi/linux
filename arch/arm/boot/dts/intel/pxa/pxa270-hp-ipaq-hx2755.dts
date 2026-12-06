@@ -356,18 +356,14 @@
 	};
 
 	/*
-	 * UNVERIFIED: LED wiring is known only from the hx2750 port. Left
-	 * disabled until confirmed, since both lines would be driven at probe.
+	 * The ROM's notification LED driver offers this one LED and has no
+	 * hardware blink: its blink setting just turns the line on. The
+	 * colour is known only from the hx2750 port.
 	 */
 	leds {
 		compatible = "gpio-leds";
-		status = "disabled";
-
-		led-power {
-			function = LED_FUNCTION_POWER;
-			color = <LED_COLOR_ID_RED>;
-			gpios = <&latch 11 GPIO_ACTIVE_HIGH>;
-		};
+		pinctrl-names = "default";
+		pinctrl-0 = <&led_pins>;
 
 		led-mail {
 			function = LED_FUNCTION_INDICATOR;
@@ -863,6 +859,11 @@
 		groups = "P0", "P9", "P90", "P91", "P93", "P94", "P95", "P96",
 			 "P97", "P98", "P100", "P101";
 		function = "gpio_in";
+	};
+
+	led_pins: led-pins {
+		groups = "P106";
+		function = "gpio_out";
 	};
 
 	vbus_pins: vbus-pins {
