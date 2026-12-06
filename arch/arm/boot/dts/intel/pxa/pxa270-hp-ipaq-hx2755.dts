@@ -158,10 +158,11 @@
 	};
 
 	/*
-	 * Which TSC2101 supply pin this output feeds is not known. WinCE turns
-	 * it on at boot and keeps it on while the touch driver is loaded.
-	 * Until the chip has a driver it stays on, so the TSC2101 is not left
-	 * unpowered with its SSP1 chip select driven high.
+	 * Which TSC2101 supply pin this output feeds is not known, so no
+	 * supply property of the chip names it. WinCE turns it on at boot and
+	 * keeps it on while the touch driver is loaded, which is always. It
+	 * also stays on while no TSC2101 driver is bound, so the chip is not
+	 * left unpowered with its SSP1 chip select driven high.
 	 */
 	reg_tsc: regulator-tsc2101 {
 		compatible = "regulator-fixed";
@@ -470,8 +471,7 @@
 
 	/*
 	 * I2S into the TSC2101 codec. The PXA drives BITCLK and SYNC, and its
-	 * SYSCLK output at 256 fs is the codec's MCLK. Disabled with the
-	 * codec.
+	 * SYSCLK output at 256 fs is the codec's MCLK.
 	 */
 	sound {
 		compatible = "simple-audio-card";
@@ -480,7 +480,6 @@
 		simple-audio-card,bitclock-master = <&sound_cpu>;
 		simple-audio-card,frame-master = <&sound_cpu>;
 		simple-audio-card,mclk-fs = <256>;
-		status = "disabled";
 
 		sound_cpu: simple-audio-card,cpu {
 			sound-dai = <&i2s>;
@@ -606,7 +605,8 @@
 	 * output reaches GPIO108; the ROM takes both of its edges and then
 	 * reads the codec's own detect flag, so the line's level is not
 	 * used. The ROM drops touch samples of 0 or 0xfff and up on
-	 * either axis. Disabled until a driver for the chip exists.
+	 * either axis, and samples where X * (Z2 / (Z1 + 1) - 1) reaches
+	 * 8000, which touchscreen-max-pressure states in raw counts.
 	 * spi-max-frequency is rounded up so that spi-pxa2xx, which rounds
 	 * its divider up, picks the ROM's 13 MHz / 3. The MCLK from
 	 * I2S_SYSCLK has no clock provider to reference yet.
@@ -621,14 +621,13 @@
 		interrupts-extended = <&gpio 117 IRQ_TYPE_EDGE_FALLING>,
 				      <&gpio 108 IRQ_TYPE_EDGE_BOTH>;
 		interrupt-names = "pintdav", "headset";
-		avdd-supply = <&reg_tsc>;
 		#sound-dai-cells = <0>;
 		#io-channel-cells = <1>;
 		touchscreen-min-x = <1>;
 		touchscreen-min-y = <1>;
 		touchscreen-size-x = <4095>;
 		touchscreen-size-y = <4095>;
-		status = "disabled";
+		touchscreen-max-pressure = <8000>;
 	};
 };
 
