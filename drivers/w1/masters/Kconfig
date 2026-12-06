@@ -73,6 +73,19 @@ config W1_MASTER_GPIO
 	  This support is also available as a module.  If so, the module
 	  will be called w1-gpio.
 
+config W1_MASTER_PXA_SSP
+	tristate "PXA27x SSP 1-wire busmaster"
+	depends on ARCH_PXA || COMPILE_TEST
+	depends on GPIOLIB && OF
+	select PXA_SSP if ARCH_PXA
+	help
+	  Say Y here if you want to communicate with your 1-wire devices
+	  through a PXA27x SSP port that generates the 1-wire time slots,
+	  as on the HP iPAQ hx2000 series.
+
+	  This support is also available as a module.  If so, the module
+	  will be called pxa-ssp-w1.
+
 config HDQ_MASTER_OMAP
 	tristate "OMAP HDQ driver"
 	depends on ARCH_OMAP || COMPILE_TEST
