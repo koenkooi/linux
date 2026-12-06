@@ -508,12 +508,13 @@
 	 * TI BRF6150. WinCE talks to it at 115200, raises it to 921600 with
 	 * a vendor baud command and reopens the port with RTS/CTS.
 	 *
-	 * The enable line is proven only for the 2003 SE kernel: its
-	 * Bluetooth power call sets GPIO27 high for on and low for off (GPSR0
-	 * and GPCR0), drives GPIO43 and GPIO45 low and muxes GPIO42-45 to
-	 * AF1/AF2/AF1/AF2. UNVERIFIED for WM5, which is what this board
-	 * ships: LGBTPwrCtrl there uses another ioctl and the WM5 kernel's
-	 * handler is not decompiled.
+	 * The enable line is GPIO27, high for on: the Bluetooth power calls
+	 * of both the 2003 SE and the Windows Mobile 5 kernels set it high for
+	 * on and low for off, then drive GPIO43 and GPIO45 low and mux
+	 * GPIO42-45 to AF1/AF2/AF1/AF2. There is no separate reset line.
+	 * WinCE keeps GPIO42-45 as GPIO outputs driven low while the module is
+	 * off; here they stay muxed to the UART, which idles TXD and RTS high
+	 * into the unpowered module.
 	 *
 	 * Disabled: no binding lists ti,brf6150 and hci_ll does not match it.
 	 */
@@ -719,6 +720,7 @@
 		btuart-txd-pins {
 			groups = "P43";
 			function = "BTTXD";
+			low-power-disable;
 		};
 
 		btuart-cts-pins {
@@ -729,6 +731,7 @@
 		btuart-rts-pins {
 			groups = "P45";
 			function = "BTRTS";
+			low-power-disable;
 		};
 	};
 
@@ -747,6 +750,7 @@
 		stuart-txd-pins {
 			groups = "P47";
 			function = "STD_TXD";
+			low-power-disable;
 		};
 	};
 
