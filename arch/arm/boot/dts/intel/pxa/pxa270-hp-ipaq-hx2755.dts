@@ -408,18 +408,17 @@
 	};
 
 	/*
-	 * Maxim DS2762 fuel gauge. The ROM drives its 1-Wire bus through
-	 * SSP2, transmitting on GPIO87 and sensing on GPIO86. Whether GPIO87
-	 * alone can also read DQ, which w1-gpio needs, depends on board
-	 * wiring that is UNVERIFIED; disabled until it is checked.
+	 * Maxim DS2762 fuel gauge. The ROM drives its 1-Wire bus with SSP2,
+	 * transmitting on GPIO87 and sampling on GPIO86, and never reads the
+	 * bus through GPIO87, so the SSP is the bus master here too.
 	 */
 	onewire {
-		compatible = "w1-gpio";
-		pinctrl-names = "default";
+		compatible = "marvell,pxa27x-ssp-w1";
+		marvell,ssp = <&ssp2>;
+		txd-gpios = <&gpio 87 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default", "init";
 		pinctrl-0 = <&w1_pins>;
-		gpios = <&gpio 87 GPIO_ACTIVE_HIGH>;
-		linux,open-drain;
-		status = "disabled";
+		pinctrl-1 = <&w1_gpio_pins>;
 
 		battery {
 			compatible = "maxim,ds2760";
@@ -629,6 +628,11 @@
 		touchscreen-size-y = <4095>;
 		touchscreen-max-pressure = <8000>;
 	};
+};
+
+/* SSP2 is the 1-Wire bus master's port, see the onewire node. */
+&ssp2 {
+	status = "okay";
 };
 
 /*
@@ -1033,12 +1037,25 @@
 	};
 
 	w1_pins: w1-pins {
-		w1-sense-pins {
+		w1-rxd-pins {
 			groups = "P86";
-			function = "gpio_in";
+			function = "SSPRXD2";
 		};
 
-		w1-dq-pins {
+		w1-txd-pins {
+			groups = "P87";
+			function = "SSPTXD2";
+			low-power-enable;
+		};
+	};
+
+	w1_gpio_pins: w1-gpio-pins {
+		w1-rxd-pins {
+			groups = "P86";
+			function = "SSPRXD2";
+		};
+
+		w1-txd-pins {
 			groups = "P87";
 			function = "gpio_out";
 			low-power-enable;
