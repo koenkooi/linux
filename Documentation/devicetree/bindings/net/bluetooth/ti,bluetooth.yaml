@@ -14,6 +14,7 @@ description: |
   attached TI Bluetooth devices. The following chips are included in this
   binding:
 
+  * TI BRF6150 Bluetooth devices
   * TI CC256x Bluetooth devices
   * TI WiLink 7/8 (wl12xx/wl18xx) Shared Transport BT/FM/GPS devices
 
@@ -29,6 +30,7 @@ description: |
 properties:
   compatible:
     enum:
+      - ti,brf6150
       - ti,cc2560
       - ti,wl1271-st
       - ti,wl1273-st
