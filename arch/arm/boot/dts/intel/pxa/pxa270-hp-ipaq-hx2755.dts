@@ -140,13 +140,11 @@
 		};
 	};
 
-	/* WinCE waits 20 ms after panel power before enabling the controller. */
 	reg_lcd: regulator-lcd {
 		compatible = "regulator-fixed";
 		regulator-name = "lcd-power";
 		gpio = <&latch 1 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
-		startup-delay-us = <20000>;
 	};
 
 	/* The SD driver offers the card 3.2-3.4 V only. */
@@ -201,17 +199,20 @@
 	};
 
 	/*
-	 * UNVERIFIED: the family ROM selects one of three panel set-ups from
-	 * flash byte 0x3001e, falling back to GPIO115. This is its plain RGB
-	 * TFT mode, the one the hx2750 port ran. The other is a command-mode
-	 * panel that pxafb cannot drive from DT.
+	 * Windows Mobile 5 knows two plain RGB TFT panels and picks one from
+	 * straps it samples on LDD0 and LDD1 (GPIO58 and GPIO59): GPIO58
+	 * high and GPIO59 low select the second panel, any other level this
+	 * one, which the hx2750 port also ran. The second panel differs in
+	 * its porches and sync widths and needs latch output 12; which panel
+	 * a given unit carries is only known from its straps.
 	 *
 	 * clock-frequency yields LCCR3 PCD 15 from the 104 MHz LCD clock, the
-	 * ROM's value. Whether LCCR4 then halves the pixel clock to 6.5 MHz
-	 * is UNVERIFIED. pixelclk-active 0 is the ROM's LCCR3 PCP = 1.
+	 * ROM's value. The ROM also sets LCCR4 bit 31, which may halve the
+	 * divisor to a 6.5 MHz pixel clock. pixelclk-active 0 is the ROM's
+	 * LCCR3 PCP = 1.
 	 *
 	 * The ROM also sets LCCR0.LDDALT, which pxafb's DT path cannot
-	 * express; whether the panel needs it is UNVERIFIED.
+	 * express.
 	 */
 	panel {
 		lcd-type = "color-tft";
@@ -246,15 +247,16 @@
 	/*
 	 * PWM0 period (500 + 1) * (2 + 1) / 13 MHz, as the ROM programs it.
 	 * The levels are the ROM's 21 duty steps out of 501; the final 501
-	 * keeps that scale and adds a full-on step the ROM never uses.
-	 * Duty polarity (higher = brighter) is UNVERIFIED. The ROM raises the
-	 * enable 30 ms after the PWM and drops it first.
+	 * keeps that scale and adds a full-on step the ROM never uses: it
+	 * caps the duty at 300. Higher duty is taken as brighter. The ROM
+	 * raises the enable 95 ms after enabling the LCD controller, with
+	 * the PWM already running, and drops it first.
 	 */
 	backlight: backlight {
 		compatible = "pwm-backlight";
 		pwms = <&pwm0 115615>;
 		enable-gpios = <&latch 2 GPIO_ACTIVE_HIGH>;
-		post-pwm-on-delay-ms = <30>;
+		post-pwm-on-delay-ms = <95>;
 		brightness-levels = <0 2 3 5 8 10 20 30 40 60 80 100 120 140
 				     160 180 200 220 240 270 300 501>;
 		default-brightness-level = <10>;
