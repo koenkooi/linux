@@ -229,6 +229,24 @@ static int orinoco_cs_probe(struct pcmcia_device *link)
 		goto failed;
 
 	ret = orinoco_init(priv);
+
+	/* A Prism card reprobed without a power cycle, after a driver
+	 * reload, can still be running a RAM firmware download in a state
+	 * the new instance cannot use: the MAC address RID reads as empty
+	 * (-ENODATA), only the Primary runs (-ENODEV), or the card does not
+	 * answer. Restart it once, undoing genesis mode; the socket reset
+	 * cannot be used here, it calls back into this driver under the
+	 * device lock that probe holds.
+	 */
+	if ((ret == -ENODATA || ret == -ENODEV) &&
+	    !priv_to_wiphy(priv)->registered) {
+		dev_warn(&link->dev,
+			 "orinoco_cs: card initialisation failed (%d); soft-resetting it and trying again\n",
+			 ret);
+		if (!orinoco_cs_boot_reset(priv))
+			ret = orinoco_init(priv);
+	}
+
 	if (ret) {
 		dev_err(&link->dev, "orinoco_cs: orinoco_init() failed: %d\n",
 			ret);
