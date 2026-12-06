@@ -299,6 +299,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_TSCS42XX
 	imply SND_SOC_TSCS454
 	imply SND_SOC_TS3A227E
+	imply SND_SOC_TSC2101
 	imply SND_SOC_TWL4030
 	imply SND_SOC_TWL6040
 	imply SND_SOC_UDA1334
@@ -2400,6 +2401,17 @@ config SND_SOC_TLV320ADCX140
 config SND_SOC_TS3A227E
 	tristate "TI Headset/Mic detect and keypress chip"
 	depends on I2C
+
+config SND_SOC_TSC2101
+	tristate "Texas Instruments TSC2101 CODEC"
+	depends on MFD_TSC2101
+	help
+	  Add support for the audio codec of the Texas Instruments TSC2101
+	  touch screen controller and audio codec. It drives the stereo DAC
+	  for playback to the headset outputs or the loudspeaker driver,
+	  following the codec's own headset detection.
+
+	  If unsure, say N.
 
 config SND_SOC_TSCS42XX
 	tristate "Tempo Semiconductor TSCS42xx CODEC"
