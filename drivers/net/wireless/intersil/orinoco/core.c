@@ -2161,10 +2161,9 @@ int orinoco_init(struct orinoco_private *priv)
 	priv->promiscuous = 0;
 
 	/* The wiphy capabilities depend on the RIDs read above */
-	if (orinoco_wiphy_register(wiphy)) {
-		err = -ENODEV;
+	err = orinoco_wiphy_register(wiphy);
+	if (err)
 		goto out;
-	}
 
 	/* Make the hardware available, as long as it hasn't been
 	 * removed elsewhere (e.g. by PCMCIA hot unplug)
