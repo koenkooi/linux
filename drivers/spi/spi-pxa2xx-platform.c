@@ -5,6 +5,7 @@
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/init.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
@@ -143,6 +144,16 @@ static int pxa2xx_spi_platform_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct ssp_device *ssp;
 	int ret;
+
+	/*
+	 * drivers/soc/pxa/ssp.c binds the PXA27x SSP ports that have no
+	 * child nodes, so that other drivers can borrow them; it declines
+	 * the others. Decline the childless ones here to match, whichever
+	 * of the two drivers registers first.
+	 */
+	if (of_device_is_compatible(dev->of_node, "mrvl,pxa27x-ssp") &&
+	    !of_get_available_child_count(dev->of_node))
+		return -ENODEV;
 
 	platform_info = dev_get_platdata(dev);
 	if (!platform_info) {
