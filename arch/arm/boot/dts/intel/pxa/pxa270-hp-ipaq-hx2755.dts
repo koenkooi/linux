@@ -338,6 +338,18 @@
 			linux,code = <KEY_PROG4>;
 			gpios = <&gpio 98 GPIO_ACTIVE_HIGH>;
 		};
+
+		/*
+		 * Low when the battery cover is open; WinCE then suspends at
+		 * once, and it wakes on either edge.
+		 */
+		switch-battery-cover {
+			label = "Battery cover";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_MACHINE_COVER>;
+			gpios = <&gpio 9 GPIO_ACTIVE_HIGH>;
+			wakeup-source;
+		};
 	};
 
 	/*
@@ -845,8 +857,8 @@
 	};
 
 	key_pins: key-pins {
-		groups = "P0", "P90", "P91", "P93", "P94", "P95", "P96", "P97",
-			 "P98", "P100", "P101";
+		groups = "P0", "P9", "P90", "P91", "P93", "P94", "P95", "P96",
+			 "P97", "P98", "P100", "P101";
 		function = "gpio_in";
 	};
 
