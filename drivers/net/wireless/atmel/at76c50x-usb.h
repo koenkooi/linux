@@ -415,6 +415,10 @@ struct at76_priv {
 	int scan_mode;		/* SCAN_TYPE_ACTIVE, SCAN_TYPE_PASSIVE */
 	bool scanning;		/* if set, the scan is running */
 
+	unsigned long join_time;	/* jiffies of the last CMD_JOIN */
+	bool prot_tx_seen;		/* protected frame sent since then */
+	bool prot_rx_seen;		/* protected frame received since then */
+
 	u8 pm_mode;		/* power management mode */
 	u32 pm_period;		/* power management period in microseconds */
 

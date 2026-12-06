@@ -48,7 +48,7 @@
 #define DRIVER_DESC "Atmel at76x USB Wireless LAN Driver"
 
 /* at76_debug bits */
-#define DBG_PROGRESS		0x00000001	/* authentication/accociation */
+#define DBG_PROGRESS		0x00000001	/* join, scan, first protected frames */
 #define DBG_BSS_TABLE		0x00000002	/* show BSS table after scans */
 #define DBG_IOCTL		0x00000004	/* ioctl calls / settings */
 #define DBG_MAC_STATE		0x00000008	/* MAC state transitions */
@@ -1547,6 +1547,7 @@ static void at76_rx_tasklet(struct tasklet_struct *t)
 	struct urb *urb = priv->rx_urb;
 	struct at76_rx_buffer *buf;
 	struct ieee80211_rx_status rx_status = { 0 };
+	struct ieee80211_hdr *rx_hdr;
 
 	if (priv->device_unplugged) {
 		at76_dbg(DBG_DEVSTART, "device unplugged");
@@ -1600,6 +1601,16 @@ static void at76_rx_tasklet(struct tasklet_struct *t)
 
 	skb_pull(priv->rx_skb, AT76_RX_HDRLEN);
 	skb_trim(priv->rx_skb, le16_to_cpu(buf->wlength));
+
+	rx_hdr = (struct ieee80211_hdr *)priv->rx_skb->data;
+	if (priv->rx_skb->len >= 2 && !READ_ONCE(priv->prot_rx_seen) &&
+	    ieee80211_has_protected(rx_hdr->frame_control)) {
+		WRITE_ONCE(priv->prot_rx_seen, true);
+		at76_dbg(DBG_PROGRESS,
+			 "first protected rx %u ms after join, len %u rate %d",
+			 jiffies_to_msecs(jiffies - READ_ONCE(priv->join_time)),
+			 priv->rx_skb->len, buf->rx_rate);
+	}
 	at76_dbg_dump(DBG_RX_DATA, priv->rx_skb->data,
 		      priv->rx_skb->len, "RX: len=%d", priv->rx_skb->len);
 
@@ -1735,6 +1746,15 @@ static int at76_join(struct at76_priv *priv)
 	join.channel = priv->channel;
 	join.timeout = cpu_to_le16(2000);
 
+	/* Restart the timing before the command so that a failed join cannot
+	 * leave timings from the previous one behind.
+	 */
+	WRITE_ONCE(priv->join_time, jiffies);
+	WRITE_ONCE(priv->prot_tx_seen, false);
+	WRITE_ONCE(priv->prot_rx_seen, false);
+
+	at76_dbg(DBG_PROGRESS, "joining %pM on channel %d", priv->bssid,
+		 priv->channel);
 	at76_dbg(DBG_MAC80211, "%s: sending CMD_JOIN", __func__);
 	ret = at76_set_card_command(priv->udev, CMD_JOIN, &join,
 				    sizeof(struct at76_req_join));
@@ -1742,6 +1762,7 @@ static int at76_join(struct at76_priv *priv)
 	if (ret < 0) {
 		wiphy_err(priv->hw->wiphy, "at76_set_card_command failed: %d\n",
 			  ret);
+		at76_dbg(DBG_PROGRESS, "join failed: command error %d", ret);
 		return 0;
 	}
 
@@ -1750,8 +1771,12 @@ static int at76_join(struct at76_priv *priv)
 	if (ret != CMD_STATUS_COMPLETE) {
 		wiphy_err(priv->hw->wiphy, "at76_wait_completion failed: %d\n",
 			  ret);
+		at76_dbg(DBG_PROGRESS, "join failed: status 0x%02x", ret);
 		return 0;
 	}
+
+	at76_dbg(DBG_PROGRESS, "joined after %u ms",
+		 jiffies_to_msecs(jiffies - READ_ONCE(priv->join_time)));
 
 	at76_set_pm_mode(priv);
 
@@ -1863,6 +1888,16 @@ static void at76_mac80211_tx(struct ieee80211_hw *hw,
 	tx_buffer->tx_rate = ieee80211_get_tx_rate(hw, info)->hw_value;
 	memset(tx_buffer->reserved, 0, sizeof(tx_buffer->reserved));
 	memcpy(tx_buffer->packet, skb->data, skb->len);
+
+	if (!READ_ONCE(priv->prot_tx_seen) &&
+	    ieee80211_has_protected(mgmt->frame_control)) {
+		WRITE_ONCE(priv->prot_tx_seen, true);
+		at76_dbg(DBG_PROGRESS,
+			 "first protected tx %u ms after join, len %u rate %d",
+			 jiffies_to_msecs(jiffies - READ_ONCE(priv->join_time)),
+			 skb->len,
+			 tx_buffer->tx_rate);
+	}
 
 	at76_dbg(DBG_TX_DATA, "%s tx: wlen 0x%x pad 0x%x rate %d hdr",
 		 wiphy_name(priv->hw->wiphy), le16_to_cpu(tx_buffer->wlength),
@@ -2051,6 +2086,8 @@ static int at76_hw_scan(struct ieee80211_hw *hw,
 	scan.international_scan = 0;
 
 	at76_dbg(DBG_MAC80211, "%s: sending CMD_SCAN", __func__);
+	at76_dbg(DBG_PROGRESS, "hw scan, %s", is_valid_ether_addr(priv->bssid) ?
+		 "joined" : "not joined");
 	ret = at76_set_card_command(priv->udev, CMD_SCAN, &scan, sizeof(scan));
 
 	if (ret < 0) {
