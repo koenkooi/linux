@@ -2040,6 +2040,19 @@ config TI_TSC2046
 	  This driver can also be built as a module. If so, the module will be
 	  called ti-tsc2046.
 
+config TI_TSC2101_ADC
+	tristate "Texas Instruments TSC2101 auxiliary ADC driver"
+	depends on MFD_TSC2101
+	help
+	  Say yes here to build support for the battery, auxiliary and
+	  temperature inputs of the Texas Instruments TSC2101 touch screen
+	  controller and audio codec.
+
+	  This driver can also be built as a module. If so, the module will be
+	  called ti-tsc2101-adc.
+
+	  If unsure, say N.
+
 config TWL4030_MADC
 	tristate "TWL4030 MADC (Monitoring A/D Converter)"
 	depends on TWL4030_CORE
