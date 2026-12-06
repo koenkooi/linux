@@ -118,13 +118,17 @@
 
 		/*
 		 * Outputs: 0 CF socket 1 power, 1 LCD panel power, 2 backlight
-		 * enable, 3 unknown (cleared at audio init), 4 IrDA transceiver
-		 * shutdown, 5 SD power, 6 TSC2101 power, 7 CF socket 0 reset,
-		 * 8 CF socket 1 reset, 9 and 10 unknown, 11 power LED
-		 * (UNVERIFIED), 12 unknown. Output 4 starts high so the IrDA
-		 * transceiver stays shut down; mainline has no SIR stack to
-		 * drive it. The probe also drives the unknown outputs 3, 9, 10
-		 * and 12 low.
+		 * enable, 3 high only in suspend, 4 IrDA transceiver shutdown,
+		 * 5 SD power, 6 TSC2101 power, 7 CF socket 0 reset, 8 CF socket 1
+		 * reset, 9 a rail WinCE keeps on while running and drops in
+		 * suspend, 10 set with external power and a full battery, 11 set
+		 * only for high-power USB charging, 12 an extra control of the
+		 * second panel type. The roles of 3 and 9 to 12 are unknown.
+		 *
+		 * The probe drives the Windows Mobile 5 running state of the
+		 * outputs that have no consumer: 4 high so the IrDA transceiver
+		 * stays shut down, since mainline has no SIR stack to drive it,
+		 * and 9 high; 3 and 10 to 12 low.
 		 */
 		latch: gpio@0 {
 			compatible = "fairchild,74hc595";
@@ -132,7 +136,7 @@
 			gpio-controller;
 			#gpio-cells = <2>;
 			registers-number = <2>;
-			lines-initial-states = <0x0010>;
+			lines-initial-states = <0x0210>;
 		};
 	};
 
@@ -710,9 +714,21 @@
 	};
 
 	latch_pins: latch-pins {
-		groups = "P18", "P52", "P88";
-		function = "gpio_out";
-		low-power-disable;
+		latch-out-pins {
+			groups = "P18", "P52", "P88";
+			function = "gpio_out";
+			low-power-disable;
+		};
+
+		/*
+		 * The boot pin table leaves GPIO53 an output, and every Windows
+		 * Mobile 5 latch writer turns it into an input before shifting.
+		 * What drives it is unknown.
+		 */
+		latch-sense-pins {
+			groups = "P53";
+			function = "gpio_in";
+		};
 	};
 
 	pwm0_pins: pwm0-pins {
