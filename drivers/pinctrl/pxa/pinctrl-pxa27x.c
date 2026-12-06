@@ -84,7 +84,7 @@ static const struct pxa_desc_pin pxa27x_pins[] = {
 	PXA_GPIO_PIN(PXA_PINCTRL_PIN(23),
 		     PXA_FUNCTION(0, 2, "SSPSCLK_IN"),
 		     PXA_FUNCTION(1, 1, "CIF_MCLK"),
-		     PXA_FUNCTION(1, 1, "SSPSCLK_OUT")),
+		     PXA_FUNCTION(1, 2, "SSPSCLK_OUT")),
 	PXA_GPIO_PIN(PXA_PINCTRL_PIN(24),
 		     PXA_FUNCTION(0, 1, "CIF_FV_IN"),
 		     PXA_FUNCTION(0, 2, "SSPSFRM_IN"),
