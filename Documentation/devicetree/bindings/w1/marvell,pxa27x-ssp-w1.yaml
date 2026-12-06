@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/w1/marvell,pxa27x-ssp-w1.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Marvell PXA27x SSP 1-Wire Bus Master
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  A 1-Wire bus driven by a PXA27x SSP port. The port runs in TI
+  synchronous serial format with 10-bit frames, and each frame is one
+  1-Wire time slot: the bit clock is slowed down for the reset pulse and
+  sped up for the read and write slots. The port's TXD pin drives the
+  bus and its RXD pin samples it. SCLK and SFRM are not used.
+
+  The board provides the bus pull-up and keeps TXD's high level from
+  overriding a slave that pulls the bus low, so that RXD sees the slave
+  during a read slot.
+
+  While the port is disabled or reconfigured, TXD is switched to a GPIO
+  driven high so that the bus stays released.
+
+properties:
+  compatible:
+    const: marvell,pxa27x-ssp-w1
+
+  marvell,ssp:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The SSP port that generates the time slots. That port must have no
+      child nodes of its own.
+
+  txd-gpios:
+    maxItems: 1
+    description:
+      The port's TXD pin as a GPIO. It is driven high while the "init" pin
+      state is selected.
+
+  pinctrl-names:
+    items:
+      - const: default
+      - const: init
+
+  pinctrl-0:
+    description: TXD and RXD muxed to the SSP port.
+
+  pinctrl-1:
+    description:
+      TXD as a GPIO output, RXD muxed to the SSP port. Selected before the
+      port is set up, whenever it is reconfigured and when it is shut down.
+
+required:
+  - compatible
+  - marvell,ssp
+  - txd-gpios
+  - pinctrl-names
+  - pinctrl-0
+  - pinctrl-1
+
+additionalProperties:
+  type: object
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    onewire {
+        compatible = "marvell,pxa27x-ssp-w1";
+        marvell,ssp = <&ssp2>;
+        txd-gpios = <&gpio 87 GPIO_ACTIVE_HIGH>;
+        pinctrl-names = "default", "init";
+        pinctrl-0 = <&w1_pins>;
+        pinctrl-1 = <&w1_gpio_pins>;
+
+        battery {
+            compatible = "maxim,ds2760";
+        };
+    };
+...
