@@ -1494,9 +1494,10 @@ static void orinoco_process_linkstatus(struct work_struct *work)
 		container_of(work, struct orinoco_private, link_work);
 	struct net_device *dev;
 	enum {
-		LINK_NONE, LINK_CONNECTED, LINK_ROAMED, LINK_ASSOC_FAILED,
-		LINK_LOST
+		LINK_NONE, LINK_CONNECTED, LINK_ROAMED, LINK_WPA_ROAMED,
+		LINK_ASSOC_FAILED, LINK_LOST
 	} action = LINK_NONE;
+	struct orinoco_ccmp_key *old_keys[ORINOCO_WPA_NKEYS] = {};
 	u8 bssid[ETH_ALEN];
 	char ssid[IEEE80211_MAX_SSID_LEN + 1];
 	u8 req_ie[ORINOCO_MAX_WPA_IE];
@@ -1550,6 +1551,20 @@ static void orinoco_process_linkstatus(struct work_struct *work)
 			    priv->firmware_type == FIRMWARE_TYPE_INTERSIL)
 				hermes_write_wordrec(&priv->hw, USER_BAP,
 						     HERMES_RID_CNFROAMINGMODE, 3);
+		} else if (priv->associated &&
+			   !ether_addr_equal(priv->assoc_bssid, bssid) &&
+			   priv->wpa_mode) {
+			/* The keys belong to the old AP and no handshake
+			 * follows a firmware roam. End the connection as
+			 * .disconnect would, including the commit that turns
+			 * the firmware's association off, so that nothing
+			 * leaves in the clear and the supplicant reconnects.
+			 */
+			__orinoco_forget_connection(priv, old_keys);
+			priv->associated = 0;
+			netif_carrier_off(dev);
+			orinoco_commit(priv);
+			action = LINK_WPA_ROAMED;
 		} else if (priv->associated &&
 			   !ether_addr_equal(priv->assoc_bssid, bssid)) {
 			memcpy(priv->assoc_bssid, bssid, ETH_ALEN);
@@ -1641,6 +1656,14 @@ static void orinoco_process_linkstatus(struct work_struct *work)
 		cfg80211_roamed(dev, &info, GFP_KERNEL);
 		break;
 	}
+
+	case LINK_WPA_ROAMED:
+		netdev_info(dev, "Firmware roamed to %pM; ending the WPA2 association\n",
+			    bssid);
+		orinoco_wpa_free_keys(old_keys);
+		cfg80211_disconnected(dev, WLAN_REASON_UNSPECIFIED, NULL, 0,
+				      true, GFP_KERNEL);
+		break;
 
 	case LINK_ASSOC_FAILED:
 		orinoco_wpa_wipe_keys(priv);
