@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/pcmcia/hp,ipaq-hx2755-pcmcia.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: HP iPAQ hx2755 CompactFlash sockets
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  The two CompactFlash sockets of the HP iPAQ hx2755, wired to the PXA27x's
+  two PC Card sockets. Socket 0 is the user CompactFlash slot. Socket 1 is
+  internal, has no card detect and holds the Wi-Fi card on the models that
+  have one.
+
+  The card's address and data signals ride the SoC's own PC Card interface,
+  whose pins the board muxes, so the node has no register window or
+  interrupt of its own. It describes the board wiring around that
+  interface: per socket a ready/interrupt request input, a reset output and
+  a switched supply, and for socket 0 a card detect input.
+
+  While socket 1 is powered, socket 0 is powered up with the PSKTSEL pin
+  taken away from the PC Card controller and held low as a GPIO, so the
+  node carries a second pin state that muxes PSKTSEL as a GPIO and the GPIO
+  that then drives it.
+
+properties:
+  $nodename:
+    const: pcmcia
+
+  compatible:
+    const: hp,ipaq-hx2755-pcmcia
+
+  clocks:
+    maxItems: 1
+    description:
+      The memory controller clock, which the PC Card bus timing is derived
+      from.
+
+  psktsel-gpios:
+    maxItems: 1
+    description:
+      The PSKTSEL pin as a GPIO, driven while the "gpio" pin state is
+      selected.
+
+  pinctrl-0: true
+
+  pinctrl-1: true
+
+  pinctrl-names:
+    items:
+      - const: default
+      - const: gpio
+
+  '#address-cells':
+    const: 1
+
+  '#size-cells':
+    const: 0
+
+patternProperties:
+  '^socket@[01]$':
+    type: object
+    description:
+      One PC Card socket. The unit address is the PXA27x socket number.
+
+    properties:
+      reg:
+        maximum: 1
+
+      detect-gpios:
+        maxItems: 1
+        description:
+          Card detect, asserted while a card is seated. Must be usable as an
+          interrupt source so that insertion and removal are noticed.
+
+      non-removable:
+        type: boolean
+        description:
+          The socket has no card detect, and a card in it is permanently
+          seated.
+
+      ready-gpios:
+        maxItems: 1
+        description:
+          The card's ready/busy indication for memory cards and interrupt
+          request for I/O cards. Must be usable as an interrupt source.
+
+      reset-gpios:
+        maxItems: 1
+        description:
+          The card's RESET pin.
+
+      vcc-supply:
+        description:
+          The socket's switched Vcc supply.
+
+      wakeup-source: true
+
+    required:
+      - reg
+      - ready-gpios
+      - reset-gpios
+      - vcc-supply
+
+    oneOf:
+      - required:
+          - detect-gpios
+      - required:
+          - non-removable
+
+    additionalProperties: false
+
+required:
+  - compatible
+  - clocks
+  - psktsel-gpios
+  - pinctrl-0
+  - pinctrl-1
+  - pinctrl-names
+  - '#address-cells'
+  - '#size-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/pxa-clock.h>
+    #include <dt-bindings/gpio/gpio.h>
+
+    pcmcia {
+        compatible = "hp,ipaq-hx2755-pcmcia";
+        clocks = <&clks CLK_MEMC>;
+        pinctrl-names = "default", "gpio";
+        pinctrl-0 = <&pcmcia_pins &pcmcia_psktsel_pins>;
+        pinctrl-1 = <&pcmcia_pins &pcmcia_psktsel_gpio_pins>;
+        psktsel-gpios = <&gpio 104 GPIO_ACTIVE_HIGH>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        socket@0 {
+            reg = <0>;
+            detect-gpios = <&gpio 13 GPIO_ACTIVE_LOW>;
+            ready-gpios = <&gpio 11 GPIO_ACTIVE_HIGH>;
+            reset-gpios = <&latch 7 GPIO_ACTIVE_HIGH>;
+            vcc-supply = <&reg_cf0>;
+            wakeup-source;
+        };
+
+        socket@1 {
+            reg = <1>;
+            non-removable;
+            ready-gpios = <&gpio 54 GPIO_ACTIVE_HIGH>;
+            reset-gpios = <&latch 8 GPIO_ACTIVE_HIGH>;
+            vcc-supply = <&reg_cf1>;
+        };
+    };
+...
