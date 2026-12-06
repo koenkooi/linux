@@ -557,7 +557,10 @@
 	};
 };
 
-/* Card detect and write protect polarities are UNVERIFIED. */
+/*
+ * The Windows Mobile 5 SD driver offers the card bus at most 10 MHz,
+ * which the 19.5 MHz controller clock divides down to 9.75 MHz.
+ */
 &mmc0 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&mmc_pins>;
@@ -565,11 +568,11 @@
 	cd-gpios = <&gpio 38 GPIO_ACTIVE_LOW>;
 	wp-gpios = <&gpio 103 GPIO_ACTIVE_HIGH>;
 	vmmc-supply = <&reg_sd>;
-	max-frequency = <19500000>;
+	max-frequency = <10000000>;
 	status = "okay";
 };
 
-/* D+ pull-up on GPIO114, high to attach (UNVERIFIED polarity). */
+/* D+ pull-up on GPIO114, high to attach. */
 &pxa27x_udc {
 	pinctrl-names = "default";
 	pinctrl-0 = <&udc_pins>;
