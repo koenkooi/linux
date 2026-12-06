@@ -2,9 +2,9 @@
 /* fw_prism.c -- volatile (RAM-only) download of an Intersil Prism
  * Station firmware image, preceded by a RAM Primary image when the card's
  * own Primary cannot run it. Gated on FIRMWARE_TYPE_INTERSIL. It runs at
- * probe time and after a resume that lost the download when the card's
- * firmware cannot do WPA2 and the image files are installed (module
- * parameter prism_fw_auto), and on a write of 1 to
+ * probe time and after a resume or card reset that lost the download
+ * when the card's firmware cannot do WPA2 and the image files are
+ * installed (module parameter prism_fw_auto), and on a write of 1 to
  * /sys/class/net/wlanN/prism_download.
  *
  * Every hardware write in this file goes through hw->ops->init(),
@@ -50,7 +50,7 @@ MODULE_FIRMWARE(PRISM_FW_PRI_NAME);
 static bool prism_fw_auto;
 module_param(prism_fw_auto, bool, 0644);
 MODULE_PARM_DESC(prism_fw_auto,
-		 "Download the Prism RAM firmware at card insertion and after a resume that lost it, when the card's own firmware cannot do WPA2 and the image files are installed (default: off)");
+		 "Download the Prism RAM firmware at card insertion and after a resume or card reset that lost it, when the card's own firmware cannot do WPA2 and the image files are installed (default: off)");
 
 /* S-record sentinel addresses inside the S3 stream. The program-mode
  * entry point is taken from the S7 termination record's address field,
@@ -1426,6 +1426,7 @@ static int orinoco_download_intersil(struct orinoco_private *priv,
 {
 	struct device *dev = priv->dev;
 	struct prism_fw_pair fw = {};
+	bool was_ram, was_reset = false;
 	int err;
 
 	if (priv->firmware_type != FIRMWARE_TYPE_INTERSIL)
@@ -1440,6 +1441,7 @@ static int orinoco_download_intersil(struct orinoco_private *priv,
 	if (automatic && priv->has_wpa)
 		goto out;
 
+	was_ram = priv->fw_ram;
 	err = prism_fw_select(priv, &fw, automatic);
 	if (err)
 		goto out;
@@ -1459,7 +1461,20 @@ static int orinoco_download_intersil(struct orinoco_private *priv,
 	 */
 	cancel_work_sync(&priv->reset_work);
 
-	err = prism_fw_install(priv, &fw);
+	/* That reset can have reset the card and reverted a downloaded
+	 * Primary, against which the images were selected, so they are not
+	 * downloaded. An automatic download the reset queued may have found
+	 * the card quiesced here and given up; with prism_fw_auto set it is
+	 * queued again below, to select the images afresh. A sysfs writer
+	 * gets -EAGAIN and has to write again.
+	 */
+	if (was_ram && !priv->fw_ram) {
+		dev_warn(dev, "prism_download: the card was reset meanwhile; not downloading\n");
+		err = -EAGAIN;
+		was_reset = true;
+	} else {
+		err = prism_fw_install(priv, &fw);
+	}
 
 	/* orinoco_up() re-arms hw_unavailable -- and, if the interface was
 	 * open, the port/queue -- unconditionally, success or failure,
@@ -1470,6 +1485,8 @@ static int orinoco_download_intersil(struct orinoco_private *priv,
 out:
 	prism_fw_pair_free(&fw);
 	mutex_unlock(&priv->prism_fw_lock);
+	if (was_reset)
+		orinoco_prism_fw_redownload(priv);
 	return err;
 }
 
@@ -1523,15 +1540,24 @@ void orinoco_prism_fw_work(struct work_struct *work)
 }
 
 /**
- * orinoco_prism_fw_check - check a downloaded firmware after a resume
- * @priv: the card, still quiesced by orinoco_down()
+ * orinoco_prism_fw_check - check a downloaded firmware after a resume or reset
+ * @priv: the card, still quiesced
  *
  * Socket drivers that cut the card's power across suspend bring it back
  * on its flash firmware, which the driver would otherwise keep treating
  * as the downloaded one: no card reset on the reset path, and has_wpa
  * still set for firmware that rejects the WPA RIDs. Re-read the identity
  * and, if it changed, take the capabilities of what is running now.
- * Called with prism_fw_lock held, before orinoco_up().
+ * The reset work does the same after it has had to reset the card.
+ * Called before the card is made available again, with prism_fw_lock
+ * held or from the reset work, which a download cancels while holding
+ * it. That keeps the check out of a download only: the reset work does
+ * not take the lock, which a download holds while it waits for the
+ * reset, so a reset still running when the system suspends can run its
+ * check alongside the one of orinoco_cs_resume().
+ * Must not be called with priv->lock held: the check takes it to rewrite
+ * the capability bits, which share their words with wpa_mode, which
+ * orinoco_disconnect() writes under the lock while the card is quiesced.
  *
  * Return: true when the download was lost; the caller then calls
  * orinoco_prism_fw_redownload() once the card is up again.
@@ -1541,39 +1567,55 @@ bool orinoco_prism_fw_check(struct orinoco_private *priv)
 	struct wiphy *wiphy = priv_to_wiphy(priv);
 	struct hermes *hw = &priv->hw;
 	char fw_name[sizeof(wiphy->fw_version)];
+	char old_name[sizeof(wiphy->fw_version)];
+	bool lost;
 	int err;
 
 	if (!priv->fw_ram)
 		return false;
 
+	/* INIT busy-waits for the firmware to restart, too long to hold
+	 * the lock; the RID reads below only busy-wait per command.
+	 */
 	err = hw->ops->init(hw);
+
+	orinoco_lock_irq(priv);
 	if (!err)
 		err = determine_fw_capabilities(priv, fw_name, sizeof(fw_name),
 						NULL);
-	if (!err && !strcmp(fw_name, wiphy->fw_version))
+	lost = err || strcmp(fw_name, wiphy->fw_version);
+	if (lost) {
+		/* The flash firmware has none of the WPA RIDs written, and
+		 * one older than 1.7.0 does not know them: clearing them on
+		 * the next non-WPA commit would fail it.
+		 */
+		priv->fw_ram = 0;
+		priv->wpa_rids_set = 0;
+		if (err) {
+			/* The PRI range is still that of the downloaded
+			 * Primary, which the card may no longer run; a
+			 * Station image checked against it could be
+			 * downloaded alone onto the flash Primary and leave
+			 * the card dead.
+			 */
+			priv->has_pri_range = false;
+			priv->has_wpa = 0;
+		} else {
+			strscpy(old_name, wiphy->fw_version);
+			strscpy(wiphy->fw_version, fw_name);
+		}
+	}
+	orinoco_unlock_irq(priv);
+
+	if (!lost)
 		return false;
 
-	/* The flash firmware has none of the WPA RIDs written, and one
-	 * older than 1.7.0 does not know them: clearing them on the next
-	 * non-WPA commit would fail it.
-	 */
-	priv->fw_ram = 0;
-	priv->wpa_rids_set = 0;
-	if (err) {
-		/* The PRI range is still that of the downloaded Primary,
-		 * which the card may no longer run; a Station image checked
-		 * against it could be downloaded alone onto the flash
-		 * Primary and leave the card dead.
-		 */
-		priv->has_pri_range = false;
-		priv->has_wpa = 0;
-		dev_warn(priv->dev, "prism_download: cannot identify the firmware after resume (%d); treating the download as lost\n",
+	if (err)
+		dev_warn(priv->dev, "prism_download: cannot identify the firmware after a resume or reset (%d); treating the download as lost\n",
 			 err);
-	} else {
+	else
 		dev_info(priv->dev, "prism_download: the card came back on %s instead of the downloaded %s\n",
-			 fw_name, wiphy->fw_version);
-		strscpy(wiphy->fw_version, fw_name);
-	}
+			 fw_name, old_name);
 
 	return true;
 }
