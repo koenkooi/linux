@@ -313,6 +313,10 @@ int keypad_set_wake(unsigned int on)
 		gpio = pxa27x_pkwr_gpio[i];
 		d = &gpio_desc[gpio];
 
+		/* skip pads that wake through PWER instead (GPIO13) */
+		if (!d->keypad_gpio)
+			continue;
+
 		/* skip if configured as generic GPIO */
 		if (MFP_AF(d->config) == 0)
 			continue;
@@ -374,6 +378,7 @@ static void __init pxa27x_mfp_init(void)
 			continue;
 
 		gpio_desc[i].can_wakeup = 1;
+		gpio_desc[i].keypad_gpio = 0;
 		gpio_desc[i].mask = GPIO_bit(i);
 	}
 
