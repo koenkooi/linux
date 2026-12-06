@@ -2077,6 +2077,13 @@ static int at76_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 		 __func__, hw->conf.chandef.chan->hw_value);
 	at76_dbg_dump(DBG_MAC80211, priv->bssid, ETH_ALEN, "bssid:");
 
+	/* CMD_JOIN and CMD_SCAN restart the firmware's synchronisation with
+	 * the BSS. Idle, retry limit and the other changes this firmware
+	 * has no setting for must not do that in the middle of a session.
+	 */
+	if (!(changed & IEEE80211_CONF_CHANGE_CHANNEL))
+		return 0;
+
 	mutex_lock(&priv->mtx);
 
 	priv->channel = hw->conf.chandef.chan->hw_value;
