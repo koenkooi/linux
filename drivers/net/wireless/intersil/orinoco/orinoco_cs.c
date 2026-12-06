@@ -304,6 +304,7 @@ static void orinoco_cs_remove(struct pcmcia_device *link)
 	 * first. free_orinocodev() issues the same calls again later,
 	 * which is harmless.
 	 */
+	cancel_work_sync(&priv->fw_work);
 	cancel_work_sync(&priv->reset_work);
 	cancel_work_sync(&priv->link_work);
 	cancel_work_sync(&priv->join_work);
@@ -347,15 +348,22 @@ static int orinoco_cs_resume(struct pcmcia_device *link)
 {
 	struct orinoco_private *priv = link->priv;
 	struct orinoco_pccard *card = priv->card;
+	bool fw_lost;
 	int err;
 
 	if (test_bit(0, &card->hard_reset_in_progress))
 		return 0;
 
 	mutex_lock(&priv->prism_fw_lock);
-	orinoco_prism_fw_resume(priv);
+	fw_lost = orinoco_prism_fw_check(priv);
 	err = orinoco_up(priv);
 	mutex_unlock(&priv->prism_fw_lock);
+
+	/* Also when orinoco_up() failed: the download brackets itself with
+	 * its own down and up, so it needs no card that came up here.
+	 */
+	if (fw_lost)
+		orinoco_prism_fw_redownload(priv);
 
 	return err;
 }
