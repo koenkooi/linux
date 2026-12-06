@@ -114,6 +114,8 @@ struct orinoco_private {
 	 */
 	unsigned int connect_pending:1;
 	unsigned int associated:1;
+	/* orinoco_down() ended a WPA2 association; orinoco_up() reports it */
+	unsigned int wpa_drop_pending:1;
 	u8 assoc_bssid[ETH_ALEN];
 	struct work_struct link_work;
 	struct work_struct join_work;

@@ -2397,6 +2397,7 @@ int orinoco_up(struct orinoco_private *priv)
 {
 	struct net_device *dev = priv->ndev;
 	unsigned long flags;
+	bool drop_wpa;
 	int err, ret;
 
 	priv->hw.ops->lock_irqsave(&priv->lock, &flags);
@@ -2408,6 +2409,14 @@ int orinoco_up(struct orinoco_private *priv)
 	netif_device_attach(dev);
 	priv->hw_unavailable--;
 
+	/* Same rule as orinoco_reset(): a .disconnect that came in while
+	 * the card was down has reported the loss already.
+	 */
+	drop_wpa = priv->wpa_drop_pending && priv->associated;
+	priv->wpa_drop_pending = 0;
+	if (drop_wpa)
+		priv->associated = 0;
+
 	if (!ret && priv->open && !priv->hw_unavailable) {
 		err = __orinoco_up(priv);
 		if (err) {
@@ -2418,12 +2427,19 @@ int orinoco_up(struct orinoco_private *priv)
 
 	priv->hw.ops->unlock_irqrestore(&priv->lock, &flags);
 
+	if (drop_wpa) {
+		netdev_info(dev, "Taking the card down ended the WPA2 association\n");
+		cfg80211_disconnected(dev, WLAN_REASON_UNSPECIFIED, NULL, 0,
+				      true, GFP_KERNEL);
+	}
+
 	return ret;
 }
 EXPORT_SYMBOL(orinoco_up);
 
 void orinoco_down(struct orinoco_private *priv)
 {
+	struct orinoco_ccmp_key *old_keys[ORINOCO_WPA_NKEYS] = {};
 	struct net_device *dev = priv->ndev;
 	unsigned long flags;
 	int err;
@@ -2433,8 +2449,20 @@ void orinoco_down(struct orinoco_private *priv)
 	if (err)
 		netdev_warn(dev, "Error %d downing interface\n", err);
 
+	/* The card comes back from a socket power cycle or a firmware
+	 * download with none of the association, so a WPA2 connection
+	 * ends here exactly as in orinoco_reset(). On system sleep
+	 * cfg80211 has already disconnected and this does nothing.
+	 */
+	if (priv->associated && priv->wpa_mode) {
+		__orinoco_forget_connection(priv, old_keys);
+		priv->wpa_drop_pending = 1;
+	}
+
 	netif_device_detach(dev);
 	priv->hw_unavailable++;
 	priv->hw.ops->unlock_irqrestore(&priv->lock, &flags);
+
+	orinoco_wpa_free_keys(old_keys);
 }
 EXPORT_SYMBOL(orinoco_down);
