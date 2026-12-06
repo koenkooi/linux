@@ -80,6 +80,12 @@ struct orinoco_private {
 	 */
 	int (*cor_sreset)(struct orinoco_private *priv);
 	int (*genesis_reset)(struct orinoco_private *priv, u8 hcr);
+	/* A COR soft reset that also puts back the CCSR value a card has
+	 * after power-up, for restarting a card that was left in or after
+	 * genesis mode. It does not go through the socket, so it is usable
+	 * under the device lock. NULL where the bus has no such registers.
+	 */
+	int (*boot_reset)(struct orinoco_private *priv);
 
 	/* Filled by orinoco_wiphy_register() once the RIDs are read */
 	struct ieee80211_supported_band band;

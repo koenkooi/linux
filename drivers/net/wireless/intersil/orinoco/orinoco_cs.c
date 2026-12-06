@@ -113,6 +113,22 @@ static int orinoco_cs_genesis_reset(struct orinoco_private *priv, u8 hcr)
 	return 0;
 }
 
+/* A genesis-mode download leaves a run HCR (0x07 or 0x17) in CCSR, which
+ * a COR soft reset alone does not change. Hold the soft reset across a
+ * write of 0, the CCSR value after power-up and the one
+ * pcmcia_enable_device() writes for this driver on a card that declares
+ * the register, so the card restarts the way it does after insertion.
+ */
+static int orinoco_cs_boot_reset(struct orinoco_private *priv)
+{
+	int err;
+
+	err = orinoco_cs_genesis_reset(priv, 0);
+	if (!err)
+		msleep(100);
+	return err;
+}
+
 static bool force_16bit = true;
 module_param(force_16bit, bool, 0444);
 MODULE_PARM_DESC(force_16bit,
@@ -166,6 +182,7 @@ static int orinoco_cs_probe(struct pcmcia_device *link)
 	card = priv->card;
 	priv->cor_sreset = orinoco_cs_cor_sreset;
 	priv->genesis_reset = orinoco_cs_genesis_reset;
+	priv->boot_reset = orinoco_cs_boot_reset;
 
 	/* Link both structures together */
 	card->p_dev = link;

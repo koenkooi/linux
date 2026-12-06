@@ -1082,7 +1082,8 @@ static int prism_fw_prepare_image(struct orinoco_private *priv,
  * for a Station image; a RAM Primary goes through genesis mode instead.
  */
 static int prism_fw_run_image(struct orinoco_private *priv,
-			      struct prism_fw_image *img, const char *what)
+			      struct prism_fw_image *img, const char *what,
+			      bool *touched)
 {
 	struct device *dev = priv->dev;
 	struct hermes *hw = &priv->hw;
@@ -1096,6 +1097,7 @@ static int prism_fw_run_image(struct orinoco_private *priv,
 
 	dev_info(dev, "prism_download: entering program mode, entry point 0x%08x\n",
 		 img->entry_point);
+	*touched = true;
 	err = hw->ops->program_init(hw, img->entry_point);
 	if (err) {
 		dev_err(dev, "prism_download: program_init failed: %d\n", err);
@@ -1166,7 +1168,8 @@ static int prism_fw_genesis_probe(struct orinoco_private *priv, u8 hcr)
 }
 
 static int prism_fw_run_primary_genesis(struct orinoco_private *priv,
-					struct prism_fw_image *img)
+					struct prism_fw_image *img,
+					bool *touched)
 {
 	struct device *dev = priv->dev;
 	struct hermes *hw = &priv->hw;
@@ -1185,6 +1188,7 @@ static int prism_fw_run_primary_genesis(struct orinoco_private *priv,
 	if (err)
 		return err;
 
+	*touched = true;
 	err = hw->ops->aux_enable(hw, 1);
 	if (err) {
 		dev_err(dev, "prism_download: cannot open the AUX port: %d\n", err);
@@ -1236,21 +1240,151 @@ out:
 	return err;
 }
 
-/* One trigger, one or two images. The Station image says which PRI
- * interface range it needs; if the Primary the card is running does not
- * supply it, a RAM Primary that does is downloaded first
- * (PRISM_FW_PRI_NAME) and the Station image after it. A Station image the
- * card's Primary already satisfies is downloaded alone, as before. An
- * incompatible pairing with no Primary available is refused before the
- * card is touched.
+/* The Station image and, when the card's Primary cannot run it, the RAM
+ * Primary to download before it.
+ */
+struct prism_fw_pair {
+	struct prism_fw_image sta;
+	struct prism_fw_image pri;
+	bool have_pri;
+};
+
+static void prism_fw_pair_free(struct prism_fw_pair *fw)
+{
+	prism_fw_free(&fw->sta);
+	prism_fw_free(&fw->pri);
+}
+
+/* The Station image says which PRI interface range it needs; if the
+ * Primary the card is running does not supply it, a RAM Primary that
+ * does (PRISM_FW_PRI_NAME) goes first. An incompatible pairing with no
+ * Primary available is refused here, before the card is touched.
+ */
+static int prism_fw_select(struct orinoco_private *priv,
+			   struct prism_fw_pair *fw)
+{
+	struct device *dev = priv->dev;
+	int err;
+
+	err = prism_fw_load(dev, PRISM_FW_NAME, &fw->sta);
+	if (err)
+		return err;
+
+	if (!prism_fw_check_image(priv, &fw->sta, PRISM_FW_COMPONENT_STA, "station"))
+		return -EINVAL;
+
+	if (prism_fw_check_station_pri(priv, &fw->sta) != PRISM_PRI_NEED_NEWER)
+		return 0;
+
+	dev_info(dev, "prism_download: a RAM Primary is needed first; requesting \"%s\"\n",
+		 PRISM_FW_PRI_NAME);
+	err = prism_fw_load(dev, PRISM_FW_PRI_NAME, &fw->pri);
+	if (err) {
+		dev_err(dev, "prism_download: refusing: the card's Primary supplies PRI [%u,%u] and the station image needs [%u,%u]; provide a RAM Primary that supplies it as /lib/firmware/%s\n",
+			priv->pri_range_bottom, priv->pri_range_top,
+			fw->sta.req_pri_bottom, fw->sta.req_pri_top,
+			PRISM_FW_PRI_NAME);
+		return err;
+	}
+	fw->have_pri = true;
+
+	if (!prism_fw_check_image(priv, &fw->pri, PRISM_FW_COMPONENT_PRI, "primary") ||
+	    !prism_fw_check_primary_supplies(dev, &fw->pri, &fw->sta))
+		return -EINVAL;
+
+	return 0;
+}
+
+/* A download that failed half way leaves a card that runs no Station
+ * firmware, or none at all, and that used to need a re-seat. A card
+ * reset that undoes genesis mode is meant to start it again from its
+ * flash firmware. The bus glue's hard reset cannot be used: it bounces
+ * the socket through the PCMCIA suspend/resume callbacks, which take the
+ * device lock, and remove holds that lock while it waits for this
+ * download to finish.
+ */
+static void prism_fw_restore_flash(struct orinoco_private *priv)
+{
+	struct wiphy *wiphy = priv_to_wiphy(priv);
+	struct device *dev = priv->dev;
+	struct hermes *hw = &priv->hw;
+	int err = -EOPNOTSUPP;
+
+	priv->fw_ram = 0;
+	priv->has_wpa = 0;
+	priv->has_pri_range = false;
+	/* Whatever runs after the reset has none of the WPA RIDs written */
+	priv->wpa_rids_set = 0;
+
+	dev_warn(dev, "prism_download: download failed; resetting the card to restart its flash firmware\n");
+	if (priv->boot_reset)
+		err = priv->boot_reset(priv);
+	if (!err)
+		err = hw->ops->init(hw);
+	if (!err)
+		err = determine_fw_capabilities(priv, wiphy->fw_version,
+						sizeof(wiphy->fw_version),
+						&wiphy->hw_version);
+	if (err)
+		dev_err(dev, "prism_download: the card did not come back (%d); re-seat it\n",
+			err);
+	else
+		dev_info(dev, "prism_download: the card runs %s again\n",
+			 wiphy->fw_version);
+}
+
+/* Put the selected images on the card: the Primary through genesis mode,
+ * then the Station image, then re-read what runs. The caller holds
+ * prism_fw_lock and keeps the card quiesced (hw_unavailable raised).
+ */
+static int prism_fw_install(struct orinoco_private *priv,
+			    struct prism_fw_pair *fw)
+{
+	struct wiphy *wiphy = priv_to_wiphy(priv);
+	struct device *dev = priv->dev;
+	bool had_wpa = priv->has_wpa;
+	bool touched = false;
+	int err;
+
+	if (fw->have_pri) {
+		err = prism_fw_run_primary_genesis(priv, &fw->pri, &touched);
+		if (err)
+			goto fail;
+	}
+
+	err = prism_fw_run_image(priv, &fw->sta, "station", &touched);
+	if (err)
+		goto fail;
+	priv->fw_ram = 1;
+
+	/* While hw_unavailable is still raised: these RID reads use
+	 * USER_BAP, as orinoco_xmit() and the commit path do.
+	 */
+	err = determine_fw_capabilities(priv, wiphy->fw_version,
+					sizeof(wiphy->fw_version), &wiphy->hw_version);
+	if (err) {
+		dev_err(dev, "prism_download: post-download identity re-read failed: %d\n",
+			err);
+		goto fail;
+	}
+	if (!had_wpa && priv->has_wpa)
+		dev_info(dev, "WPA-PSK supported\n");
+
+	return 0;
+
+fail:
+	if (touched)
+		prism_fw_restore_flash(priv);
+	return err;
+}
+
+/* One trigger, one or two images: select them, quiesce the interface,
+ * install them and bring the interface back.
  */
 static int orinoco_download_intersil(struct orinoco_private *priv)
 {
 	struct device *dev = priv->dev;
-	struct wiphy *wiphy = priv_to_wiphy(priv);
-	struct prism_fw_image sta = {}, pri = {};
-	bool have_pri = false;
-	bool had_wpa;
+	struct prism_fw_pair fw = {};
 	int err;
 
 	if (priv->firmware_type != FIRMWARE_TYPE_INTERSIL)
@@ -1259,36 +1393,9 @@ static int orinoco_download_intersil(struct orinoco_private *priv)
 	if (!mutex_trylock(&priv->prism_fw_lock))
 		return -EBUSY;
 
-	err = prism_fw_load(dev, PRISM_FW_NAME, &sta);
+	err = prism_fw_select(priv, &fw);
 	if (err)
-		goto out_unlock;
-
-	if (!prism_fw_check_image(priv, &sta, PRISM_FW_COMPONENT_STA, "station")) {
-		err = -EINVAL;
-		goto out_free;
-	}
-
-	if (prism_fw_check_station_pri(priv, &sta) == PRISM_PRI_NEED_NEWER) {
-		dev_info(dev, "prism_download: a RAM Primary is needed first; requesting \"%s\"\n",
-			 PRISM_FW_PRI_NAME);
-		err = prism_fw_load(dev, PRISM_FW_PRI_NAME, &pri);
-		if (err) {
-			dev_err(dev, "prism_download: refusing: the card's Primary supplies PRI [%u,%u] and the station image needs [%u,%u]; provide a RAM Primary that supplies it as /lib/firmware/%s\n",
-				priv->pri_range_bottom, priv->pri_range_top,
-				sta.req_pri_bottom, sta.req_pri_top,
-				PRISM_FW_PRI_NAME);
-			goto out_free;
-		}
-		have_pri = true;
-
-		if (!prism_fw_check_image(priv, &pri, PRISM_FW_COMPONENT_PRI, "primary") ||
-		    !prism_fw_check_primary_supplies(dev, &pri, &sta)) {
-			err = -EINVAL;
-			goto out_free;
-		}
-	}
-
-	had_wpa = priv->has_wpa;
+		goto out;
 
 	/* Everything below touches live hardware. orinoco_down() quiesces
 	 * the interface exactly like PCMCIA suspend does: stops the queue,
@@ -1305,42 +1412,16 @@ static int orinoco_download_intersil(struct orinoco_private *priv)
 	 */
 	cancel_work_sync(&priv->reset_work);
 
-	if (have_pri) {
-		err = prism_fw_run_primary_genesis(priv, &pri);
-		if (err)
-			goto recover;
-	}
+	err = prism_fw_install(priv, &fw);
 
-	err = prism_fw_run_image(priv, &sta, "station");
-	if (err)
-		goto recover;
-	priv->fw_ram = 1;
-
-	/* Re-probe identity/capabilities while the port is still disabled
-	 * and hw_unavailable is still elevated -- this MUST happen before
-	 * orinoco_up() re-arms the port, or these RID reads over USER_BAP
-	 * would race live orinoco_xmit()/orinoco_hw_program_rids() traffic
-	 * on the same BAP.
-	 */
-	err = determine_fw_capabilities(priv, wiphy->fw_version,
-					sizeof(wiphy->fw_version), &wiphy->hw_version);
-	if (err)
-		dev_err(dev, "prism_download: post-download identity re-read failed: %d\n",
-			err);
-	else if (!had_wpa && priv->has_wpa)
-		dev_info(dev, "WPA-PSK supported\n");
-
-recover:
 	/* orinoco_up() re-arms hw_unavailable -- and, if the interface was
 	 * open, the port/queue -- unconditionally, success or failure,
 	 * exactly like orinoco_reset()'s own disable/reinit pattern.
 	 */
 	orinoco_up(priv);
 
-out_free:
-	prism_fw_free(&sta);
-	prism_fw_free(&pri);
-out_unlock:
+out:
+	prism_fw_pair_free(&fw);
 	mutex_unlock(&priv->prism_fw_lock);
 	return err;
 }
