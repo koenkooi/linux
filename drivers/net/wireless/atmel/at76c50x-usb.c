@@ -2511,7 +2511,7 @@ static int at76_probe(struct usb_interface *interface,
 
 	op_mode = at76_get_op_mode(udev);
 
-	at76_dbg(DBG_DEVSTART, "opmode %d", op_mode);
+	dev_info(&interface->dev, "op mode %d\n", op_mode);
 
 	/* we get OPMODE_NONE with 2.4.23, SMC2662W-AR ???
 	   we get 204 with 2.4.23, Fiberline FL-WL240u (505A+RFMD2958) ??? */
@@ -2526,8 +2526,7 @@ static int at76_probe(struct usb_interface *interface,
 	if (op_mode != OPMODE_NORMAL_NIC_WITH_FLASH
 	    && op_mode != OPMODE_NORMAL_NIC_WITHOUT_FLASH) {
 		/* download internal firmware part */
-		dev_printk(KERN_DEBUG, &interface->dev,
-			   "downloading internal firmware\n");
+		dev_info(&interface->dev, "downloading internal firmware\n");
 		ret = at76_load_internal_fw(udev, fwe);
 		if (ret < 0) {
 			dev_err(&interface->dev,
@@ -2555,8 +2554,7 @@ static int at76_probe(struct usb_interface *interface,
 		need_ext_fw = 1;
 
 	if (need_ext_fw) {
-		dev_printk(KERN_DEBUG, &interface->dev,
-			   "downloading external firmware\n");
+		dev_info(&interface->dev, "downloading external firmware\n");
 
 		ret = at76_load_external_fw(udev, fwe);
 		if (ret < 0)
@@ -2569,6 +2567,11 @@ static int at76_probe(struct usb_interface *interface,
 				"error %d getting firmware version\n", ret);
 			goto exit;
 		}
+	} else {
+		dev_info(&interface->dev,
+			 "device firmware %d.%d.%d-%d already running, %s not downloaded\n",
+			 fwv->major, fwv->minor, fwv->patch, fwv->build,
+			 fwe->fwname);
 	}
 
 	priv = at76_alloc_new_device(udev);
