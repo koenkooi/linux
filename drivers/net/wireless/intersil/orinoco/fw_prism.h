@@ -5,6 +5,8 @@
 #ifndef _ORINOCO_FW_PRISM_H_
 #define _ORINOCO_FW_PRISM_H_
 
+#include <linux/types.h>
+
 struct net_device;
 struct orinoco_private;
 struct work_struct;
@@ -15,12 +17,18 @@ struct work_struct;
  */
 void orinoco_prism_fw_sysfs_init(struct net_device *dev);
 void orinoco_prism_fw_probe(struct orinoco_private *priv);
-void orinoco_prism_fw_resume(struct orinoco_private *priv);
+bool orinoco_prism_fw_check(struct orinoco_private *priv);
+void orinoco_prism_fw_redownload(struct orinoco_private *priv);
 void orinoco_prism_fw_work(struct work_struct *work);
 #else
 static inline void orinoco_prism_fw_sysfs_init(struct net_device *dev) {}
 static inline void orinoco_prism_fw_probe(struct orinoco_private *priv) {}
-static inline void orinoco_prism_fw_resume(struct orinoco_private *priv) {}
+static inline bool orinoco_prism_fw_check(struct orinoco_private *priv)
+{
+	return false;
+}
+
+static inline void orinoco_prism_fw_redownload(struct orinoco_private *priv) {}
 static inline void orinoco_prism_fw_work(struct work_struct *work) {}
 #endif
 

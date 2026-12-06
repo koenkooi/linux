@@ -1523,7 +1523,7 @@ void orinoco_prism_fw_work(struct work_struct *work)
 }
 
 /**
- * orinoco_prism_fw_resume - check a downloaded firmware after a resume
+ * orinoco_prism_fw_check - check a downloaded firmware after a resume
  * @priv: the card, still quiesced by orinoco_down()
  *
  * Socket drivers that cut the card's power across suspend bring it back
@@ -1532,8 +1532,11 @@ void orinoco_prism_fw_work(struct work_struct *work)
  * still set for firmware that rejects the WPA RIDs. Re-read the identity
  * and, if it changed, take the capabilities of what is running now.
  * Called with prism_fw_lock held, before orinoco_up().
+ *
+ * Return: true when the download was lost; the caller then calls
+ * orinoco_prism_fw_redownload() once the card is up again.
  */
-void orinoco_prism_fw_resume(struct orinoco_private *priv)
+bool orinoco_prism_fw_check(struct orinoco_private *priv)
 {
 	struct wiphy *wiphy = priv_to_wiphy(priv);
 	struct hermes *hw = &priv->hw;
@@ -1541,14 +1544,14 @@ void orinoco_prism_fw_resume(struct orinoco_private *priv)
 	int err;
 
 	if (!priv->fw_ram)
-		return;
+		return false;
 
 	err = hw->ops->init(hw);
 	if (!err)
 		err = determine_fw_capabilities(priv, fw_name, sizeof(fw_name),
 						NULL);
 	if (!err && !strcmp(fw_name, wiphy->fw_version))
-		return;
+		return false;
 
 	/* The flash firmware has none of the WPA RIDs written, and one
 	 * older than 1.7.0 does not know them: clearing them on the next
@@ -1572,11 +1575,24 @@ void orinoco_prism_fw_resume(struct orinoco_private *priv)
 		strscpy(wiphy->fw_version, fw_name);
 	}
 
-	/* Runs once the caller's orinoco_up() has made the card available */
+	return true;
+}
+EXPORT_SYMBOL(orinoco_prism_fw_check);
+
+/**
+ * orinoco_prism_fw_redownload - download a lost RAM firmware again
+ * @priv: the card, made available again by the caller
+ *
+ * Queues the automatic download when it is enabled. The work gives up on
+ * a card that is still quiesced, so this must come after orinoco_up(),
+ * outside prism_fw_lock, which the download takes.
+ */
+void orinoco_prism_fw_redownload(struct orinoco_private *priv)
+{
 	if (prism_fw_auto)
 		queue_work(system_freezable_wq, &priv->fw_work);
 }
-EXPORT_SYMBOL(orinoco_prism_fw_resume);
+EXPORT_SYMBOL(orinoco_prism_fw_redownload);
 
 static ssize_t prism_download_store(struct device *dev,
 				    struct device_attribute *attr,
