@@ -244,6 +244,15 @@ static int orinoco_set_wiphy_params(struct wiphy *wiphy, int radio_idx,
 		if (orinoco_lock(priv, &flags) != 0)
 			return -EBUSY;
 
+		/* On Prism every commit is a card reset, and a reset ends a
+		 * WPA2 association; refuse rather than drop the link.
+		 */
+		if (priv->wpa_mode &&
+		    (priv->associated || priv->connect_pending)) {
+			orinoco_unlock(priv, &flags);
+			return -EBUSY;
+		}
+
 		if (frag_value >= 0) {
 			if (priv->has_mwo)
 				priv->mwo_robust = frag_value;
