@@ -22,10 +22,14 @@ obj-$(CONFIG_CPU_PXA320)	+= pxa320.o
 obj-$(CONFIG_MACH_PXA25X_DT)	+= pxa-dt.o
 obj-$(CONFIG_MACH_PXA27X_DT)	+= pxa-dt.o
 obj-$(CONFIG_MACH_PXA3XX_DT)	+= pxa-dt.o
-obj-$(CONFIG_MACH_H2200)	+= h2200.o h2200_pm.o h2200_bt.o
+obj-$(CONFIG_MACH_H2200)	+= h2200.o h2200_pm.o
 obj-$(CONFIG_MACH_H3900)	+= h3900.o h3900_pm.o
-obj-$(CONFIG_MACH_H4700)	+= hx4700.o hx4700_bt.o
-obj-$(CONFIG_MACH_H5000)	+= h5000.o h5000_bt.o h5000_pm.o h5000_wlan.o
+obj-$(CONFIG_MACH_H4700)	+= hx4700.o
+obj-$(CONFIG_MACH_H5000)	+= h5000.o h5000_pm.o
+obj-$(CONFIG_H2200_BT)		+= h2200_bt.o
+obj-$(CONFIG_HX4700_BT)		+= hx4700_bt.o
+obj-$(CONFIG_H5000_BT)		+= h5000_bt.o
+obj-$(CONFIG_H5000_WLAN)	+= h5000_wlan.o
 
 # 3rd Party Dev Platforms
 obj-$(CONFIG_ARCH_GUMSTIX)	+= gumstix.o
