@@ -11,6 +11,7 @@ dtb-$(CONFIG_ARCH_PXA) += \
 	pxa270-hp-ipaq-hx2750.dtb \
 	pxa270-hp-ipaq-hx2755.dtb \
 	pxa270-hp-ipaq-hx2790.dtb \
+	pxa270-hp-ipaq-hx2790b.dtb \
 	pxa270-hp-ipaq-hx4700.dtb \
 	pxa300-raumfeld-connector.dtb \
 	pxa300-raumfeld-controller.dtb \

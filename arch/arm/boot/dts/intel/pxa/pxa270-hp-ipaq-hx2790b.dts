@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for the HP iPAQ hx2790b.
+ *
+ * The hx2790b is a member of the hx27xx family and shares the board
+ * description of the hx2755. The panel variant, the speed grade, the
+ * DiskOnChip and the fingerprint sensor were read from the straps and the
+ * hardware configuration block of one unit; the sizes, 64 MiB of RAM and
+ * 320 MiB of flash, were not. Every other device is taken over from the
+ * family description, where the Windows Mobile 5 ROMs of the hx2755 are
+ * the source.
+ *
+ * Copyright (C) 2026 Koen Kooi
+ */
+
+/dts-v1/;
+
+#include "pxa270-hp-ipaq-hx27xx.dtsi"
+
+/ {
+	model = "HP iPAQ hx2790b";
+	compatible = "hp,ipaq-hx2790b", "marvell,pxa270";
+
+	/*
+	 * Only the hx275x models carry a second 64 MiB SDRAM partition; the
+	 * other models have the first one only.
+	 */
+	memory@a0000000 {
+		device_type = "memory";
+		reg = <0xa0000000 0x04000000>;
+	};
+};
+
+/*
+ * The straps read from this unit select the "MQSR" panel, the variant with
+ * the shorter line and frame blanking (the family description carries the
+ * "MQS" timing). Both variants use the same pixel clock divider.
+ */
+&{/panel/panel-timing} {
+	hfront-porch = <6>;
+	hback-porch = <21>;
+	hsync-len = <8>;
+	vfront-porch = <2>;
+	vback-porch = <2>;
+	vsync-len = <3>;
+};
+
+/*
+ * WinCE sets latch output 12 after enabling the LCD controller on an MQSR
+ * panel; the panel stays white without it. What the line does is not known.
+ */
+&{/panel} {
+	enable-gpios = <&latch 12 GPIO_ACTIVE_HIGH>;
+};
+
+/* This unit's hardware configuration block reports the DiskOnChip. */
+&doc {
+	status = "okay";
+};
+
+/*
+ * On an MQSR panel the ROM waits 5 ms, sets latch output 12 and waits
+ * another 140 ms before raising the backlight enable, 145 ms after the
+ * controller enable instead of 95 ms.
+ */
+&backlight {
+	post-pwm-on-delay-ms = <145>;
+};
+
+/*
+ * The hx279x models carry the Atmel FingerChip swipe sensor. This unit's
+ * board straps and hardware configuration block both report it as fitted.
+ * It has no binding or driver, so SSP3 stays disabled as in the family
+ * description.
+ */
+
+/* This unit's strap word and hardware configuration block read grade 3. */
+&{/cpus/cpu@0} {
+	marvell,speed-grade = <3>;
+};
