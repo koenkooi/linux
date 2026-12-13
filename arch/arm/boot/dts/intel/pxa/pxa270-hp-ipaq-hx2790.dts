@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for the HP iPAQ hx2790.
+ *
+ * The hx2790 is a member of the hx27xx family and shares the board
+ * description of the hx2755. It has 64 MiB of RAM and the biometric
+ * (fingerprint) scanner; neither has been checked on a running unit or
+ * against a ROM image for this model. Every other device is taken over
+ * from the family description, where the Windows Mobile 5 ROMs of the
+ * hx2755 are the source.
+ *
+ * Copyright (C) 2026 Koen Kooi
+ */
+
+/dts-v1/;
+
+#include "pxa270-hp-ipaq-hx27xx.dtsi"
+
+/ {
+	model = "HP iPAQ hx2790";
+	compatible = "hp,ipaq-hx2790", "marvell,pxa270";
+
+	/*
+	 * Only the hx275x models carry 128 MiB; the other models have 64.
+	 * The size has not been read from a unit.
+	 */
+	memory@a0000000 {
+		device_type = "memory";
+		reg = <0xa0000000 0x04000000>;
+	};
+};
+
+/*
+ * The hx279x models carry the Atmel FingerChip swipe sensor on SSP3. It
+ * has no binding or driver, so it has no node and SSP3 stays disabled as
+ * in the family description.
+ */
