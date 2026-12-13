@@ -549,6 +549,7 @@ static int veo_start_streaming(struct vb2_queue *q, unsigned int count)
 	/* AE starts from where it settled last time. */
 	if (!dev->cfg.ae)
 		dev->cur_exposure = dev->cfg.exposure;
+	veo_ae_restart(&dev->ae);
 	dev->stats_due = false;
 	err = veo_start_mode(dev);
 	if (err)

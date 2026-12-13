@@ -102,57 +102,92 @@ static unsigned int veo_ae_step_factory(unsigned int e, int y, int dir)
  * so it does not wind up beyond the register limit in the dark and then
  * take many passes to come back.
  *
- * Outside the dead band the step is at least half the exposure change a
- * proportional response predicts, e * |128 - y| / y. The factory steps
- * scale with exposure only below luma 50; between 51 and 122 they are
- * (d / 5) * 2 whatever the exposure, and in a dim scene at 320x240 they
- * took the exposure from 691 to 1949 in 63 s without reaching the band.
- * The statistics come from the raw frame, so luma follows exposure about
- * proportionally whatever the scene brightness, and half the predicted
- * change closes about half the gap per pass; it overshoots only where
- * luma grows faster than the square of exposure. The factory step is
- * kept wherever it is the larger, which is near the band at low exposure,
- * where it closes the predicted gap within two passes. A rise is held to
- * half the current exposure, since in a dark frame the prediction rests
- * on few levels.
+ * Outside the dead band the step aims at e * (target / y)^2. The factory
+ * steps scale with exposure only below luma 50; between 51 and 122 they
+ * are (d / 5) * 2 whatever the exposure, and in a dim scene at 320x240
+ * they took the exposure from 691 to 1949 in 63 s without reaching the
+ * band. The statistic is not proportional to exposure: on both boards it
+ * follows about e^0.25 to e^0.45, the exponent falling further as a
+ * window clips, so a step sized for a proportional response closes a
+ * fifth to a third of the gap per pass. Assuming a square root response
+ * closes most of the gap without overshoot up to that exponent, and
+ * needs no log table. The rest bounds what a wrong assumption costs:
  *
- * A target other than the default 128 moves the band with it and runs
- * the steps on the luma normalised to 128, y * 128 / target: luma follows
- * exposure about proportionally, so that is the luma the same scene would
- * give at the default target, and the loop keeps the gain it was tuned
- * for. A statistic of 255 only says the frame is at least that bright, so
- * the normalised luma is held at 255; a negative bias would otherwise
- * take a blown frame for a much brighter one and overshoot.
+ * - one pass moves exposure by at most four times, since a dark or
+ *   clipped frame says little about the exposure it needs;
+ * - within twice the band half-width only half the step is taken, so a
+ *   steeper response does not overshoot and the approach ends inside the
+ *   band rather than on its edge, where noise pushes it out again;
+ * - every reversal halves the step and every step in the same direction
+ *   undoes one halving, so an overshoot dies out, but damping left from
+ *   one approach does not slow the next;
+ * - after settling, a luma just outside the band must be seen twice
+ *   before anything is written, so one noisy statistic moves nothing;
+ * - after a step of two times or more the next pass writes nothing, in
+ *   case the sensor shows a new exposure later than the statistics
+ *   interval of three frames allows for.
  *
- * @st holds the direction of the previous step and is updated.
+ * The factory step is kept wherever it is the larger, which is near the
+ * band at low exposure, where one exposure unit is already a large ratio.
+ * It runs on the luma normalised to 128, y * 128 / target, as the factory
+ * tables expect, held at 255: a statistic of 255 only says the frame is
+ * at least that bright, and a negative bias would otherwise take a blown
+ * frame for a much brighter one.
+ *
+ * A target other than the default 128 moves the band with it. The dead
+ * band and the step inside it are the factory's, and the direction is 0
+ * only there, so AWB runs exactly when the factory's does.
+ *
+ * @st is the loop state; veo_ae_restart() clears it except the direction.
  */
 unsigned int veo_ae_exposure(unsigned int e, unsigned int emax, int y,
 			     unsigned int target, struct veo_ae_state *st)
 {
-	int t = target, h = veo_ae_band(target);
-	unsigned int step, scaled, d;
+	int t = target, h = veo_ae_band(target), prev = st->dir, s, dist;
+	unsigned int step, goal, lvl, yc, n;
 
 	if (y >= t - h && y <= t + h) {
-		st->dir = 0;
+		*st = (struct veo_ae_state){};
 		if (y >= t || e > 80)
 			return e;
 		return min(e + 1, emax);
 	}
 
-	y = min(DIV_ROUND_CLOSEST(y * VEO_AE_TARGET_DEF, t), 255);
-	d = abs(y - 128);
-	step = veo_ae_step_factory(e, y, st->dir);
-	/* e <= U16_MAX and d <= 128, so the product fits */
-	scaled = e * d / (2 * max_t(unsigned int, y, 1));
-	if (y > 133 && st->dir > 0)
-		scaled /= 2;
-	step = max(step, min(scaled, max(200U, e / 2)));
-
-	if (y < 123) {
-		st->dir = 1;
-		return min(e + step, emax);
+	s = y < t - h ? 1 : -1;
+	if (st->hold) {
+		st->hold = false;
+		return min(e, emax);
 	}
-	st->dir = -1;
-	e = e > step ? e - step : VEO_EXPOSURE_MIN;
-	return min(e, emax);
+	dist = abs(y - t);
+	if (!prev && dist <= h + 2 && st->pend != s) {
+		st->pend = s;
+		st->dir = s;
+		return min(e, emax);
+	}
+	st->pend = 0;
+	if (prev == -s)
+		st->damp = min(st->damp + 1, VEO_AE_DAMP_MAX);
+	else if (prev == s && st->damp)
+		st->damp--;
+	lvl = st->damp;
+	if (dist <= 2 * h)
+		lvl = max(lvl, 1U);
+
+	yc = clamp(y, 1, 255);
+	/* e <= U16_MAX and target <= 255, so e * target^2 fits */
+	goal = e * target * target / (yc * yc);
+	if (s > 0)
+		step = (min(goal, 4 * e) - e) >> lvl;
+	else
+		step = (e - max(goal, e / 4)) >> lvl;
+	y = min(DIV_ROUND_CLOSEST(y * VEO_AE_TARGET_DEF, t), 255);
+	step = max3(step, veo_ae_step_factory(e, y, prev), 1U);
+
+	st->dir = s;
+	if (s > 0)
+		n = min(e + step, emax);
+	else
+		n = min(e > step ? e - step : VEO_EXPOSURE_MIN, emax);
+	st->hold = n >= 2 * e || 2 * n <= e;
+	return n;
 }
