@@ -891,6 +891,7 @@ static int veo_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	dev->cfg.exposure = VEO_EXPOSURE_DEF;
 	dev->cfg.red = VEO_GAIN_DEF;
 	dev->cfg.blue = VEO_GAIN_DEF;
+	dev->cfg.ae_target = VEO_AE_TARGET_DEF;
 	dev->cur_exposure = VEO_EXPOSURE_DEF;
 	dev->cur_red = VEO_GAIN_DEF;
 	dev->cur_blue = VEO_GAIN_DEF;

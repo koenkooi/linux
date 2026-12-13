@@ -67,6 +67,7 @@ struct veo_hwcfg {
 	bool awb;
 	u8 metering;
 	u8 quant_idx;
+	u8 ae_target;
 };
 
 enum veo_state {

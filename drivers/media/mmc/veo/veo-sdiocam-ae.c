@@ -13,6 +13,31 @@
 
 #include "veo-sdiocam-ae.h"
 
+/*
+ * Exposure bias menu in 0.001 EV, third stops, and the target luma of
+ * each entry, 128 * 2^(bias / 1000). +1 EV would ask for a mean of 256,
+ * which the 8-bit statistic cannot reach.
+ */
+const s64 veo_ae_bias_menu[VEO_AE_BIAS_COUNT] = {
+	-2000, -1667, -1333, -1000, -667, -333, 0, 333, 667,
+};
+
+const u8 veo_ae_bias_target[VEO_AE_BIAS_COUNT] = {
+	32, 40, 51, 64, 81, 102, 128, 161, 203,
+};
+
+/*
+ * Half-width of the dead band around @target: 5 at 128, scaled with the
+ * target. Rounding up keeps every luma outside the band outside 123..133
+ * once normalised, where the steps would otherwise darken a frame that
+ * is below the target. The statistic moves in steps of about two levels,
+ * so a narrower band than 3 would hunt.
+ */
+unsigned int veo_ae_band(unsigned int target)
+{
+	return max(DIV_ROUND_UP(5 * target, VEO_AE_TARGET_DEF), 3U);
+}
+
 /* Steps that grow with exposure, used only far from the target. */
 static int veo_ae_step_far(unsigned int e, int d)
 {
@@ -71,7 +96,7 @@ static unsigned int veo_ae_step_factory(unsigned int e, int y, int dir)
 }
 
 /*
- * The factory AE with two changes.
+ * The factory AE with three changes.
  *
  * Exposure is clamped at what the current readout class can actually use,
  * so it does not wind up beyond the register limit in the dark and then
@@ -91,20 +116,31 @@ static unsigned int veo_ae_step_factory(unsigned int e, int y, int dir)
  * half the current exposure, since in a dark frame the prediction rests
  * on few levels.
  *
+ * A target other than the default 128 moves the band with it and runs
+ * the steps on the luma normalised to 128, y * 128 / target: luma follows
+ * exposure about proportionally, so that is the luma the same scene would
+ * give at the default target, and the loop keeps the gain it was tuned
+ * for. A statistic of 255 only says the frame is at least that bright, so
+ * the normalised luma is held at 255; a negative bias would otherwise
+ * take a blown frame for a much brighter one and overshoot.
+ *
  * @dir is the direction of the previous step and is updated.
  */
 unsigned int veo_ae_exposure(unsigned int e, unsigned int emax, int y,
-			     int *dir)
+			     unsigned int target, int *dir)
 {
-	unsigned int step, scaled, d = abs(y - 128);
+	int t = target, h = veo_ae_band(target);
+	unsigned int step, scaled, d;
 
-	if (y >= 123 && y <= 133) {
+	if (y >= t - h && y <= t + h) {
 		*dir = 0;
-		if (y > 127 || e > 80)
+		if (y >= t || e > 80)
 			return e;
 		return min(e + 1, emax);
 	}
 
+	y = min(DIV_ROUND_CLOSEST(y * VEO_AE_TARGET_DEF, t), 255);
+	d = abs(y - 128);
 	step = veo_ae_step_factory(e, y, *dir);
 	/* e <= U16_MAX and d <= 128, so the product fits */
 	scaled = e * d / (2 * max_t(unsigned int, y, 1));

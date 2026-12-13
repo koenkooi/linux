@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * HP Photosmart Mobile / Veo SDIO camera: auto exposure limits and step.
+ * HP Photosmart Mobile / Veo SDIO camera: auto exposure limits, bias menu
+ * and step.
  */
 #ifndef _VEO_SDIOCAM_AE_H
 #define _VEO_SDIOCAM_AE_H
@@ -12,7 +13,15 @@
 #define VEO_EXPOSURE_DEF	0xe6
 #define VEO_EXPOSURE_REG_MAX	0x890
 
+#define VEO_AE_TARGET_DEF	128
+#define VEO_AE_BIAS_COUNT	9
+#define VEO_AE_BIAS_DEF		6
+
+extern const s64 veo_ae_bias_menu[VEO_AE_BIAS_COUNT];
+extern const u8 veo_ae_bias_target[VEO_AE_BIAS_COUNT];
+
+unsigned int veo_ae_band(unsigned int target);
 unsigned int veo_ae_exposure(unsigned int e, unsigned int emax, int y,
-			     int *dir);
+			     unsigned int target, int *dir);
 
 #endif /* _VEO_SDIOCAM_AE_H */

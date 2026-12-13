@@ -7,8 +7,9 @@
  *
  * AE and AWB follow the factory driver's loops, in integer arithmetic. The
  * bridge computes three statistics bytes over a 40 x 30 cell grid of the
- * raw frame; AE servos exposure towards luma 128, AWB servos the red and
- * blue gains against green while exposure is settled.
+ * raw frame; AE servos exposure towards a target luma, 128 unless the
+ * exposure bias moves it, AWB servos the red and blue gains against green
+ * while exposure is settled.
  */
 
 #include <linux/bitops.h>
@@ -119,7 +120,8 @@ static int veo_ae_update(struct veo_dev *dev, u8 r, u8 g, u8 b)
 		return 0;
 	y = (299 * r + 587 * g + 114 * b) / 1000;
 
-	e = veo_ae_exposure(dev->cur_exposure, emax, y, &dev->ae_last_dir);
+	e = veo_ae_exposure(dev->cur_exposure, emax, y, dev->cfg.ae_target,
+			    &dev->ae_last_dir);
 	/*
 	 * AWB runs only once AE has settled, as in the factory driver, so
 	 * while exposure sits at the class limit in a dark scene the gains
@@ -289,6 +291,9 @@ static int veo_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_EXPOSURE_METERING:
 		dev->cfg.metering = ctrl->val;
 		break;
+	case V4L2_CID_AUTO_EXPOSURE_BIAS:
+		dev->cfg.ae_target = veo_ae_bias_target[ctrl->val];
+		break;
 	case V4L2_CID_ZOOM_ABSOLUTE:
 		/* Read at STREAMON; the control is grabbed while streaming. */
 		break;
@@ -316,11 +321,24 @@ static const struct v4l2_ctrl_ops veo_ctrl_ops = {
 	.s_ctrl = veo_s_ctrl,
 };
 
+/*
+ * Not v4l2_ctrl_new_int_menu(): a TRIM_UNUSED_KSYMS kernel exports only what
+ * its own modules use, and the handheld kernels this driver is loaded into
+ * out of tree keep v4l2_ctrl_new_custom() (vim2m uses it) but not that one.
+ */
+static const struct v4l2_ctrl_config veo_ae_bias_ctrl = {
+	.ops = &veo_ctrl_ops,
+	.id = V4L2_CID_AUTO_EXPOSURE_BIAS,
+	.max = VEO_AE_BIAS_COUNT - 1,
+	.def = VEO_AE_BIAS_DEF,
+	.qmenu_int = veo_ae_bias_menu,
+};
+
 int veo_ctrl_init(struct veo_dev *dev)
 {
 	struct v4l2_ctrl_handler *hdl = &dev->hdl;
 
-	v4l2_ctrl_handler_init(hdl, 10);
+	v4l2_ctrl_handler_init(hdl, 11);
 
 	dev->ctrl_exposure_auto =
 		v4l2_ctrl_new_std_menu(hdl, &veo_ctrl_ops,
@@ -345,6 +363,7 @@ int veo_ctrl_init(struct veo_dev *dev)
 	v4l2_ctrl_new_std_menu(hdl, &veo_ctrl_ops, V4L2_CID_EXPOSURE_METERING,
 			       V4L2_EXPOSURE_METERING_CENTER_WEIGHTED, 0,
 			       V4L2_EXPOSURE_METERING_AVERAGE);
+	v4l2_ctrl_new_custom(hdl, &veo_ae_bias_ctrl, NULL);
 
 	dev->ctrl_awb = v4l2_ctrl_new_std(hdl, &veo_ctrl_ops,
 					  V4L2_CID_AUTO_WHITE_BALANCE,
