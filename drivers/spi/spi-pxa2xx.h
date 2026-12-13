@@ -9,6 +9,7 @@
 
 #include <linux/dmaengine.h>
 #include <linux/irqreturn.h>
+#include <linux/spinlock_types.h>
 #include <linux/types.h>
 #include <linux/sizes.h>
 
@@ -42,7 +43,12 @@ struct driver_data {
 	/* DMA engine support */
 	atomic_t dma_running;
 
-	/* Current transfer state info */
+	/*
+	 * Current transfer state info. The lock orders a target abort
+	 * against the transfer interrupt; cur_xfer is NULL between
+	 * transfers.
+	 */
+	spinlock_t lock;
 	struct spi_transfer *cur_xfer;
 	void *tx;
 	void *tx_end;

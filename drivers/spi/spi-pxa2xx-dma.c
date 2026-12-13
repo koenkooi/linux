@@ -54,6 +54,7 @@ static void pxa2xx_spi_dma_transfer_complete(struct driver_data *drv_data,
 			msg->status = -EIO;
 		}
 
+		drv_data->cur_xfer = NULL;
 		spi_finalize_current_transfer(drv_data->controller);
 	}
 }
