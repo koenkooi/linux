@@ -23,8 +23,9 @@ description: |
   design, which differ in fitted parts such as memory, flash, the SoC
   revision and the radios: hp,ipaq-h2200 covers the h2200, h2210, h2212
   and h2215; hp,ipaq-h3900 the h3950, h3955, h3970 and h3975;
-  hp,ipaq-h5000 the h5150, h5450, h5455, h5550 and h5555; hp,ipaq-hx4700
-  the hx4700. sharp,tosa is the Sharp Zaurus SL-6000 in all its variants.
+  hp,ipaq-h5000 the h5150, h5450, h5455, h5550 and h5555; hp,ipaq-hw6515
+  the hw6510 and hw6515 (HTC Beetles); hp,ipaq-hx4700 the hx4700.
+  sharp,tosa is the Sharp Zaurus SL-6000 in all its variants.
 
   The Sharp Zaurus SL-C7x0 models each have their own compatible, since
   they differ in memory, flash and the charger signals: sharp,corgi is
@@ -54,6 +55,7 @@ properties:
       - description: Boards built around the PXA270
         items:
           - enum:
+              - hp,ipaq-hw6515
               - hp,ipaq-hx4700
           - const: marvell,pxa270
 
