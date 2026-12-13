@@ -642,13 +642,25 @@ static void int_stop_and_reset(struct driver_data *drv_data)
 
 static void int_error_stop(struct driver_data *drv_data, const char *msg, int err)
 {
+	struct spi_device *spi = drv_data->controller->cur_msg->spi;
+
 	int_stop_and_reset(drv_data);
-	pxa2xx_spi_flush(drv_data);
-	pxa2xx_spi_off(drv_data);
+	/*
+	 * The abort runs this with interrupts off. A receive-only target is
+	 * stopped first, so that no new words arrive while it is drained.
+	 */
+	if (pxa2xx_spi_rx_only_target(drv_data, spi)) {
+		pxa2xx_spi_off(drv_data);
+		pxa2xx_spi_rx_drain(drv_data);
+	} else {
+		pxa2xx_spi_flush(drv_data);
+		pxa2xx_spi_off(drv_data);
+	}
 
 	dev_err(drv_data->ssp->dev, "%s\n", msg);
 
 	drv_data->controller->cur_msg->status = err;
+	drv_data->cur_xfer = NULL;
 	spi_finalize_current_transfer(drv_data->controller);
 }
 
@@ -656,6 +668,7 @@ static void int_transfer_complete(struct driver_data *drv_data)
 {
 	int_stop_and_reset(drv_data);
 
+	drv_data->cur_xfer = NULL;
 	spi_finalize_current_transfer(drv_data->controller);
 }
 
@@ -781,6 +794,7 @@ static irqreturn_t ssp_int(int irq, void *dev_id)
 	u32 sccr1_reg;
 	u32 mask = drv_data->mask_sr;
 	u32 status;
+	irqreturn_t ret;
 
 	/*
 	 * The IRQ might be shared with other peripherals so we must first
@@ -817,13 +831,17 @@ static irqreturn_t ssp_int(int irq, void *dev_id)
 	pxa2xx_spi_write(drv_data, SSCR1, sccr1_reg & ~drv_data->int_cr1);
 	pxa2xx_spi_write(drv_data, SSCR1, sccr1_reg);
 
+	spin_lock(&drv_data->lock);
 	if (!drv_data->controller->cur_msg) {
 		handle_bad_msg(drv_data);
 		/* Never fail */
-		return IRQ_HANDLED;
+		ret = IRQ_HANDLED;
+	} else {
+		ret = drv_data->transfer_handler(drv_data);
 	}
+	spin_unlock(&drv_data->lock);
 
-	return drv_data->transfer_handler(drv_data);
+	return ret;
 }
 
 /*
@@ -1025,6 +1043,7 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 	struct chip_data *chip = spi_get_ctldata(spi);
 	bool rx_only = pxa2xx_spi_rx_only_target(drv_data, spi);
 	u32 change_mask = pxa2xx_spi_get_ssrc1_change_mask(drv_data);
+	unsigned long flags;
 	u32 dma_thresh;
 	u32 clk_div;
 	u8 bits;
@@ -1153,8 +1172,7 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 	    (pxa2xx_spi_read(drv_data, SSCR0) & SSCR0_SSE)) {
 		if (!pxa25x_ssp_comp(drv_data))
 			pxa2xx_spi_write(drv_data, SSTO, TIMOUT_DFLT);
-		pxa2xx_spi_write(drv_data, SSCR1, cr1);
-		return 1;
+		goto arm;
 	}
 
 	/* Stop the SSP */
@@ -1175,11 +1193,6 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 
 	/* Restart the SSP */
 	pxa_ssp_enable(drv_data->ssp);
-
-	if (rx_only) {
-		drv_data->rx_stream = spi;
-		drv_data->rx_stream_cr0 = cr0;
-	}
 
 	if (is_mmp2_ssp(drv_data)) {
 		u8 tx_level = read_SSSR_bits(drv_data, SSSR_TFL_MASK) >> 8;
@@ -1205,11 +1218,22 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 		}
 	}
 
+arm:
 	/*
 	 * Release the data by enabling service requests and interrupts,
-	 * without changing any mode bits.
+	 * without changing any mode bits. A target abort that came in while
+	 * the transfer was being set up has already finalized it, and then
+	 * it must not be armed.
 	 */
-	pxa2xx_spi_write(drv_data, SSCR1, cr1);
+	spin_lock_irqsave(&drv_data->lock, flags);
+	if (drv_data->cur_xfer == transfer) {
+		if (rx_only) {
+			drv_data->rx_stream = spi;
+			drv_data->rx_stream_cr0 = cr0;
+		}
+		pxa2xx_spi_write(drv_data, SSCR1, cr1);
+	}
+	spin_unlock_irqrestore(&drv_data->lock, flags);
 
 	return 1;
 }
@@ -1217,25 +1241,37 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 static int pxa2xx_spi_target_abort(struct spi_controller *controller)
 {
 	struct driver_data *drv_data = spi_controller_get_devdata(controller);
+	unsigned long flags;
+	int ret = 0;
 
-	/* Between messages there is nothing to abort and no status to set. */
-	if (!controller->cur_msg)
-		return -EINVAL;
+	/*
+	 * Between transfers there is nothing to abort and no status to set,
+	 * and the transfer interrupt may complete the transfer at any time.
+	 */
+	spin_lock_irqsave(&drv_data->lock, flags);
+	if (controller->cur_msg && drv_data->cur_xfer)
+		int_error_stop(drv_data, "transfer aborted", -EINTR);
+	else
+		ret = -EINVAL;
+	spin_unlock_irqrestore(&drv_data->lock, flags);
 
-	int_error_stop(drv_data, "transfer aborted", -EINTR);
-
-	return 0;
+	return ret;
 }
 
 static void pxa2xx_spi_handle_err(struct spi_controller *controller,
 				 struct spi_message *msg)
 {
 	struct driver_data *drv_data = spi_controller_get_devdata(controller);
+	unsigned long flags;
 
+	/* A transfer that failed to start or was interrupted may be armed. */
+	spin_lock_irqsave(&drv_data->lock, flags);
+	drv_data->cur_xfer = NULL;
 	int_stop_and_reset(drv_data);
 
 	/* Disable the SSP */
 	pxa2xx_spi_off(drv_data);
+	spin_unlock_irqrestore(&drv_data->lock, flags);
 
 	/*
 	 * Stop the DMA if running. Note DMA callback handler may have unset
@@ -1436,6 +1472,7 @@ int pxa2xx_spi_probe(struct device *dev, struct ssp_device *ssp,
 	drv_data->controller = controller;
 	drv_data->controller_info = platform_info;
 	drv_data->ssp = ssp;
+	spin_lock_init(&drv_data->lock);
 
 	/* The spi->mode bits understood by this driver: */
 	controller->mode_bits = SPI_CPOL | SPI_CPHA | SPI_CS_HIGH | SPI_LOOP;
