@@ -1,0 +1,1403 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for the HP iPAQ hw6515 (HTC Beetles), which also covers the
+ * hw6510.
+ *
+ * Every pin, ASIC3 line and register value here was read from the board's
+ * Windows Mobile 2003 SE ROMs, not from a running hw6515. Values marked
+ * UNVERIFIED rest on an inference from those ROMs or on the 2.6 kernel
+ * port for the board rather than on a value read from the ROMs; the rest
+ * are what the ROMs program or test.
+ *
+ * The SoC is a PXA272, PXA270 silicon with the NOR flash stacked in the
+ * package. Board control is an HTC ASIC3 on nCS4; its line numbers below are
+ * bank * 16 + pin, so A0 is 0, B0 16, C0 32 and D0 48.
+ *
+ * pxa27x.dtsi has no static memory controller node or chip-select ranges, so
+ * the devices on the static chip selects are described at their raw
+ * physical addresses.
+ *
+ * Copyright (C) 2026 Koen Kooi
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
+
+#include "pxa27x.dtsi"
+
+/ {
+	model = "HP iPAQ hw6515";
+	compatible = "hp,ipaq-hw6515", "marvell,pxa270";
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/*
+	 * UNVERIFIED: the ROM probes for 64 or 128 MiB and clears the second
+	 * SDRAM partition when it aliases the first; 64 MiB is what the
+	 * shipping unit's device information reports. A loader that passes
+	 * ATAG_MEM replaces this with ARM_ATAG_DTB_COMPAT.
+	 */
+	memory@a0000000 {
+		device_type = "memory";
+		reg = <0xa0000000 0x04000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * WinCE keeps its resume vector, MMU state and a checksum here,
+		 * and its boot code resumes from it after a sleep reset.
+		 */
+		wince-resume@a0000000 {
+			reg = <0xa0000000 0x1000>;
+		};
+
+		/*
+		 * Scanout buffers for the LCD controller, from a reusable CMA
+		 * region movable pages may borrow while it is idle. ARM remaps
+		 * a CMA region in whole 2 MiB entries, so it is 2 MiB aligned
+		 * and sized. 4 MiB holds three planes of a 240x240 frame
+		 * triple-buffered.
+		 */
+		lcdc_pool: lcdc-pool@a2000000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0xa2000000 0x00400000>;
+		};
+	};
+
+	/*
+	 * Two 256 Mbit Intel StrataFlash L18 dies on nCS0, 32 bits wide
+	 * (MSC0 RBW0 = 0). The part is UNVERIFIED: it is the name in the
+	 * ROM's flash code, and CFI probes the real chips. Nothing but the
+	 * HTC monitor and WinCE can boot the board yet, so every partition
+	 * is read-only.
+	 */
+	flash@0 {
+		compatible = "cfi-flash";
+		reg = <0x00000000 0x04000000>;
+		bank-width = <4>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "monitor";
+				reg = <0x00000000 0x00040000>;
+				read-only;
+			};
+
+			partition@40000 {
+				label = "os";
+				reg = <0x00040000 0x03340000>;
+				read-only;
+			};
+
+			/*
+			 * The extended ROM image, 0xc40000 bytes, at the
+			 * offset HP's updater writes it to.
+			 */
+			partition@3380000 {
+				label = "extrom";
+				reg = <0x03380000 0x00c40000>;
+				read-only;
+			};
+
+			/*
+			 * Model string, Bluetooth firmware version and the
+			 * Bluetooth device address of this unit.
+			 */
+			partition@3fc0000 {
+				label = "asset";
+				reg = <0x03fc0000 0x00040000>;
+				read-only;
+			};
+		};
+	};
+
+	/*
+	 * ASIC3 on nCS4, with a 16-bit stride (bus_shift 1), hence the 4 KiB
+	 * core window. The SD host block is reached through a second window
+	 * on nCS3, which holds SD_CONFIG at +0x200 and the SD controller at
+	 * +0x800. The chip interrupt is GPIO9 and the SD controller
+	 * interrupt is GPIO13, a line of the SoC. No reset line of the chip
+	 * is known.
+	 *
+	 * GPIO11 carries the SoC's 48 MHz output, which clocks the ASIC3 on
+	 * board revisions before 0x21; later ones run it from its own
+	 * crystal. WinCE turns the pin back to a GPIO on those; it is left
+	 * muxed here because the DT covers both.
+	 */
+	asic3: companion-chip@10000000 {
+		compatible = "htc,asic3";
+		reg = <0x10000000 0x1000>, <0x0e000000 0x1000>;
+		reg-names = "core", "sd";
+		interrupt-parent = <&gpio>;
+		interrupts = <9 IRQ_TYPE_EDGE_RISING>,
+			     <13 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-names = "core", "sd";
+		pinctrl-names = "default";
+		pinctrl-0 = <&asic3_pins>;
+
+		gpio-controller;
+		#gpio-cells = <2>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+
+		/*
+		 * C14 low and GPIO99 high together enable the RS-232
+		 * transceiver of the FFUART, the console. The GSM power-on
+		 * code also sets C14 for two of the modem's radio modes,
+		 * which have no driver.
+		 */
+		rs232-on-hog {
+			gpio-hog;
+			gpios = <46 GPIO_ACTIVE_HIGH>;
+			output-low;
+			line-name = "RS232_nON";
+		};
+
+		/*
+		 * Three LED channels, driven out on C0-C2 in their ALT
+		 * function. Which channel lights which LED, and in which
+		 * colour, is not in the ROM.
+		 */
+		led-controller {
+			compatible = "htc,asic3-leds";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				function = LED_FUNCTION_INDICATOR;
+				function-enumerator = <0>;
+				linux,default-trigger = "heartbeat";
+			};
+
+			led@1 {
+				reg = <1>;
+				function = LED_FUNCTION_INDICATOR;
+				function-enumerator = <1>;
+			};
+
+			led@2 {
+				reg = <2>;
+				function = LED_FUNCTION_INDICATOR;
+				function-enumerator = <2>;
+			};
+		};
+
+		/*
+		 * The 1-Wire master with the battery's DS2762 gauge, whose
+		 * family code 0x30 the WinCE gauge driver tests for. WinCE
+		 * programs the block's interrupt enable at +6 and its clock
+		 * divisor at +8, registers 3 and 4 two bytes apart, hence a
+		 * register stride of 1. The interrupt enable it writes, 0x13,
+		 * sets the active-high interrupt sense bit.
+		 */
+		onewire {
+			compatible = "htc,asic3-onewire", "dallas,ds1wm";
+			dallas,bus-shift = <1>;
+			dallas,active-high;
+
+			/*
+			 * hw6515-ac first: the gauge takes a charge status
+			 * from the first supplier that has one.
+			 */
+			battery {
+				compatible = "maxim,ds2760";
+				power-supplies = <&hw6515_ac>, <&hw6515_usb>;
+			};
+		};
+
+		/*
+		 * The full-size SD/SDIO slot. Card detect is B5, low with a
+		 * card inserted. Write protect is read from the controller's
+		 * own status register.
+		 */
+		mmc {
+			compatible = "htc,asic3-sd";
+			cd-gpios = <&asic3 21 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	/*
+	 * A5 switches the miniSD slot's supply. The voltage is UNVERIFIED:
+	 * the ROM's drivers for both slots offer cards 3.2-3.4 V.
+	 */
+	reg_minisd: regulator-minisd {
+		compatible = "regulator-fixed";
+		regulator-name = "minisd-power";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&asic3 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/* USB VBUS on B6, low when a host is attached. */
+	usb_connector: connector {
+		compatible = "gpio-usb-b-connector", "usb-b-connector";
+		vbus-gpios = <&asic3 22 GPIO_ACTIVE_LOW>;
+	};
+
+	/*
+	 * The LCD module's three supplies, which WinCE raises in the order
+	 * A15, C9, C10, 42 ms and 40 ms apart for this panel timing, and
+	 * drops in the reverse order. Chaining them as supplies of each
+	 * other gives that order. On the way down WinCE also waits 40 ms
+	 * after C10 and after C9, which this does not. WinCE starts the
+	 * controller between A15 and C9 with the LCD data pins held high as
+	 * GPIOs until C9 is up; here the controller starts after all three.
+	 */
+	reg_lcd_a15: regulator-lcd-1 {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-power-1";
+		gpio = <&asic3 15 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <42000>;
+	};
+
+	reg_lcd_c9: regulator-lcd-2 {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-power-2";
+		vin-supply = <&reg_lcd_a15>;
+		gpio = <&asic3 41 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <40000>;
+	};
+
+	reg_lcd: regulator-lcd-3 {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-power-3";
+		vin-supply = <&reg_lcd_c9>;
+		gpio = <&asic3 42 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/*
+	 * A 240x240 TFT panel, from the ROM's LCCR1-3 (0x0b070cef,
+	 * 0x030304ef, 0x04700019 at the 208 MHz run point). Its maker is
+	 * not settled: the display driver names Samsung, the OAL Sony.
+	 *
+	 * The ROM programs LCCR3 PCD 25 (0x19) from the 104 MHz LCD clock and
+	 * sets LCCR4 PCDDIV, which makes the pixel clock LCLK / (PCD + 1),
+	 * about 4 MHz and 61 Hz for this mode; the ROM's frame rate is what
+	 * the panel is known to run at, the lower rate without PCDDIV is not.
+	 * The 16-bit RGB565 wiring and the ROM's LCCR0.LDDALT follow from
+	 * bus-width and the plane format.
+	 *
+	 * hsync, vsync and pixel clock polarities are the ROM's LCCR3 HSP,
+	 * VSP and PCP bits, all set.
+	 *
+	 * The panel owns the supply chain A15, C9 and the LCD rail, which the
+	 * regulator core brings up in that order before the controller starts.
+	 */
+	panel {
+		compatible = "hp,ipaq-hw6515-panel", "panel-dpi";
+		power-supply = <&reg_lcd>;
+		backlight = <&backlight>;
+
+		panel-timing {
+			clock-frequency = <4000000>;
+			hactive = <240>;
+			hfront-porch = <8>;
+			hback-porch = <12>;
+			hsync-len = <4>;
+			vactive = <240>;
+			vfront-porch = <3>;
+			vback-porch = <3>;
+			vsync-len = <2>;
+			hsync-active = <0>;
+			vsync-active = <0>;
+			de-active = <1>;
+			pixelclk-active = <0>;
+		};
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&lcdc_out>;
+			};
+		};
+	};
+
+	/*
+	 * PWM0 period (200 + 1) * (1 + 1) / 13 MHz, as the ROM programs it.
+	 * The levels are the ROM's ten duty steps out of 201; the final 201
+	 * keeps that scale and adds a full-on step the ROM never uses. D12
+	 * enables the backlight.
+	 */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pwm0 30923>;
+		enable-gpios = <&asic3 60 GPIO_ACTIVE_HIGH>;
+		brightness-levels = <0 56 72 88 104 120 136 152 168 184 199 201>;
+		default-brightness-level = <5>;
+	};
+
+	/*
+	 * The power key is GPIO0, which WinCE takes on both edges and arms
+	 * as a wake source. Its keyboard driver reads a high level as
+	 * pressed; that is not yet confirmed on a unit.
+	 *
+	 * B10 is the button of a wired headset, high when pressed. WinCE
+	 * only listens to it with a headset plugged in (B9 low). Its level
+	 * without one is not known, so it has no key here.
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&key_pins>;
+
+		key-power {
+			label = "Power";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpio 0 GPIO_ACTIVE_HIGH>;
+			wakeup-source;
+		};
+	};
+
+	/*
+	 * The navigation pad is GPIO94-98, active low. GPIO97 closes with
+	 * every press and each direction closes two more lines, so a
+	 * direction is a combination of contacts, decoded the way the stock
+	 * keyboard driver does: up is 96+98, down 94+95, left 95+98 and
+	 * right 94+96, each together with 97, and 97 alone is the centre,
+	 * which also sends Enter.
+	 * The contacts of one press close a few milliseconds apart, hence the
+	 * settle. That the lines are the pad's corner contacts is probable;
+	 * the diagonals and the all-lines chord are not decoded.
+	 */
+	navpad {
+		compatible = "gpio-combo-keys";
+		label = "Joypad";
+		pinctrl-names = "default";
+		pinctrl-0 = <&nav_pins>;
+		line-gpios = <&gpio 94 GPIO_ACTIVE_LOW>,	/* 0 */
+			     <&gpio 95 GPIO_ACTIVE_LOW>,	/* 1 */
+			     <&gpio 96 GPIO_ACTIVE_LOW>,	/* 2 */
+			     <&gpio 97 GPIO_ACTIVE_LOW>,	/* 3: common */
+			     <&gpio 98 GPIO_ACTIVE_LOW>;	/* 4 */
+		debounce-delay-ms = <50>;
+
+		key-select {
+			label = "Joypad Select";
+			active-lines = <3>;
+			linux,code = <KEY_ENTER>;
+		};
+
+		key-up {
+			label = "Joypad Up";
+			active-lines = <2 3 4>;
+			linux,code = <KEY_UP>;
+		};
+
+		key-down {
+			label = "Joypad Down";
+			active-lines = <0 1 3>;
+			linux,code = <KEY_DOWN>;
+		};
+
+		key-left {
+			label = "Joypad Left";
+			active-lines = <1 3 4>;
+			linux,code = <KEY_LEFT>;
+		};
+
+		key-right {
+			label = "Joypad Right";
+			active-lines = <0 2 3>;
+			linux,code = <KEY_RIGHT>;
+		};
+	};
+
+	/*
+	 * D14 lights the keypad and D15 the thumb keyboard, as the WinCE
+	 * front-light driver uses them.
+	 */
+	leds {
+		compatible = "gpio-leds";
+
+		led-keypad {
+			function = LED_FUNCTION_KBD_BACKLIGHT;
+			function-enumerator = <0>;
+			gpios = <&asic3 62 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-keyboard {
+			function = LED_FUNCTION_KBD_BACKLIGHT;
+			function-enumerator = <1>;
+			gpios = <&asic3 63 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	vibrator {
+		compatible = "gpio-vibrator";
+		enable-gpios = <&asic3 58 GPIO_ACTIVE_HIGH>;
+	};
+
+	/*
+	 * The camera's video light on A10, which WinCE also lights during a
+	 * flash (function probable). The flash strobe on A9 has no node: it
+	 * takes timed pulses, 300 ms for SXGA stills and 60 ms otherwise,
+	 * and the flash part behind it is not known.
+	 */
+	camera-leds {
+		compatible = "gpio-leds";
+
+		led-torch {
+			function = LED_FUNCTION_TORCH;
+			gpios = <&asic3 10 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	/*
+	 * The quick capture interface drives MCLK from its own divider but
+	 * registers no clock, and the sensor needs one. The ROM sets the
+	 * divider for the LCD base clock / 4, 26 MHz at the 104 MHz LCD
+	 * clock (UNVERIFIED).
+	 */
+	cam_mclk: clock-camera-mclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "cif_mclk";
+	};
+
+	/*
+	 * WinCE holds D1 high while the camera is open, likely the camera
+	 * module's supply or enable (UNVERIFIED). The sensor driver takes no
+	 * supply yet, so nothing consumes it and it stays off. WinCE also
+	 * sets A0 when powering the camera; that line belongs to the audio
+	 * path switches.
+	 */
+	reg_camera: regulator-camera {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-power";
+		gpio = <&asic3 49 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/*
+	 * I2S between the PXA and the UDA1380, the PXA driving BITCLK and
+	 * SYNC. Disabled: WinCE uses I2S for capture and normally plays
+	 * through SSP1 (GPIO23-25), which this card does not describe. It
+	 * never muxes GPIO30 to I2S_SDATA_OUT; that line is the GPS TCXO
+	 * enable. The audio paths are switched with A0-A4, A6 and D6, whose
+	 * roles are not decoded.
+	 */
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "hw6515";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,bitclock-master = <&sound_cpu>;
+		simple-audio-card,frame-master = <&sound_cpu>;
+		status = "disabled";
+
+		sound_cpu: simple-audio-card,cpu {
+			sound-dai = <&i2s>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&uda1380>;
+		};
+	};
+
+	/*
+	 * AC present on B8, low when plugged. B14 low enables charging from
+	 * either input, and the AC node holds it so that gpio-charger
+	 * enables charging at probe, as WinCE does at boot. WinCE also
+	 * drives C15 with the charge source; what that line does is not
+	 * known, so it is left as the loader set it.
+	 */
+	hw6515_ac: hw6515-ac {
+		compatible = "gpio-charger";
+		charger-type = "mains";
+		gpios = <&asic3 24 GPIO_ACTIVE_LOW>;
+		charge-enable-gpios = <&asic3 30 GPIO_ACTIVE_LOW>;
+	};
+
+	/* USB presence is the connector's VBUS line, B6. */
+	hw6515_usb: hw6515-usb {
+		compatible = "usb-vbus-charger";
+		usb-phy = <&usb_connector>;
+	};
+
+	/*
+	 * The CSR BlueCore Bluetooth module sits on USB host port 1
+	 * (probable: WinCE runs its Bluetooth stack over a USB transport).
+	 * C7 low powers it. WinCE also takes B4 as the module's wake line.
+	 */
+	rfkill-bluetooth {
+		compatible = "rfkill-gpio";
+		label = "bluetooth";
+		radio-type = "bluetooth";
+		shutdown-gpios = <&asic3 39 GPIO_ACTIVE_LOW>;
+	};
+
+	/*
+	 * The GPS receiver, a host-based Global Locate GL-20000 (probable),
+	 * sits on the ASIC3 SPI block with chip select C6 and its
+	 * interrupt on B12. No driver exists for that SPI block and no
+	 * binding for the receiver, so it has no node. Its control lines
+	 * are A11, A12, B3, B13, D0, D11, GPIO30 and GPIO116.
+	 */
+
+	/*
+	 * WinCE resets the board by driving D7 high; its cold-boot state
+	 * drives the line low.
+	 */
+	gpio-restart {
+		compatible = "gpio-restart";
+		gpios = <&asic3 55 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+/* RS-232 transceiver enable, see the C14 hog of the ASIC3. */
+&gpio {
+	rs232-power-hog {
+		gpio-hog;
+		gpios = <99 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "RS232_ON";
+	};
+};
+
+/*
+ * Pin muxing as the ROM's boot pin table sets it. Outputs take the level
+ * the ROM's PGSR values give them in sleep: high for the static chip
+ * selects, nPWE, BTTXD, SSP2 frame, keypad column 0 and GPIO116 and 120,
+ * low for the rest.
+ */
+&pinctrl {
+	pinctrl-names = "default";
+	pinctrl-0 = <&board_pins>;
+
+	board_pins: board-pins {
+		rs232-power-pins {
+			groups = "P99";
+			function = "gpio_out";
+			low-power-disable;
+		};
+
+		/*
+		 * I2S_SDATA_OUT on its alternate function, but the ROM keeps
+		 * it a GPIO and its GPS driver drives it as the GPS TCXO
+		 * enable.
+		 */
+		gps-tcxo-pins {
+			groups = "P30";
+			function = "gpio_out";
+			low-power-disable;
+		};
+	};
+
+	asic3_pins: asic3-pins {
+		asic3-irq-pins {
+			groups = "P9", "P13";
+			function = "gpio_in";
+		};
+
+		asic3-clk-pins {
+			groups = "P11";
+			function = "48_MHz";
+			low-power-disable;
+		};
+
+		asic3-rdy-pins {
+			groups = "P18";
+			function = "RDY";
+		};
+
+		asic3-npwe-pins {
+			groups = "P49";
+			function = "nPWE";
+			low-power-enable;
+		};
+
+		asic3-ncs3-pins {
+			groups = "P79";
+			function = "nCS<3>";
+			low-power-enable;
+		};
+
+		asic3-ncs4-pins {
+			groups = "P80";
+			function = "nCS<4>";
+			low-power-enable;
+		};
+	};
+
+	ffuart_pins: ffuart-pins {
+		ffuart-rxd-pins {
+			groups = "P34";
+			function = "FFRXD";
+		};
+
+		ffuart-cts-pins {
+			groups = "P35";
+			function = "FFCTS";
+		};
+
+		ffuart-txd-pins {
+			groups = "P39";
+			function = "FFTXD";
+			low-power-disable;
+		};
+
+		ffuart-rts-pins {
+			groups = "P41";
+			function = "FFRTS";
+			low-power-disable;
+		};
+	};
+
+	btuart_pins: btuart-pins {
+		btuart-rxd-pins {
+			groups = "P42";
+			function = "BTRXD";
+		};
+
+		btuart-txd-pins {
+			groups = "P43";
+			function = "BTTXD";
+			low-power-enable;
+		};
+
+		btuart-cts-pins {
+			groups = "P44";
+			function = "BTCTS";
+		};
+
+		btuart-rts-pins {
+			groups = "P45";
+			function = "BTRTS";
+			low-power-disable;
+		};
+	};
+
+	stuart_pins: stuart-pins {
+		stuart-rxd-pins {
+			groups = "P46";
+			function = "STD_RXD";
+		};
+
+		stuart-txd-pins {
+			groups = "P47";
+			function = "STD_TXD";
+			low-power-disable;
+		};
+	};
+
+	mmc_pins: mmc-pins {
+		mmc-clk-pins {
+			groups = "P32";
+			function = "MMCLK";
+			low-power-disable;
+		};
+
+		mmc-cmd-pins {
+			groups = "P112";
+			function = "MMCMD_IN";
+		};
+
+		mmc-dat0-pins {
+			groups = "P92";
+			function = "MMDAT<0>_IN";
+		};
+
+		mmc-dat1-pins {
+			groups = "P109";
+			function = "MMDAT<1>_IN";
+		};
+
+		mmc-dat2-pins {
+			groups = "P110";
+			function = "MMDAT<2>_IN";
+		};
+
+		mmc-dat3-pins {
+			groups = "P111";
+			function = "MMDAT<3>_IN";
+		};
+	};
+
+	nav_pins: nav-pins {
+		groups = "P94", "P95", "P96", "P97", "P98";
+		function = "gpio_in";
+	};
+
+	key_pins: key-pins {
+		groups = "P0";
+		function = "gpio_in";
+	};
+
+	pwm0_pins: pwm0-pins {
+		groups = "P16";
+		function = "PWM_OUT<0>";
+		low-power-disable;
+	};
+
+	lcd_pins: lcd-pins {
+		lcd-ldd0-pins {
+			groups = "P58";
+			function = "LDD<0>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd1-pins {
+			groups = "P59";
+			function = "LDD<1>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd2-pins {
+			groups = "P60";
+			function = "LDD<2>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd3-pins {
+			groups = "P61";
+			function = "LDD<3>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd4-pins {
+			groups = "P62";
+			function = "LDD<4>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd5-pins {
+			groups = "P63";
+			function = "LDD<5>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd6-pins {
+			groups = "P64";
+			function = "LDD<6>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd7-pins {
+			groups = "P65";
+			function = "LDD<7>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd8-pins {
+			groups = "P66";
+			function = "LDD<8>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd9-pins {
+			groups = "P67";
+			function = "LDD<9>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd10-pins {
+			groups = "P68";
+			function = "LDD<10>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd11-pins {
+			groups = "P69";
+			function = "LDD<11>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd12-pins {
+			groups = "P70";
+			function = "LDD<12>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd13-pins {
+			groups = "P71";
+			function = "LDD<13>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd14-pins {
+			groups = "P72";
+			function = "LDD<14>_OUT";
+			low-power-disable;
+		};
+
+		lcd-ldd15-pins {
+			groups = "P73";
+			function = "LDD<15>_OUT";
+			low-power-disable;
+		};
+
+		lcd-fclk-pins {
+			groups = "P74";
+			function = "L_FCLK_RD";
+			low-power-disable;
+		};
+
+		lcd-lclk-pins {
+			groups = "P75";
+			function = "L_LCLK_A0";
+			low-power-disable;
+		};
+
+		lcd-pclk-pins {
+			groups = "P76";
+			function = "L_PCLK_WR";
+			low-power-disable;
+		};
+	};
+
+	/*
+	 * The ROM's boot code muxes GPIO14 to output function 2, for which
+	 * the PXA27x lists no signal, rather than to SSPSFRM2. Its touch
+	 * driver sets and clears the pin as the touch controller's chip
+	 * select, active low, so it is a GPIO here.
+	 */
+	ssp2_pins: ssp2-pins {
+		ssp2-sclk-pins {
+			groups = "P19";
+			function = "SSPSCLK2_OUT";
+			low-power-disable;
+		};
+
+		ssp2-rxd-pins {
+			groups = "P88";
+			function = "SSPRXD2";
+		};
+
+		ssp2-txd-pins {
+			groups = "P89";
+			function = "SSPTXD2";
+			low-power-disable;
+		};
+
+		ssp2-cs-pins {
+			groups = "P14";
+			function = "gpio_out";
+			low-power-enable;
+		};
+	};
+
+	touch_pins: touch-pins {
+		groups = "P115";
+		function = "gpio_in";
+	};
+
+	i2c_pins: i2c-pins {
+		i2c-scl-pins {
+			groups = "P117";
+			function = "SCL_OUT";
+			low-power-disable;
+		};
+
+		i2c-sda-pins {
+			groups = "P118";
+			function = "SDA_IN";
+		};
+	};
+
+	i2s_pins: i2s-pins {
+		i2s-bitclk-pins {
+			groups = "P28";
+			function = "I2S_BITCLK_OUT";
+			low-power-disable;
+		};
+
+		i2s-sdata-in-pins {
+			groups = "P29";
+			function = "I2S_SDATA_IN";
+		};
+
+		i2s-sync-pins {
+			groups = "P31";
+			function = "I2S_SYNC";
+			low-power-disable;
+		};
+
+		i2s-sysclk-pins {
+			groups = "P113";
+			function = "I2S_SYSCLK";
+			low-power-disable;
+		};
+	};
+
+	camera_pins: camera-pins {
+		camera-dd0-pins {
+			groups = "P81";
+			function = "CIF_DD<0>";
+		};
+
+		camera-dd1-pins {
+			groups = "P55";
+			function = "CIF_DD<1>";
+		};
+
+		camera-dd2-pins {
+			groups = "P51";
+			function = "CIF_DD<2>";
+		};
+
+		camera-dd3-pins {
+			groups = "P50";
+			function = "CIF_DD<3>";
+		};
+
+		camera-dd4-pins {
+			groups = "P52";
+			function = "CIF_DD<4>";
+		};
+
+		camera-dd5-pins {
+			groups = "P82";
+			function = "CIF_DD<5>";
+		};
+
+		camera-dd6-pins {
+			groups = "P93";
+			function = "CIF_DD<6>";
+		};
+
+		camera-dd7-pins {
+			groups = "P12";
+			function = "CIF_DD<7>";
+		};
+
+		camera-mclk-pins {
+			groups = "P53";
+			function = "CIF_MCLK";
+			low-power-disable;
+		};
+
+		camera-pclk-pins {
+			groups = "P54";
+			function = "CIF_PCLK";
+		};
+
+		camera-fv-pins {
+			groups = "P84";
+			function = "CIF_FV_IN";
+		};
+
+		camera-lv-pins {
+			groups = "P85";
+			function = "CIF_LV_IN";
+		};
+	};
+
+	keypad_pins: keypad-pins {
+		keypad-mkin0-pins {
+			groups = "P100";
+			function = "KP_MKIN<0>";
+		};
+
+		keypad-mkin1-pins {
+			groups = "P101";
+			function = "KP_MKIN<1>";
+		};
+
+		keypad-mkin2-pins {
+			groups = "P102";
+			function = "KP_MKIN<2>";
+		};
+
+		keypad-mkin3-pins {
+			groups = "P37";
+			function = "KP_MKIN<3>";
+		};
+
+		keypad-mkin4-pins {
+			groups = "P38";
+			function = "KP_MKIN<4>";
+		};
+
+		keypad-mkin5-pins {
+			groups = "P90";
+			function = "KP_MKIN<5>";
+		};
+
+		keypad-mkin6-pins {
+			groups = "P91";
+			function = "KP_MKIN<6>";
+		};
+
+		keypad-mkin7-pins {
+			groups = "P36";
+			function = "KP_MKIN<7>";
+		};
+
+		keypad-mkout0-pins {
+			groups = "P103";
+			function = "KP_MKOUT<0>";
+			low-power-enable;
+		};
+
+		keypad-mkout1-pins {
+			groups = "P104";
+			function = "KP_MKOUT<1>";
+			low-power-disable;
+		};
+
+		keypad-mkout2-pins {
+			groups = "P105";
+			function = "KP_MKOUT<2>";
+			low-power-disable;
+		};
+
+		keypad-mkout3-pins {
+			groups = "P106";
+			function = "KP_MKOUT<3>";
+			low-power-disable;
+		};
+
+		keypad-mkout4-pins {
+			groups = "P107";
+			function = "KP_MKOUT<4>";
+			low-power-disable;
+		};
+
+		keypad-mkout5-pins {
+			groups = "P108";
+			function = "KP_MKOUT<5>";
+			low-power-disable;
+		};
+
+		keypad-mkout6-pins {
+			groups = "P40";
+			function = "KP_MKOUT<6>";
+			low-power-disable;
+		};
+
+		keypad-mkout7-pins {
+			groups = "P22";
+			function = "KP_MKOUT<7>";
+			low-power-disable;
+		};
+	};
+};
+
+&ffuart {
+	pinctrl-names = "default";
+	pinctrl-0 = <&ffuart_pins>;
+	uart-has-rtscts;
+	status = "okay";
+};
+
+/*
+ * The GSM modem's link, 921600 baud with RTS/CTS. The modem speaks
+ * CAIF-framed AT commands and packet data. Its power sequence uses
+ * GPIO114, 119 and 120 and the ASIC3 lines B0, B2, C12-C14, D4, D5 and
+ * D8, for which no binding exists, so the modem has no node and the
+ * port is left to userspace.
+ */
+&btuart {
+	pinctrl-names = "default";
+	pinctrl-0 = <&btuart_pins>;
+	uart-has-rtscts;
+	status = "okay";
+};
+
+/*
+ * SIR on the STUART. The stock driver ends its switch to infrared mode
+ * with D13 high, and WinCE holds the line low at cold boot and in
+ * suspend, so high is taken to turn the transceiver on (UNVERIFIED).
+ * No FIR pin state is known for this board.
+ */
+&irda {
+	pinctrl-names = "default";
+	pinctrl-0 = <&stuart_pins>;
+	shutdown-gpios = <&asic3 61 GPIO_ACTIVE_LOW>;
+	status = "okay";
+};
+
+/*
+ * The miniSD slot. Card detect is B1, high with a card inserted.
+ */
+&mmc0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc_pins>;
+	bus-width = <4>;
+	cd-gpios = <&asic3 17 GPIO_ACTIVE_HIGH>;
+	vmmc-supply = <&reg_minisd>;
+	status = "okay";
+};
+
+&pwm0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pwm0_pins>;
+	status = "okay";
+};
+
+&lcdc {
+	pinctrl-names = "default";
+	pinctrl-0 = <&lcd_pins>;
+	memory-region = <&lcdc_pool>;
+	status = "okay";
+
+	port {
+		lcdc_out: endpoint {
+			remote-endpoint = <&panel_in>;
+			bus-width = <16>;
+		};
+	};
+};
+
+/*
+ * The touch controller is an ADS7846-class part; the fitted part is not
+ * known. WinCE runs SSP2 at the fastest rate not above 2 MHz, 13 MHz / 7,
+ * which spi-pxa2xx also picks for 2 MHz. The pen-down line, GPIO115, is
+ * both the interrupt and the line the driver polls; WinCE takes it as low
+ * while the pen is down.
+ */
+&ssp2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&ssp2_pins>;
+	cs-gpios = <&gpio 14 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "ti,ads7846";
+		reg = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_pins>;
+		spi-max-frequency = <2000000>;
+		interrupt-parent = <&gpio>;
+		interrupts = <115 IRQ_TYPE_EDGE_FALLING>;
+		pendown-gpio = <&gpio 115 GPIO_ACTIVE_LOW>;
+	};
+};
+
+/*
+ * The 8x8 key matrix as the ROM programs it: KPC 0x3f9ff800 and KPKDI
+ * 0x20. WinCE builds its scan code from the controller as row (MKIN) in
+ * the high nibble and column (MKOUT) in the low one, the same order the
+ * driver uses, and its US table, which the Chinese ROM's own table
+ * equals, gives the map below. Fn selects a second layer (digits on U I
+ * O J K L N M and the "!" and "." keys, arrows on G C V B) that the
+ * keypad cannot express, so that layer is left to the keymap in
+ * userspace.
+ *
+ * Row 6, column 3 is a "!" key, for which there is no key code. The
+ * table has no key at (0, 2), (1, 1), (2, 2), in row 7 or in column 7,
+ * but the ROM still scans all eight rows and columns.
+ */
+&keypad {
+	pinctrl-names = "default";
+	pinctrl-0 = <&keypad_pins>;
+	keypad,num-rows = <8>;
+	keypad,num-columns = <8>;
+	linux,keymap = <
+		MATRIX_KEY(0, 0, KEY_VOLUMEUP)
+		MATRIX_KEY(0, 1, KEY_LEFTSHIFT)
+		MATRIX_KEY(0, 3, KEY_Q)
+		MATRIX_KEY(0, 4, KEY_W)
+		MATRIX_KEY(0, 5, KEY_E)
+		MATRIX_KEY(0, 6, KEY_R)
+		MATRIX_KEY(1, 0, KEY_VOLUMEDOWN)
+		MATRIX_KEY(1, 2, KEY_FN)
+		MATRIX_KEY(1, 3, KEY_T)
+		MATRIX_KEY(1, 4, KEY_Y)
+		MATRIX_KEY(1, 5, KEY_U)
+		MATRIX_KEY(1, 6, KEY_I)
+		MATRIX_KEY(2, 0, KEY_PICKUP_PHONE)
+		MATRIX_KEY(2, 1, KEY_TAB)
+		MATRIX_KEY(2, 3, KEY_ENTER)
+		MATRIX_KEY(2, 4, KEY_SPACE)
+		MATRIX_KEY(2, 5, KEY_BACKSPACE)
+		MATRIX_KEY(2, 6, KEY_A)
+		MATRIX_KEY(3, 0, KEY_HANGUP_PHONE)
+		MATRIX_KEY(3, 1, KEY_S)
+		MATRIX_KEY(3, 2, KEY_D)
+		MATRIX_KEY(3, 3, KEY_F)
+		MATRIX_KEY(3, 4, KEY_G)
+		MATRIX_KEY(3, 5, KEY_H)
+		MATRIX_KEY(3, 6, KEY_J)
+		MATRIX_KEY(4, 0, KEY_ADDRESSBOOK)
+		MATRIX_KEY(4, 1, KEY_K)
+		MATRIX_KEY(4, 2, KEY_Z)
+		MATRIX_KEY(4, 3, KEY_X)
+		MATRIX_KEY(4, 4, KEY_C)
+		MATRIX_KEY(4, 5, KEY_V)
+		MATRIX_KEY(4, 6, KEY_B)
+		MATRIX_KEY(5, 0, KEY_MAIL)
+		MATRIX_KEY(5, 1, KEY_N)
+		MATRIX_KEY(5, 2, KEY_M)
+		MATRIX_KEY(5, 3, KEY_O)
+		MATRIX_KEY(5, 4, KEY_L)
+		MATRIX_KEY(5, 5, KEY_P)
+		MATRIX_KEY(5, 6, KEY_APOSTROPHE)
+		MATRIX_KEY(6, 0, KEY_CAMERA)
+		MATRIX_KEY(6, 1, KEY_DOT)
+		MATRIX_KEY(6, 2, KEY_COMMA)
+		MATRIX_KEY(6, 4, KEY_QUESTION)
+		MATRIX_KEY(6, 5, KEY_LEFTMETA)
+		MATRIX_KEY(6, 6, KEY_COMPOSE)
+	>;
+	marvell,debounce-interval = <0x20>;
+	status = "okay";
+};
+
+/*
+ * The standard I2C bus carries the codec and the camera sensor; WinCE
+ * reaches both through the same bus driver.
+ */
+&pxai2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c_pins>;
+	status = "okay";
+
+	/*
+	 * Philips UDA1380, which the WinCE audio driver's register use and
+	 * strings name.
+	 */
+	uda1380: audio-codec@18 {
+		compatible = "nxp,uda1380";
+		reg = <0x18>;
+		#sound-dai-cells = <0>;
+	};
+
+	/*
+	 * WinCE accepts either an OV9640 (ID 0x96/0x49) or an OV965x (ID
+	 * 0x96/0x52) here and picks whichever answers. The second is the
+	 * OV9652 ID, so the node is that part; an OV9640 has no binding.
+	 * The ROM releases power-down (D9) before pulsing reset (A8) high,
+	 * the polarities the binding expects.
+	 */
+	camera@30 {
+		compatible = "ovti,ov9652";
+		reg = <0x30>;
+		clocks = <&cam_mclk>;
+		reset-gpios = <&asic3 8 GPIO_ACTIVE_HIGH>;
+		powerdown-gpios = <&asic3 57 GPIO_ACTIVE_HIGH>;
+
+		port {
+			ov9652_out: endpoint {
+				remote-endpoint = <&qci_in>;
+			};
+		};
+	};
+};
+
+&i2s {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2s_pins>;
+};
+
+/*
+ * 8-bit parallel YCbCr 4:2:2 in master mode. The polarities reproduce
+ * the ROM's CICR4 bits, all clear; what they mean on the wires is
+ * UNVERIFIED.
+ */
+&pxa_camera {
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins>;
+	clock-frequency = <26000000>;
+	status = "okay";
+
+	port {
+		qci_in: endpoint {
+			remote-endpoint = <&ov9652_out>;
+			bus-type = <5>;
+			bus-width = <8>;
+			hsync-active = <0>;
+			vsync-active = <0>;
+			pclk-sample = <0>;
+		};
+	};
+};
+
+/*
+ * Port 1 holds the internal Bluetooth module. Its power enable and sense
+ * pins, GPIO89 and GPIO88, carry SSP2, so its power is not switched.
+ */
+&usb0 {
+	marvell,enable-port1;
+	marvell,port-mode = <1>;
+	status = "okay";
+};
+
+/* A7 is the D+ pull-up, high to attach. */
+&pxa27x_udc {
+	gpios = <&asic3 7 GPIO_ACTIVE_HIGH>;
+	usb-phy = <&usb_connector>;
+	status = "okay";
+};
+
+/*
+ * Operating points and core voltages from the ROM's own table; that 208 MHz
+ * gets more than 312 MHz is as found there. Only points with a run mode
+ * multiplier (CCCR L) of 16 appear, because the LCD controller has no clock
+ * notifier and its 104 MHz clock halves at a multiplier of 8. That leaves
+ * out the ROM's 104 MHz point. Its 520 MHz point, at 1450 mV, is left out
+ * because the unit names a 312 MHz PXA272 and its boot code runs no more
+ * than 416 MHz.
+ */
+&{/cpus/cpu@0} {
+	operating-points-v2 = <&hw6515_opp_table>;
+	cpu-supply = <&vcc_core>;
+};
+
+&{/} {
+	hw6515_opp_table: opp-table-hw6515 {
+		compatible = "operating-points-v2";
+
+		opp-208000000 {
+			opp-hz = /bits/ 64 <208000000>;
+			opp-microvolt = <1275000 1275000 1450000>;
+			clock-latency-ns = <20>;
+		};
+		opp-312000000 {
+			opp-hz = /bits/ 64 <312000000>;
+			opp-microvolt = <1250000 1250000 1450000>;
+			clock-latency-ns = <20>;
+		};
+		opp-416000000 {
+			opp-hz = /bits/ 64 <416000000>;
+			opp-microvolt = <1350000 1350000 1450000>;
+			clock-latency-ns = <20>;
+		};
+	};
+};
+
+/*
+ * MAX1586-compatible core regulator on the power I2C bus (part
+ * UNVERIFIED). The ROM converts a voltage to the V3 code as
+ * (mV - 700) / 25 over 700-1475 mV, the range of a MAX1586 without the
+ * R24 gain resistor, hence a gain of 1. The constraints are the lowest
+ * and highest voltages of the ROM's operating points.
+ */
+&pwri2c {
+	status = "okay";
+
+	regulator@14 {
+		compatible = "maxim,max1586";
+		reg = <0x14>;
+		v3-gain = <1000000>;
+
+		regulators {
+			vcc_core: v3 {
+				regulator-name = "vcc_core";
+				regulator-compatible = "Output_V3";
+				regulator-min-microvolt = <950000>;
+				regulator-max-microvolt = <1450000>;
+				regulator-always-on;
+			};
+		};
+	};
+};
