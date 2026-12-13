@@ -121,13 +121,13 @@ static int veo_ae_update(struct veo_dev *dev, u8 r, u8 g, u8 b)
 	y = (299 * r + 587 * g + 114 * b) / 1000;
 
 	e = veo_ae_exposure(dev->cur_exposure, emax, y, dev->cfg.ae_target,
-			    &dev->ae_last_dir);
+			    &dev->ae);
 	/*
 	 * AWB runs only once AE has settled, as in the factory driver, so
 	 * while exposure sits at the class limit in a dark scene the gains
 	 * keep their preset.
 	 */
-	if (!dev->ae_last_dir && dev->cfg.awb) {
+	if (!dev->ae.dir && dev->cfg.awb) {
 		int err = veo_awb_update(dev);
 
 		if (err)

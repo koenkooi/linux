@@ -234,7 +234,7 @@ static void veo_test_closed_loop(struct kunit *test)
 		bool reachable = veo_test_luma(s, s->emax) >= 123;
 		unsigned int e = VEO_EXPOSURE_DEF, first = 0;
 		int y0 = veo_test_luma(s, e), ymin = y0, ymax = y0;
-		int dir = 0;
+		struct veo_ae_state st = {};
 		bool settled = false;
 
 		for (p = 0; p < VEO_TEST_PASSES; p++) {
@@ -258,7 +258,7 @@ static void veo_test_closed_loop(struct kunit *test)
 						    "plant %d es %u: off the limit at pass %u",
 						    s->plant, s->es, p);
 			e = veo_ae_exposure(e, s->emax, y, VEO_AE_TARGET_DEF,
-					    &dir);
+					    &st);
 			KUNIT_EXPECT_GE(test, e, (unsigned int)VEO_EXPOSURE_MIN);
 			KUNIT_EXPECT_LE(test, e, s->emax);
 		}
@@ -287,13 +287,14 @@ static void veo_test_band_unchanged(struct kunit *test)
 	for (e = VEO_EXPOSURE_MIN; e <= VEO_EXPOSURE_MAX; e++) {
 		for (y = 123; y <= 133; y++) {
 			for (d = -1; d <= 1; d++) {
-				int dn = d, dr = d;
+				struct veo_ae_state dn = { .dir = d };
+				int dr = d;
 
 				KUNIT_ASSERT_EQ(test,
 						veo_ae_exposure(e, VEO_EXPOSURE_MAX, y,
 								VEO_AE_TARGET_DEF, &dn),
 						veo_test_factory(e, VEO_EXPOSURE_MAX, y, &dr));
-				KUNIT_ASSERT_EQ(test, dn, dr);
+				KUNIT_ASSERT_EQ(test, dn.dir, dr);
 			}
 		}
 	}
@@ -311,14 +312,15 @@ static void veo_test_near_unchanged(struct kunit *test)
 	for (e = VEO_EXPOSURE_MIN; e <= 75; e++) {
 		for (y = 128 - 20; y <= 128 + 20; y++) {
 			for (d = -1; d <= 1; d++) {
-				int dn = d, dr = d;
+				struct veo_ae_state dn = { .dir = d };
+				int dr = d;
 
 				KUNIT_ASSERT_EQ_MSG(test,
 						    veo_ae_exposure(e, VEO_TEST_EMAX_HALF, y,
 								    VEO_AE_TARGET_DEF, &dn),
 						    veo_test_factory(e, VEO_TEST_EMAX_HALF, y, &dr),
 						    "e %u y %d dir %d", e, y, d);
-				KUNIT_ASSERT_EQ(test, dn, dr);
+				KUNIT_ASSERT_EQ(test, dn.dir, dr);
 			}
 		}
 	}
@@ -337,13 +339,14 @@ static void veo_test_never_slower(struct kunit *test)
 		for (e = VEO_EXPOSURE_MIN; e <= VEO_EXPOSURE_MAX; e++) {
 			for (y = 0; y <= 255; y++) {
 				for (d = -1; d <= 1; d++) {
-					int dn = d, dr = d;
+					struct veo_ae_state dn = { .dir = d };
+					int dr = d;
 					unsigned int n, r;
 
 					n = veo_ae_exposure(e, emax[i], y,
 							    VEO_AE_TARGET_DEF, &dn);
 					r = veo_test_factory(e, emax[i], y, &dr);
-					KUNIT_ASSERT_EQ(test, dn, dr);
+					KUNIT_ASSERT_EQ(test, dn.dir, dr);
 					/* in the band nothing is written */
 					KUNIT_ASSERT_LE(test, n, max(e, emax[i]));
 					if (!veo_test_in_band(y))
@@ -399,7 +402,8 @@ static void veo_test_bias0_identical(struct kunit *test)
 				continue;
 			for (y = 0; y <= 255; y++) {
 				for (d = -1; d <= 1; d++) {
-					int dn = d, dr = d;
+					struct veo_ae_state dn = { .dir = d };
+					int dr = d;
 
 					KUNIT_ASSERT_EQ_MSG(test,
 							    veo_ae_exposure(e, emax[i], y,
@@ -408,7 +412,7 @@ static void veo_test_bias0_identical(struct kunit *test)
 							    veo_test_v17(e, emax[i], y, &dr),
 							    "emax %u e %u y %d dir %d",
 							    emax[i], e, y, d);
-					KUNIT_ASSERT_EQ(test, dn, dr);
+					KUNIT_ASSERT_EQ(test, dn.dir, dr);
 				}
 			}
 		}
@@ -496,7 +500,7 @@ static void veo_test_bias_scene(struct kunit *test,
 	unsigned int e = VEO_EXPOSURE_DEF, first = 0, p, limit;
 	int y0 = veo_test_luma(s, e), over = 0, over_max;
 	bool settled = false;
-	int dir = 0;
+	struct veo_ae_state st = {};
 
 	limit = s->plant == VEO_PLANT_WINDOW ? VEO_TEST_BIAS_PASSES_WINDOW :
 					       VEO_TEST_BIAS_PASSES;
@@ -524,7 +528,7 @@ static void veo_test_bias_scene(struct kunit *test,
 			over = max(over, y - hi);
 		if (y0 > hi && y < lo)
 			over = max(over, lo - y);
-		e = veo_ae_exposure(e, s->emax, y, target, &dir);
+		e = veo_ae_exposure(e, s->emax, y, target, &st);
 		KUNIT_EXPECT_GE(test, e, (unsigned int)VEO_EXPOSURE_MIN);
 		KUNIT_EXPECT_LE(test, e, s->emax);
 	}
@@ -575,7 +579,7 @@ static void veo_test_bias_hunt_bounded(struct kunit *test)
 				};
 				unsigned int e = VEO_EXPOSURE_DEF;
 				unsigned int lo = UINT_MAX, hi = 0;
-				int dir = 0;
+				struct veo_ae_state st = {};
 
 				for (p = 0; p < 200; p++) {
 					if (p >= 150) {
@@ -585,7 +589,7 @@ static void veo_test_bias_hunt_bounded(struct kunit *test)
 					e = veo_ae_exposure(e, s.emax,
 							    veo_test_luma(&s, e),
 							    veo_ae_bias_target[k],
-							    &dir);
+							    &st);
 				}
 				KUNIT_EXPECT_GE(test, lo, (unsigned int)VEO_EXPOSURE_MIN);
 				KUNIT_EXPECT_LE_MSG(test, hi - lo, 2,
@@ -618,13 +622,13 @@ static void veo_test_pinned_awb_gated(struct kunit *test)
 				bool in_band = y >= t - h && y <= t + h;
 
 				for (d = -1; d <= 1; d++) {
-					int dn = d;
+					struct veo_ae_state dn = { .dir = d };
 					unsigned int e;
 
 					e = veo_ae_exposure(emax[i], emax[i], y,
 							    t, &dn);
 					KUNIT_EXPECT_LE(test, e, emax[i]);
-					KUNIT_EXPECT_EQ_MSG(test, dn == 0, in_band,
+					KUNIT_EXPECT_EQ_MSG(test, dn.dir == 0, in_band,
 							    "target %d emax %u y %d dir %d",
 							    t, emax[i], y, d);
 					if (y < t - h)

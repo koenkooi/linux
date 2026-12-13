@@ -124,16 +124,16 @@ static unsigned int veo_ae_step_factory(unsigned int e, int y, int dir)
  * the normalised luma is held at 255; a negative bias would otherwise
  * take a blown frame for a much brighter one and overshoot.
  *
- * @dir is the direction of the previous step and is updated.
+ * @st holds the direction of the previous step and is updated.
  */
 unsigned int veo_ae_exposure(unsigned int e, unsigned int emax, int y,
-			     unsigned int target, int *dir)
+			     unsigned int target, struct veo_ae_state *st)
 {
 	int t = target, h = veo_ae_band(target);
 	unsigned int step, scaled, d;
 
 	if (y >= t - h && y <= t + h) {
-		*dir = 0;
+		st->dir = 0;
 		if (y >= t || e > 80)
 			return e;
 		return min(e + 1, emax);
@@ -141,18 +141,18 @@ unsigned int veo_ae_exposure(unsigned int e, unsigned int emax, int y,
 
 	y = min(DIV_ROUND_CLOSEST(y * VEO_AE_TARGET_DEF, t), 255);
 	d = abs(y - 128);
-	step = veo_ae_step_factory(e, y, *dir);
+	step = veo_ae_step_factory(e, y, st->dir);
 	/* e <= U16_MAX and d <= 128, so the product fits */
 	scaled = e * d / (2 * max_t(unsigned int, y, 1));
-	if (y > 133 && *dir > 0)
+	if (y > 133 && st->dir > 0)
 		scaled /= 2;
 	step = max(step, min(scaled, max(200U, e / 2)));
 
 	if (y < 123) {
-		*dir = 1;
+		st->dir = 1;
 		return min(e + step, emax);
 	}
-	*dir = -1;
+	st->dir = -1;
 	e = e > step ? e - step : VEO_EXPOSURE_MIN;
 	return min(e, emax);
 }

@@ -142,7 +142,7 @@ struct veo_dev {
 	u16 cur_exposure;
 	u16 cur_red;
 	u16 cur_blue;
-	int ae_last_dir;
+	struct veo_ae_state ae;
 
 	struct v4l2_ctrl *ctrl_exposure_auto;
 	struct v4l2_ctrl *ctrl_exposure;
