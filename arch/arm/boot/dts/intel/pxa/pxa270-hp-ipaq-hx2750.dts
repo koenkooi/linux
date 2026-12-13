@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for the HP iPAQ hx2750.
+ *
+ * The hx2750 shares the board description of the hx2755. No ROM or
+ * source tells the two apart: the ROM update header covers every hx27xx
+ * SKU, and the hackndev hx2750 port drives the same board the Windows
+ * Mobile 5 ROMs of the hx2755 describe. That they are the same hardware
+ * has not been checked on a unit.
+ *
+ * Copyright (C) 2026 Koen Kooi
+ */
+
+/dts-v1/;
+
+#include "pxa270-hp-ipaq-hx27xx.dtsi"
+
+/ {
+	model = "HP iPAQ hx2750";
+	compatible = "hp,ipaq-hx2750", "marvell,pxa270";
+
+	/*
+	 * The hx275x models have 128 MiB; the size has not been read from a
+	 * unit.
+	 */
+	memory@a0000000 {
+		device_type = "memory";
+		reg = <0xa0000000 0x08000000>;
+	};
+};
