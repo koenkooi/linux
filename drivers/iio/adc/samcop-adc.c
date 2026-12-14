@@ -13,8 +13,9 @@
  * consumer, reached through the "io-channels" property of its node. This
  * driver is a triggerless IIO buffer producer: the ADCTS pen-contact
  * interrupt starts a work item that samples X/Y/pen state every
- * SAMCOP_ADC_POLL_INTERVAL while the pen stays down and pushes one sample
- * per iteration. The ADC-complete interrupt never touches the buffer.
+ * SAMCOP_ADC_POLL_INTERVAL while the pen stays down. Each sample is
+ * published one interval late, once the next WAIT4INT pen check confirms
+ * the pen stayed down. The ADC-complete interrupt never touches the buffer.
  *
  * The block has no Z1/Z2 pressure path: the CONTROL SEL mux offers only
  * AIN0-3 and the panel plates. Z1/Z2 are synthesized from the pen state,
@@ -168,6 +169,13 @@ struct samcop_adc {
 
 	struct completion done;
 	struct delayed_work poll_work;
+
+	/* Touch chain state; all but pen_irq_masked is protected by lock. */
+	bool pen_irq_masked;
+	bool touching;
+	bool pen_unsettled;
+	bool held;
+	u16 held_x, held_y;
 };
 
 static inline u16 samcop_adc_read(struct samcop_adc *adc, u32 reg)
@@ -225,10 +233,44 @@ static void samcop_adc_idle(struct samcop_adc *adc, u16 tsc)
 	samcop_adc_write(adc, SAMCOP_ADC_TSC, tsc);
 }
 
-/* One touch sample: converts X/Y in continuous auto-position mode, then
- * pushes an {x, y, z1, z2} sample to any attached IIO buffer. Returns
- * true while the pen is still down (caller keeps polling), false once
- * released (caller re-arms WAIT4INT instead).
+static void samcop_adc_reset_touch(struct samcop_adc *adc)
+{
+	adc->held = false;
+	adc->touching = false;
+	adc->pen_unsettled = false;
+}
+
+static void samcop_adc_report(struct samcop_adc *adc, u16 x, u16 y, bool down)
+{
+	u16 buf[4] = { x, y, down, down }; /* x, y, z1, z2 -- scan_index order */
+
+	iio_push_to_buffers(adc->indio_dev, buf);
+}
+
+/* Parking in WAIT4INT with the pen down re-asserts ADCTS, so the pen IRQ
+ * stays masked from its first hit until the chain ends.
+ */
+static void samcop_adc_arm_pen_irq(struct samcop_adc *adc)
+{
+	guard(mutex)(&adc->lock);
+
+	samcop_adc_idle(adc, SAMCOP_ADC_TSC_WAIT4INT);
+	if (adc->pen_irq_masked) {
+		adc->pen_irq_masked = false;
+		enable_irq(adc->irq_adcts);
+	}
+}
+
+/* One touch step. Returns true while the pen is still down (caller keeps
+ * polling), false once released (caller re-arms WAIT4INT instead).
+ *
+ * Bit 15 of DATA0/DATA1 is defined as pen state only in WAIT4INT mode;
+ * SAMPLE_TOUCH switches off the pull-up the detector works through, so the
+ * bit in a conversion result is not pen state (it has been seen to set one
+ * conversion after the lift). The pen is therefore checked in WAIT4INT
+ * before converting, and a converted sample is only published once the next
+ * check shows the pen still down: a lift during the conversion reads the
+ * idle panel, which is not a position the user touched.
  *
  * z1/z2: SAMCOP has no real pressure-sensing path (see this file's header
  * comment), so both channels always carry the same value -- 1 while
@@ -245,28 +287,44 @@ static void samcop_adc_idle(struct samcop_adc *adc, u16 tsc)
  */
 static bool samcop_adc_sample_touch(struct samcop_adc *adc)
 {
-	u16 buf[4]; /* x, y, z1, z2 -- ascending scan_index order */
 	u16 data0, data1;
-	bool down;
 
 	guard(mutex)(&adc->lock);
+
+	/* An AIN read just re-parked the block; bit 15 has not settled yet. */
+	if (adc->pen_unsettled) {
+		adc->pen_unsettled = false;
+		return true;
+	}
+
+	if (samcop_adc_read(adc, SAMCOP_ADC_DATA0) & SAMCOP_ADC_DATA_PEN_UP)
+		goto release;
 
 	if (samcop_adc_convert(adc, SAMCOP_ADC_TSC_SAMPLE_TOUCH,
 			       SAMCOP_ADC_CONTROL_SEL_AIN3, &data0, &data1)) {
 		dev_warn_ratelimited(adc->dev, "touch conversion timed out\n");
-		return false;
+		/* Otherwise the consumer never sees the release. */
+		goto release;
 	}
 
-	down = !(data0 & SAMCOP_ADC_DATA_PEN_UP) && !(data1 & SAMCOP_ADC_DATA_PEN_UP);
+	/* Re-parking re-arms the pen detector for the next check. */
+	samcop_adc_idle(adc, SAMCOP_ADC_TSC_WAIT4INT);
 
-	buf[0] = down ? data0 & SAMCOP_ADC_DATA_MASK : 0;
-	buf[1] = down ? data1 & SAMCOP_ADC_DATA_MASK : 0;
-	buf[2] = down ? 1 : 0;
-	buf[3] = down ? 1 : 0;
+	if (adc->held)
+		samcop_adc_report(adc, adc->held_x, adc->held_y, true);
+	adc->held_x = data0 & SAMCOP_ADC_DATA_MASK;
+	adc->held_y = data1 & SAMCOP_ADC_DATA_MASK;
+	adc->held = true;
+	adc->touching = true;
 
-	iio_push_to_buffers(adc->indio_dev, buf);
+	return true;
 
-	return down;
+release:
+	adc->held = false;
+	adc->touching = false;
+	samcop_adc_report(adc, 0, 0, false);
+
+	return false;
 }
 
 static void samcop_adc_poll_work(struct work_struct *work)
@@ -279,14 +337,17 @@ static void samcop_adc_poll_work(struct work_struct *work)
 		return;
 	}
 
-	guard(mutex)(&adc->lock);
-	samcop_adc_idle(adc, SAMCOP_ADC_TSC_WAIT4INT);
+	samcop_adc_arm_pen_irq(adc);
 }
 
 static irqreturn_t samcop_adc_pen_irq(int irq, void *data)
 {
 	struct samcop_adc *adc = data;
 
+	if (!adc->pen_irq_masked) {
+		adc->pen_irq_masked = true;
+		disable_irq_nosync(adc->irq_adcts);
+	}
 	queue_delayed_work(system_freezable_wq, &adc->poll_work, 0);
 
 	return IRQ_HANDLED;
@@ -299,6 +360,8 @@ static int samcop_adc_buffer_postenable(struct iio_dev *indio_dev)
 	scoped_guard(mutex, &adc->lock) {
 		adc->tsc_idle = SAMCOP_ADC_TSC_WAIT4INT;
 		samcop_adc_idle(adc, adc->tsc_idle);
+		samcop_adc_reset_touch(adc);
+		adc->pen_irq_masked = false;
 	}
 	enable_irq(adc->irq_adcts);
 
@@ -313,7 +376,14 @@ static int samcop_adc_buffer_predisable(struct iio_dev *indio_dev)
 	/* Not under adc->lock: the work item takes it. */
 	cancel_delayed_work_sync(&adc->poll_work);
 
+	/* A chain torn down mid-flight left its disable_irq_nosync() behind. */
+	if (adc->pen_irq_masked) {
+		adc->pen_irq_masked = false;
+		enable_irq(adc->irq_adcts);
+	}
+
 	guard(mutex)(&adc->lock);
+	samcop_adc_reset_touch(adc);
 	adc->tsc_idle = SAMCOP_ADC_TSC_SUSPEND;
 	samcop_adc_idle(adc, adc->tsc_idle);
 
@@ -351,6 +421,8 @@ static int samcop_adc_read_ain(struct samcop_adc *adc, unsigned int ain,
 	}
 
 	samcop_adc_idle(adc, adc->tsc_idle);
+	if (adc->touching)
+		adc->pen_unsettled = true;
 	if (ret)
 		return ret;
 
