@@ -169,7 +169,7 @@ config DRM_PIXPAPER
 	  If M is selected, the module will be built as pixpaper.ko.
 
 config DRM_PXA_LCDC
-	tristate "DRM support for the Marvell PXA25x LCD controller"
+	tristate "DRM support for the Marvell PXA25x, PXA27x and PXA3xx LCD controller"
 	depends on DRM && OF
 	depends on ARCH_PXA || COMPILE_TEST
 	depends on COMMON_CLK
@@ -180,11 +180,12 @@ config DRM_PXA_LCDC
 	select DRM_GEM_DMA_HELPER
 	select DRM_PANEL_BRIDGE
 	help
-	  DRM driver for the LCD controller integrated in the Marvell PXA25x
-	  application processor, driving a parallel RGB (DPI) panel described
-	  in the device tree. The controller scans system memory directly
-	  through its own frame-descriptor DMA engine, so the framebuffer is
-	  a physically contiguous GEM DMA object rather than a shadow buffer.
+	  DRM driver for the LCD controller integrated in the Marvell PXA25x,
+	  PXA27x and PXA3xx application processors, driving a parallel RGB
+	  (DPI) panel described in the device tree. The controller scans
+	  system memory directly through its own frame-descriptor DMA engine,
+	  so the framebuffer is a physically contiguous GEM DMA object rather
+	  than a shadow buffer.
 
 	  Panel supplies and timings belong to a drm_panel driver reached over
 	  the OF graph, not to this driver. The legacy fbdev driver for the

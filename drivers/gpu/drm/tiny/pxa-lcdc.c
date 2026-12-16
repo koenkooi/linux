@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * DRM driver for the Marvell PXA25x integrated LCD controller.
+ * DRM driver for the Marvell PXA2xx and PXA3xx integrated LCD controller.
  *
  * Copyright (C) 2026 Koen Kooi <koen@dominion.thruhere.net>
  */
@@ -49,8 +49,8 @@
  * DOC: overview
  *
  * This is a KMS driver for the LCD controller integrated in the Marvell
- * PXA25x application processor. It binds the same ``marvell,pxa2xx-lcdc``
- * device tree node that the legacy fbdev driver
+ * PXA25x, PXA27x and PXA3xx application processors. It binds the same
+ * device tree nodes that the legacy fbdev driver
  * ``drivers/video/fbdev/pxafb.c`` binds, and lands beside it rather than
  * replacing it, the way ``drm/pl111`` landed beside ``amba-clcd``.
  * ``drivers/Makefile`` links ``video/`` before ``gpu/`` and a device binds
@@ -67,16 +67,19 @@
  * controller has no VRAM at all and there is nothing to copy into.
  *
  * Panel supplies and timings are not this driver's business. They belong to a
- * &drm_panel reached over the OF graph, because this is generic PXA25x
+ * &drm_panel reached over the OF graph, because this is generic SoC
  * silicon and per-board rail sequencing inside it would be board detection in
  * a shared driver. The panel bridge owns the connector.
  *
- * The driver matches ``marvell,pxa2xx-lcdc``, which the shared PXA2xx
- * devicetree include gives to the controller on PXA25x, PXA27x and PXA3xx
- * alike. The PXA27x and PXA3xx variants add palette-format and per-overlay
- * mask registers at 0x010 and 0x014 and a second DMA channel set, none of
- * which this driver programs, so probe declines any machine that is not
- * compatible with ``marvell,pxa250`` before it touches the hardware.
+ * The PXA27x and PXA3xx controllers add LCCR4, LCCR5 and LCSR1 and the
+ * overlay and cursor DMA channels to the PXA25x register set. The driver
+ * scans out the base plane only and keeps every added channel switched off
+ * and its interrupt sources masked, but it has to program those registers
+ * all the same: LCCR5 resets to every source unmasked, and a bootloader may
+ * leave an overlay enabled or LCCR4[PCDDIV] set. Older devicetrees give the
+ * controller the generic ``marvell,pxa2xx-lcdc`` compatible on every
+ * generation, so for that compatible the generation is taken from the
+ * machine compatible.
  *
  * DOC: vblank
  *
@@ -102,23 +105,27 @@
  */
 
 #define DRIVER_NAME	"pxa-lcdc"
-#define DRIVER_DESC	"Marvell PXA25x LCD controller"
+#define DRIVER_DESC	"Marvell PXA2xx/PXA3xx LCD controller"
 
 /*
  * Register offsets and bit definitions, transcribed from
  * drivers/video/fbdev/pxa3xx-regs.h. That header is private to the fbdev
  * driver and is not exported, so the subset this driver needs is carried
- * here rather than included across subsystems. Only the registers a PXA25x
- * single-panel active TFT configuration uses appear below; the palette,
- * overlay, smart-panel and second-channel registers are absent
- * because this driver never touches them.
+ * here rather than included across subsystems. Only the registers a
+ * single-panel active TFT configuration uses appear below.
  */
 #define LCCR0			0x000
 #define LCCR1			0x004
 #define LCCR2			0x008
 #define LCCR3			0x00c
+#define LCCR4			0x010	/* PXA27x and later */
+#define LCCR5			0x014	/* PXA27x and later */
 #define FBR0			0x020
+#define LCSR1			0x034	/* PXA27x and later */
 #define LCSR			0x038
+#define OVL1C1			0x050	/* PXA27x and later */
+#define OVL2C1			0x070	/* PXA27x and later */
+#define CCR			0x090	/* PXA27x and later */
 #define FDADR0			0x200
 
 #define LCCR0_ENB		BIT(0)	/* controller enable */
@@ -131,10 +138,22 @@
 #define LCCR0_QDM		BIT(11)	/* quick-disable interrupt mask */
 #define LCCR0_BM		BIT(20)	/* branch interrupt mask */
 #define LCCR0_OUM		BIT(21)	/* output FIFO underrun mask */
+#define LCCR0_RDSTM		BIT(23)	/* smart panel read status mask */
+#define LCCR0_CMDIM		BIT(24)	/* smart panel command mask */
 
-/* Every maskable interrupt source the controller has on this part. */
+/* Every maskable interrupt source in LCCR0 on the PXA25x. */
 #define LCCR0_ALL_MASKS		(LCCR0_LDM | LCCR0_SFM | LCCR0_IUM | \
 				 LCCR0_EFM | LCCR0_QDM | LCCR0_BM | LCCR0_OUM)
+/* The sources the PXA27x and later add to LCCR0. */
+#define LCCR0_LCCR45_MASKS	(LCCR0_RDSTM | LCCR0_CMDIM)
+
+/*
+ * Start-of-frame, end-of-frame, branch and input underrun masks for channels
+ * 1 to 6, one six-bit group each at bits 0, 8, 16 and 24.
+ */
+#define LCCR5_ALL_MASKS		0x3f3f3f3f
+
+#define LCCR4_PCDDIV		BIT(31)	/* pixel clock is LCLK / (PCD + 1) */
 
 /*
  * Every source is masked while the controller runs, the FIFO underrun ones
@@ -224,13 +243,38 @@ struct pxa_lcdc_dma_desc {
 /**
  * struct pxa_lcdc_soc_data - differences between controller generations
  * @fsadr_align: FSADR ignores the address bits below this boundary
+ * @has_lccr45: LCCR4, LCCR5, LCSR1, the overlay and cursor control
+ *	registers and the smart panel masks in LCCR0 exist
+ * @has_pcddiv: LCCR4[PCDDIV] can drop the divide-by-two from the pixel clock
+ * @reenable_quirk: the first line after a reconfiguration keeps the
+ *	previous line length until the controller is enabled a second time
  */
 struct pxa_lcdc_soc_data {
 	unsigned int fsadr_align;
+	bool has_lccr45;
+	bool has_pcddiv;
+	bool reenable_quirk;
 };
 
 static const struct pxa_lcdc_soc_data pxa25x_data = {
 	.fsadr_align = 8,
+};
+
+/* PXA270 erratum E15 is the reenable_quirk. */
+static const struct pxa_lcdc_soc_data pxa27x_data = {
+	.fsadr_align = 16,
+	.has_lccr45 = true,
+	.has_pcddiv = true,
+	.reenable_quirk = true,
+};
+
+/*
+ * Without a PXA3xx manual, PCDDIV is not used, as in pxafb, and the
+ * alignment is taken to be the PXA27x one.
+ */
+static const struct pxa_lcdc_soc_data pxa3xx_data = {
+	.fsadr_align = 16,
+	.has_lccr45 = true,
 };
 
 struct pxa_lcdc {
@@ -259,6 +303,7 @@ struct pxa_lcdc_crtc_state {
 	u32 lccr1;
 	u32 lccr2;
 	u32 lccr3;
+	u32 lccr4;
 };
 
 static inline struct pxa_lcdc *to_pxa_lcdc(struct drm_device *drm)
@@ -283,35 +328,74 @@ static void pxa_lcdc_write(struct pxa_lcdc *lcdc, u32 reg, u32 val)
 }
 
 /*
- * The register wants LCLK / (2 * pixel clock) - 1. Note that pxafb's
- * get_pcd() computes LCLK / (2 * pixel clock) and truncates, dropping the
- * bias, so it programs one divider step too slow.
+ * The register wants LCLK / (2 * pixel clock) - 1, or LCLK / pixel clock - 1
+ * with LCCR4[PCDDIV] set, where PCD must then be at least one.
+ *
+ * Where PCDDIV exists both forms are tried and the closer one wins, with the
+ * halved form preferred on a tie: PCDDIV is unverified on hardware, and
+ * pxafb never sets it.
  */
-static u32 pxa_lcdc_pcd(struct pxa_lcdc *lcdc, const struct drm_display_mode *mode)
+static u32 pxa_lcdc_pcd(struct pxa_lcdc *lcdc,
+			const struct drm_display_mode *mode, bool *pcddiv)
 {
 	unsigned long rate = clk_get_rate(lcdc->clk);
 	unsigned long target = mode->clock * 1000UL;
-	unsigned long achieved;
-	unsigned long delta;
-	u32 pcd;
+	unsigned long achieved, achieved_div1;
+	u32 pcd, pcd_div1;
 
+	*pcddiv = false;
 	if (!target)
 		return 0;
 
 	pcd = DIV_ROUND_CLOSEST(rate, 2 * target);
 	pcd = clamp_t(u32, pcd, 1, LCCR3_PCD_MAX + 1) - 1;
-
 	achieved = rate / (2 * (pcd + 1));
-	delta = abs_diff(achieved, target);
-	if (delta > target / 100 * PXA_LCDC_PCLK_TOLERANCE_PCT)
+
+	if (lcdc->soc->has_pcddiv) {
+		pcd_div1 = DIV_ROUND_CLOSEST(rate, target);
+		pcd_div1 = clamp_t(u32, pcd_div1, 2, LCCR3_PCD_MAX + 1) - 1;
+		achieved_div1 = rate / (pcd_div1 + 1);
+
+		if (abs_diff(achieved_div1, target) < abs_diff(achieved, target)) {
+			*pcddiv = true;
+			pcd = pcd_div1;
+			achieved = achieved_div1;
+		}
+	}
+
+	if (abs_diff(achieved, target) > target / 100 * PXA_LCDC_PCLK_TOLERANCE_PCT)
 		drm_warn(&lcdc->drm,
 			 "pixel clock %lu Hz requested, %lu Hz programmed\n",
 			 target, achieved);
 
-	drm_dbg_kms(&lcdc->drm, "LCD clock %lu Hz, PCD %u, pixel clock %lu Hz\n",
-		    rate, pcd, achieved);
+	drm_dbg_kms(&lcdc->drm,
+		    "LCD clock %lu Hz, PCD %u%s, pixel clock %lu Hz\n",
+		    rate, pcd, *pcddiv ? " (PCDDIV)" : "", achieved);
 
 	return pcd;
+}
+
+/*
+ * Graceful disable: the controller finishes the frame it is fetching, clears
+ * LCCR0_ENB itself and then sets LCSR_LDD. LCCR0 is not written again
+ * afterwards, because writing back the value read here would set ENB and
+ * restart the controller.
+ */
+static int pxa_lcdc_stop(struct pxa_lcdc *lcdc)
+{
+	u32 lcsr;
+	int ret;
+
+	pxa_lcdc_write(lcdc, LCSR, ~0u);
+	pxa_lcdc_write(lcdc, LCCR0, pxa_lcdc_read(lcdc, LCCR0) | LCCR0_DIS);
+
+	ret = readl_poll_timeout(lcdc->base + LCSR, lcsr, lcsr & LCSR_LDD,
+				 USEC_PER_MSEC,
+				 PXA_LCDC_DISABLE_TIMEOUT_MS * USEC_PER_MSEC);
+
+	pxa_lcdc_write(lcdc, LCSR, LCSR_LDD);
+
+	return ret;
 }
 
 /*
@@ -328,21 +412,36 @@ static void pxa_lcdc_quiesce(struct pxa_lcdc *lcdc)
 {
 	u32 lccr0 = pxa_lcdc_read(lcdc, LCCR0);
 
-	pxa_lcdc_write(lcdc, LCCR0, (lccr0 | LCCR0_ALL_MASKS) & ~LCCR0_ENB);
+	u32 masks = LCCR0_ALL_MASKS;
+
+	if (lcdc->soc->has_lccr45)
+		masks |= LCCR0_LCCR45_MASKS;
+
+	pxa_lcdc_write(lcdc, LCCR0, (lccr0 | masks) & ~LCCR0_ENB);
 	pxa_lcdc_write(lcdc, LCSR, pxa_lcdc_read(lcdc, LCSR));
+
+	if (lcdc->soc->has_lccr45) {
+		pxa_lcdc_write(lcdc, OVL1C1, 0);
+		pxa_lcdc_write(lcdc, OVL2C1, 0);
+		pxa_lcdc_write(lcdc, CCR, 0);
+		pxa_lcdc_write(lcdc, LCCR5, LCCR5_ALL_MASKS);
+		pxa_lcdc_write(lcdc, LCSR1, pxa_lcdc_read(lcdc, LCSR1));
+	}
 }
 
 static irqreturn_t pxa_lcdc_irq(int irq, void *data)
 {
 	struct pxa_lcdc *lcdc = data;
-	u32 lcsr;
+	u32 lcsr, lcsr1 = 0;
 
 	/*
 	 * Disable-done is masked and polled by the disable path, so this
 	 * handler must leave it set for that poll to see.
 	 */
 	lcsr = pxa_lcdc_read(lcdc, LCSR) & ~LCSR_LDD;
-	if (!lcsr)
+	if (lcdc->soc->has_lccr45)
+		lcsr1 = pxa_lcdc_read(lcdc, LCSR1);
+	if (!lcsr && !lcsr1)
 		return IRQ_NONE;
 
 	if (lcsr & LCSR_ERRORS)
@@ -351,6 +450,8 @@ static irqreturn_t pxa_lcdc_irq(int irq, void *data)
 
 	/* Write-one-to-clear: acknowledge exactly the bits that were read. */
 	pxa_lcdc_write(lcdc, LCSR, lcsr);
+	if (lcsr1)
+		pxa_lcdc_write(lcdc, LCSR1, lcsr1);
 
 	return IRQ_HANDLED;
 }
@@ -524,8 +625,11 @@ static void pxa_lcdc_compute_regs(struct pxa_lcdc *lcdc,
 {
 	const struct drm_display_mode *mode = &state->base.adjusted_mode;
 	const struct drm_display_info *info = &lcdc->connector->display_info;
+	bool pcddiv;
 
 	state->lccr0 = LCCR0_PAS | LCCR0_ALL_MASKS;
+	if (lcdc->soc->has_lccr45)
+		state->lccr0 |= LCCR0_LCCR45_MASKS;
 
 	state->lccr1 = LCCR1_PPL(mode->hdisplay) |
 		       LCCR1_HSW(mode->hsync_end - mode->hsync_start) |
@@ -537,7 +641,8 @@ static void pxa_lcdc_compute_regs(struct pxa_lcdc *lcdc,
 		       LCCR2_EFW(mode->vsync_start - mode->vdisplay) |
 		       LCCR2_BFW(mode->vtotal - mode->vsync_end);
 
-	state->lccr3 = LCCR3_PCD(pxa_lcdc_pcd(lcdc, mode)) | LCCR3_BPP_RGB565;
+	state->lccr3 = LCCR3_PCD(pxa_lcdc_pcd(lcdc, mode, &pcddiv)) |
+		       LCCR3_BPP_RGB565;
 	if (mode->flags & DRM_MODE_FLAG_NHSYNC)
 		state->lccr3 |= LCCR3_HSP;
 	if (mode->flags & DRM_MODE_FLAG_NVSYNC)
@@ -546,6 +651,12 @@ static void pxa_lcdc_compute_regs(struct pxa_lcdc *lcdc,
 		state->lccr3 |= LCCR3_OEP;
 	if (info->bus_flags & DRM_BUS_FLAG_PIXDATA_DRIVE_NEGEDGE)
 		state->lccr3 |= LCCR3_PCP;
+
+	/*
+	 * LCCR4 is written whole: zero K1-K3 and palette format, and PCDDIV
+	 * as chosen, rather than whatever the bootloader left there.
+	 */
+	state->lccr4 = pcddiv ? LCCR4_PCDDIV : 0;
 }
 
 static int pxa_lcdc_crtc_atomic_check(struct drm_crtc *crtc,
@@ -579,11 +690,8 @@ static int pxa_lcdc_crtc_atomic_check(struct drm_crtc *crtc,
  * frame descriptor address is loaded while the enable bit is clear and that
  * the enable bit is set last, because setting it starts the descriptor fetch.
  *
- * LCCR4 and LCCR5 are never written. On the PXA27x and PXA3xx they hold
- * palette formats and per-overlay masks; this part has neither, and this
- * driver programs neither on any part. FDADR1 is not written either: the
- * second DMA channel exists only for a dual-scan panel, which LCCR0_SDS
- * selects and which this driver never sets.
+ * FDADR1 is not written: the second DMA channel exists only for a dual-scan
+ * panel, which LCCR0_SDS selects and which this driver never sets.
  */
 static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 					struct drm_atomic_commit *state)
@@ -602,12 +710,30 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 		return;
 	}
 
+	if (lcdc->soc->has_lccr45) {
+		pxa_lcdc_write(lcdc, LCCR4, cstate->lccr4);
+		pxa_lcdc_write(lcdc, LCCR5, LCCR5_ALL_MASKS);
+		pxa_lcdc_write(lcdc, LCSR1, ~0u);
+	}
+
 	pxa_lcdc_write(lcdc, LCCR3, cstate->lccr3);
 	pxa_lcdc_write(lcdc, LCCR2, cstate->lccr2);
 	pxa_lcdc_write(lcdc, LCCR1, cstate->lccr1);
 	pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0);
 	pxa_lcdc_write(lcdc, FDADR0, lcdc->desc_dma);
 	pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0 | LCCR0_ENB);
+
+	/*
+	 * The erratum's workaround is to enable, disable and enable again;
+	 * only the second enable starts the frame with the new line length.
+	 */
+	if (lcdc->soc->reenable_quirk) {
+		if (pxa_lcdc_stop(lcdc))
+			drm_err(&lcdc->drm, "timed out restarting the controller\n");
+		pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0);
+		pxa_lcdc_write(lcdc, FDADR0, lcdc->desc_dma);
+		pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0 | LCCR0_ENB);
+	}
 
 	drm_dev_exit(idx);
 }
@@ -622,23 +748,9 @@ static void pxa_lcdc_crtc_atomic_disable(struct drm_crtc *crtc,
 					 struct drm_atomic_commit *state)
 {
 	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
-	u32 lcsr;
 
-	pxa_lcdc_write(lcdc, LCSR, ~0u);
-
-	/*
-	 * The hardware clears LCCR0_ENB itself once the disable completes,
-	 * so LCCR0 is not written again afterwards: writing back the value
-	 * read here would set ENB and restart the controller.
-	 */
-	pxa_lcdc_write(lcdc, LCCR0, pxa_lcdc_read(lcdc, LCCR0) | LCCR0_DIS);
-
-	if (readl_poll_timeout(lcdc->base + LCSR, lcsr, lcsr & LCSR_LDD,
-			       USEC_PER_MSEC,
-			       PXA_LCDC_DISABLE_TIMEOUT_MS * USEC_PER_MSEC))
+	if (pxa_lcdc_stop(lcdc))
 		drm_err(&lcdc->drm, "timed out waiting for the controller to stop\n");
-
-	pxa_lcdc_write(lcdc, LCSR, LCSR_LDD);
 
 	/*
 	 * Only now: gating the clock while the controller still scans strands
@@ -799,8 +911,8 @@ static void pxa_lcdc_release_rmem(void *data)
 /*
  * The generic compatible is what every devicetree carried before the per-SoC
  * ones existed, on all three generations, so the generation it stands for
- * has to come from the machine. A generation this driver does not know is
- * declined before the hardware is touched.
+ * has to come from the machine. An unknown machine is declined before the
+ * hardware is touched.
  */
 static const struct pxa_lcdc_soc_data *pxa_lcdc_soc_data(struct device *dev)
 {
@@ -811,6 +923,10 @@ static const struct pxa_lcdc_soc_data *pxa_lcdc_soc_data(struct device *dev)
 
 	if (of_machine_is_compatible("marvell,pxa250"))
 		return &pxa25x_data;
+	if (of_machine_is_compatible("marvell,pxa270"))
+		return &pxa27x_data;
+	if (of_machine_is_compatible("marvell,pxa300"))
+		return &pxa3xx_data;
 
 	return NULL;
 }
@@ -966,6 +1082,8 @@ static int pxa_lcdc_resume(struct device *dev)
 static DEFINE_SIMPLE_DEV_PM_OPS(pxa_lcdc_pm_ops, pxa_lcdc_suspend, pxa_lcdc_resume);
 
 static const struct of_device_id pxa_lcdc_of_match[] = {
+	{ .compatible = "marvell,pxa270-lcdc", .data = &pxa27x_data },
+	{ .compatible = "marvell,pxa300-lcdc", .data = &pxa3xx_data },
 	{ .compatible = "marvell,pxa2xx-lcdc" },
 	{ }
 };
