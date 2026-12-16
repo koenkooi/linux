@@ -37,6 +37,9 @@ properties:
 
   linux,keymap: true
 
+  label:
+    description: Name of the input device; defaults to the node name.
+
   linux,no-autorepeat:
     type: boolean
     description: Do not enable autorepeat feature.
