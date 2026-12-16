@@ -27,6 +27,7 @@
 #include <drm/drm_atomic_state_helper.h>
 #include <drm/drm_blend.h>
 #include <drm/drm_bridge.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_debugfs.h>
@@ -113,7 +114,10 @@
  * property to map anything else to. K1-K3 are set to draw half transparent
  * pixels opaque, which leaves 0x8000 as the one transparent XRGB1555 value
  * on either overlay. A client that fills the X bit with ones therefore sees
- * black pixels show the layer below.
+ * black pixels show the layer below, although DRM defines the X bit as one
+ * to be ignored. Overlay 2 has no half transparency at all, so with the X
+ * bit and a colour bit set its pixel is expected to be opaque, which is
+ * unverified on hardware. Overlay 2 in a YCbCr format is never transparent.
  *
  * A running overlay is reprogrammed the way the manual gives: new control
  * register values, then a branch of each of its DMA channels to a new
@@ -174,6 +178,7 @@
 #define OVL1C1			0x050	/* PXA27x and later */
 #define OVL1C2			0x060	/* PXA27x and later */
 #define OVL2C1			0x070	/* PXA27x and later */
+#define OVL2C2			0x080	/* PXA27x and later */
 #define CCR			0x090	/* PXA27x and later */
 #define FDADR0			0x200
 
@@ -183,6 +188,7 @@
  * overlay 2 and 5 the cursor. Channel 6 feeds smart panels only.
  */
 #define PXA_LCDC_CH_OVL1	1
+#define PXA_LCDC_CH_OVL2	2
 #define PXA_LCDC_NUM_OVL_CH	4	/* channels 1 to 4 */
 
 #define FDADR(ch)		(FDADR0 + (ch) * 0x10)
@@ -291,6 +297,14 @@
 #define OVLC1_PPL(x)		(((x) - 1) << 0)	/* pixels per line */
 #define OVLC2_YPOS(x)		((x) << 10)
 #define OVLC2_XPOS(x)		((x) << 0)
+#define OVL2C2_FOR(x)		((x) << 20)
+
+/* Overlay 2 pixel formats: RGB, then YCbCr packed and planar. */
+#define OVL2_FOR_RGB		0
+#define OVL2_FOR_YUV444_PACKED	1
+#define OVL2_FOR_YUV444		2
+#define OVL2_FOR_YUV422		3
+#define OVL2_FOR_YUV420		4
 
 #define OVL_BPP_16		4
 
@@ -415,6 +429,8 @@ static const struct pxa_lcdc_soc_data pxa3xx_data = {
  *	requires as it has no stride
  * @xpos_align: the horizontal position must be a multiple of this; the
  *	manual states no such rule, so these are the ones pxafb enforces
+ * @swap_uv: the second plane is Cr rather than Cb; the controller always
+ *	fetches Cb through channel 3 and Cr through channel 4
  */
 struct pxa_lcdc_format {
 	u32 fourcc;
@@ -422,6 +438,7 @@ struct pxa_lcdc_format {
 	u32 ctl2;
 	u8 width_align;
 	u8 xpos_align;
+	bool swap_uv;
 };
 
 /**
@@ -432,6 +449,7 @@ struct pxa_lcdc_format {
  * @zpos: its fixed place in the stacking order
  * @formats: its pixel formats
  * @num_formats: the number of @formats
+ * @ycbcr: it takes YCbCr formats
  */
 struct pxa_lcdc_overlay_desc {
 	unsigned int chan;
@@ -440,6 +458,7 @@ struct pxa_lcdc_overlay_desc {
 	unsigned int zpos;
 	const struct pxa_lcdc_format *formats;
 	unsigned int num_formats;
+	bool ycbcr;
 };
 
 /**
@@ -469,7 +488,7 @@ struct pxa_lcdc_overlay {
  * base channel loading a flipped descriptor, and the branch of each overlay
  * channel.
  */
-#define PXA_LCDC_NUM_OVERLAYS		1
+#define PXA_LCDC_NUM_OVERLAYS		2
 
 #define PXA_LCDC_PENDING_BASE		BIT(0)
 #define PXA_LCDC_PENDING_CH(ch)		BIT(ch)
@@ -977,6 +996,61 @@ static const struct pxa_lcdc_format pxa_lcdc_ovl1_formats[] = {
 };
 
 /*
+ * Overlay 2 adds YCbCr, converted to RGB with fixed CCIR 601 coefficients:
+ * packed 4:4:4 in a 32-bit word, Cr in bits 23:16, Cb in 15:8 and Y in 7:0,
+ * which is XVUY8888, and planar 4:4:4, 4:2:2 and 4:2:0. The planar widths
+ * keep every line of the smallest plane a whole number of words, and 4:2:0
+ * lines a multiple of 16 pixels as the manual requires.
+ */
+static const struct pxa_lcdc_format pxa_lcdc_ovl2_formats[] = {
+	{
+		.fourcc = DRM_FORMAT_XRGB1555,
+		.ctl1 = OVLC1_BPP(OVL_BPP_16),
+		.ctl2 = OVL2C2_FOR(OVL2_FOR_RGB),
+		.width_align = 2,
+		.xpos_align = 2,
+	}, {
+		.fourcc = DRM_FORMAT_XVUY8888,
+		.ctl2 = OVL2C2_FOR(OVL2_FOR_YUV444_PACKED),
+		.width_align = 1,
+		.xpos_align = 1,
+	}, {
+		.fourcc = DRM_FORMAT_YUV444,
+		.ctl2 = OVL2C2_FOR(OVL2_FOR_YUV444),
+		.width_align = 4,
+		.xpos_align = 4,
+	}, {
+		.fourcc = DRM_FORMAT_YVU444,
+		.ctl2 = OVL2C2_FOR(OVL2_FOR_YUV444),
+		.width_align = 4,
+		.xpos_align = 4,
+		.swap_uv = true,
+	}, {
+		.fourcc = DRM_FORMAT_YUV422,
+		.ctl2 = OVL2C2_FOR(OVL2_FOR_YUV422),
+		.width_align = 8,
+		.xpos_align = 8,
+	}, {
+		.fourcc = DRM_FORMAT_YVU422,
+		.ctl2 = OVL2C2_FOR(OVL2_FOR_YUV422),
+		.width_align = 8,
+		.xpos_align = 8,
+		.swap_uv = true,
+	}, {
+		.fourcc = DRM_FORMAT_YUV420,
+		.ctl2 = OVL2C2_FOR(OVL2_FOR_YUV420),
+		.width_align = 16,
+		.xpos_align = 16,
+	}, {
+		.fourcc = DRM_FORMAT_YVU420,
+		.ctl2 = OVL2C2_FOR(OVL2_FOR_YUV420),
+		.width_align = 16,
+		.xpos_align = 16,
+		.swap_uv = true,
+	},
+};
+
+/*
  * Overlay 1 sits above overlay 2 and both above the layered base, the
  * cursor above everything.
  */
@@ -989,6 +1063,14 @@ pxa_lcdc_overlay_descs[PXA_LCDC_NUM_OVERLAYS] = {
 		.zpos = 2,
 		.formats = pxa_lcdc_ovl1_formats,
 		.num_formats = ARRAY_SIZE(pxa_lcdc_ovl1_formats),
+	}, {
+		.chan = PXA_LCDC_CH_OVL2,
+		.ctl1 = OVL2C1,
+		.ctl2 = OVL2C2,
+		.zpos = 1,
+		.formats = pxa_lcdc_ovl2_formats,
+		.num_formats = ARRAY_SIZE(pxa_lcdc_ovl2_formats),
+		.ycbcr = true,
 	},
 };
 
@@ -1055,6 +1137,17 @@ static int pxa_lcdc_overlay_atomic_check(struct drm_plane *plane,
 	}
 
 	/*
+	 * 4:2:0 needs more than two lines, and the chroma planes have to
+	 * start on a line of their own.
+	 */
+	if (info->vsub > 1 &&
+	    (height < 4 || height % 2 || (new_state->src_y >> 16) % 2)) {
+		drm_dbg_kms(plane->dev, "4:2:0 overlay %u lines at %u invalid\n",
+			    height, new_state->src_y >> 16);
+		return -EINVAL;
+	}
+
+	/*
 	 * Each plane is scanned as a contiguous run of exactly its own lines,
 	 * so every pitch has to match the overlay width.
 	 */
@@ -1080,6 +1173,11 @@ static int pxa_lcdc_overlay_atomic_check(struct drm_plane *plane,
 
 		pstate->addr[i] = addr;
 		pstate->length[i] = length;
+	}
+
+	if (fmt->swap_uv) {
+		swap(pstate->addr[1], pstate->addr[2]);
+		swap(pstate->length[1], pstate->length[2]);
 	}
 
 	pstate->num_chans = info->num_planes;
@@ -1803,6 +1901,16 @@ static int pxa_lcdc_overlay_init(struct pxa_lcdc *lcdc,
 	if (ret)
 		return ret;
 	drm_plane_helper_add(&ovl->plane, &pxa_lcdc_overlay_helper_funcs);
+
+	if (desc->ycbcr) {
+		ret = drm_plane_create_color_properties(&ovl->plane,
+							BIT(DRM_COLOR_YCBCR_BT601),
+							BIT(DRM_COLOR_YCBCR_LIMITED_RANGE),
+							DRM_COLOR_YCBCR_BT601,
+							DRM_COLOR_YCBCR_LIMITED_RANGE);
+		if (ret)
+			return ret;
+	}
 
 	return drm_plane_create_zpos_immutable_property(&ovl->plane, desc->zpos);
 }
