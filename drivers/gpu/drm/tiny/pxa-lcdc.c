@@ -86,6 +86,14 @@
  * generation, so for that compatible the generation is taken from the
  * machine compatible.
  *
+ * The PXA27x base plane has two layouts, and the primary plane's format
+ * picks one. RGB565 is the plain layout, the only one the earlier and later
+ * parts have here. XRGB1555 is the layered one: the base is read as RGBT
+ * 5:5:5, the format the manual requires whenever an overlay is enabled, and
+ * the overlays sit above it. The layout is controller-wide configuration
+ * that may only change while the controller is stopped, so switching
+ * between the two formats is a full modeset.
+ *
  * DOC: vblank
  *
  * Vblank is the start-of-frame interrupt of the base channel. The controller
@@ -153,6 +161,8 @@
 #define LCCR0_OUM		BIT(21)	/* output FIFO underrun mask */
 #define LCCR0_RDSTM		BIT(23)	/* smart panel read status mask */
 #define LCCR0_CMDIM		BIT(24)	/* smart panel command mask */
+#define LCCR0_OUC		BIT(25)	/* overlays above rather than below base */
+#define LCCR0_LDDALT		BIT(26)	/* RGBT 5:5:5 base driven as 5:6:5 */
 
 /* Every maskable interrupt source in LCCR0 on the PXA25x. */
 #define LCCR0_ALL_MASKS		(LCCR0_LDM | LCCR0_SFM | LCCR0_IUM | \
@@ -167,6 +177,8 @@
 #define LCCR5_ALL_MASKS		0x3f3f3f3f
 
 #define LCCR4_PCDDIV		BIT(31)	/* pixel clock is LCLK / (PCD + 1) */
+/* K1, K2 and K3 all at 8/8: a half transparent pixel is drawn opaque. */
+#define LCCR4_K_OPAQUE		GENMASK(8, 0)
 
 #define FSADR0			0x204	/* current fetch address, read-only */
 #define FIDR0			0x208	/* frame ID of the loaded descriptor */
@@ -205,10 +217,12 @@
 #define LCCR3_OEP		BIT(23)	/* output enable active low */
 /*
  * The bits-per-pixel field is three bits at 24 with a fourth bit at 29 on
- * later parts. This driver scans out RGB565 and nothing else, so only that
- * one encoding is named.
+ * later parts. This driver scans out 16 bits per pixel and nothing else, so
+ * only that one encoding is named. On the PXA27x the pixel data format field
+ * picks between RGB 5:6:5 (format 1) and RGBT 5:5:5 (format 4) for it.
  */
-#define LCCR3_BPP_RGB565	(4 << 24)
+#define LCCR3_BPP_16		(4 << 24)
+#define LCCR3_PDFOR_RGBT	(3 << 30)
 
 #define LCSR_LDD		BIT(0)	/* disable done */
 #define LCSR_SOF		BIT(1)	/* start of frame */
@@ -274,6 +288,8 @@ struct pxa_lcdc_dma_desc {
  * @has_lccr45: LCCR4, LCCR5, LCSR1, the overlay and cursor control
  *	registers and the smart panel masks in LCCR0 exist
  * @has_pcddiv: LCCR4[PCDDIV] can drop the divide-by-two from the pixel clock
+ * @has_overlays: overlay 1 and overlay 2 exist, along with the RGBT base
+ *	format and overlay placement they need
  * @reenable_quirk: the first line after a reconfiguration keeps the
  *	previous line length until the controller is enabled a second time
  */
@@ -281,6 +297,7 @@ struct pxa_lcdc_soc_data {
 	unsigned int fsadr_align;
 	bool has_lccr45;
 	bool has_pcddiv;
+	bool has_overlays;
 	bool reenable_quirk;
 };
 
@@ -293,12 +310,13 @@ static const struct pxa_lcdc_soc_data pxa27x_data = {
 	.fsadr_align = 16,
 	.has_lccr45 = true,
 	.has_pcddiv = true,
+	.has_overlays = true,
 	.reenable_quirk = true,
 };
 
 /*
- * Without a PXA3xx manual, PCDDIV is not used, as in pxafb, and the
- * alignment is taken to be the PXA27x one.
+ * Unverified on the PXA3xx: PCDDIV is left unused, matching pxafb, the
+ * alignment is taken to be the PXA27x one and the overlays stay off.
  */
 static const struct pxa_lcdc_soc_data pxa3xx_data = {
 	.fsadr_align = 16,
@@ -353,7 +371,8 @@ struct pxa_lcdc {
 /*
  * The register image for a mode is computed in atomic_check, so that a
  * commit that cannot be programmed fails there and so that enable only
- * copies values out.
+ * copies values out. @layered is the base layout that image was computed
+ * for: RGBT 5:5:5 with the overlays above it, rather than RGB 5:6:5.
  */
 struct pxa_lcdc_crtc_state {
 	struct drm_crtc_state base;
@@ -362,6 +381,7 @@ struct pxa_lcdc_crtc_state {
 	u32 lccr2;
 	u32 lccr3;
 	u32 lccr4;
+	bool layered;
 };
 
 static inline struct pxa_lcdc *to_pxa_lcdc(struct drm_device *drm)
@@ -588,6 +608,20 @@ static const u32 pxa_lcdc_formats[] = {
 	DRM_FORMAT_RGB565,
 };
 
+/*
+ * XRGB1555 selects the layered layout. Its X bit is the hardware's
+ * transparency bit, which the base plane, being the bottom layer, ignores.
+ */
+static const u32 pxa27x_lcdc_formats[] = {
+	DRM_FORMAT_RGB565,
+	DRM_FORMAT_XRGB1555,
+};
+
+static bool pxa_lcdc_fb_layered(const struct drm_framebuffer *fb)
+{
+	return fb && fb->format->format == DRM_FORMAT_XRGB1555;
+}
+
 static const u64 pxa_lcdc_format_modifiers[] = {
 	DRM_FORMAT_MOD_LINEAR,
 	DRM_FORMAT_MOD_INVALID,
@@ -786,7 +820,7 @@ static void pxa_lcdc_compute_regs(struct pxa_lcdc *lcdc,
 		       LCCR2_BFW(mode->vtotal - mode->vsync_end);
 
 	state->lccr3 = LCCR3_PCD(pxa_lcdc_pcd(lcdc, mode, &pcddiv)) |
-		       LCCR3_BPP_RGB565;
+		       LCCR3_BPP_16;
 	if (mode->flags & DRM_MODE_FLAG_NHSYNC)
 		state->lccr3 |= LCCR3_HSP;
 	if (mode->flags & DRM_MODE_FLAG_NVSYNC)
@@ -801,12 +835,29 @@ static void pxa_lcdc_compute_regs(struct pxa_lcdc *lcdc,
 	 * as chosen, rather than whatever the bootloader left there.
 	 */
 	state->lccr4 = pcddiv ? LCCR4_PCDDIV : 0;
+
+	/*
+	 * The layered layout puts the overlays above the base. An RGBT 5:5:5
+	 * base is otherwise driven out as 0:5:5:5, one data line below where
+	 * a 5:6:5 panel takes red and green; LDDALT drives it as 5:6:5, which
+	 * is the wiring of every 16-bit active panel this driver can drive.
+	 * K1-K3 at 8/8 make the half transparency of overlay 1 draw that
+	 * overlay's own colour, so that only a pixel of all zero colour bits
+	 * with the X bit set lets the layer below show through.
+	 */
+	if (state->layered) {
+		state->lccr0 |= LCCR0_OUC | LCCR0_LDDALT;
+		state->lccr3 |= LCCR3_PDFOR_RGBT;
+		state->lccr4 |= LCCR4_K_OPAQUE;
+	}
 }
 
 static int pxa_lcdc_crtc_atomic_check(struct drm_crtc *crtc,
 				      struct drm_atomic_commit *state)
 {
 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+	struct pxa_lcdc_crtc_state *pstate = to_pxa_lcdc_crtc_state(crtc_state);
+	const struct drm_plane_state *primary;
 	int ret;
 
 	if (!crtc_state->enable)
@@ -819,11 +870,14 @@ static int pxa_lcdc_crtc_atomic_check(struct drm_crtc *crtc,
 	/*
 	 * Without a modeset the duplicated state already carries the
 	 * register image, and recomputing it would repeat the pixel clock
-	 * warning on every page flip.
+	 * warning on every page flip. A modeset has every plane of the CRTC
+	 * in the commit, the primary one included.
 	 */
-	if (drm_atomic_crtc_needs_modeset(crtc_state))
-		pxa_lcdc_compute_regs(to_pxa_lcdc(crtc->dev),
-				      to_pxa_lcdc_crtc_state(crtc_state));
+	if (drm_atomic_crtc_needs_modeset(crtc_state)) {
+		primary = drm_atomic_get_new_plane_state(state, crtc->primary);
+		pstate->layered = primary && pxa_lcdc_fb_layered(primary->fb);
+		pxa_lcdc_compute_regs(to_pxa_lcdc(crtc->dev), pstate);
+	}
 
 	return 0;
 }
@@ -1110,12 +1164,18 @@ static const struct drm_encoder_funcs pxa_lcdc_encoder_funcs = {
 static int pxa_lcdc_pipe_init(struct pxa_lcdc *lcdc, struct drm_bridge *bridge)
 {
 	struct drm_device *drm = &lcdc->drm;
+	const u32 *formats = pxa_lcdc_formats;
+	unsigned int num_formats = ARRAY_SIZE(pxa_lcdc_formats);
 	int ret;
+
+	if (lcdc->soc->has_overlays) {
+		formats = pxa27x_lcdc_formats;
+		num_formats = ARRAY_SIZE(pxa27x_lcdc_formats);
+	}
 
 	ret = drm_universal_plane_init(drm, &lcdc->plane, 0,
 				       &pxa_lcdc_plane_funcs,
-				       pxa_lcdc_formats,
-				       ARRAY_SIZE(pxa_lcdc_formats),
+				       formats, num_formats,
 				       pxa_lcdc_format_modifiers,
 				       DRM_PLANE_TYPE_PRIMARY, NULL);
 	if (ret)
@@ -1150,9 +1210,37 @@ static int pxa_lcdc_pipe_init(struct pxa_lcdc *lcdc, struct drm_bridge *bridge)
 	return 0;
 }
 
+/*
+ * The base layout lives in LCCR0 and LCCR3, which may only change while the
+ * controller is stopped, so a primary plane format that changes it has to
+ * be a full modeset. That has to be known before the helpers decide which
+ * CRTCs need one.
+ */
+static int pxa_lcdc_atomic_check(struct drm_device *drm,
+				 struct drm_atomic_commit *state)
+{
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(drm);
+	struct drm_plane_state *plane_state;
+	struct drm_crtc_state *crtc_state;
+
+	plane_state = drm_atomic_get_new_plane_state(state, &lcdc->plane);
+	if (plane_state && plane_state->crtc) {
+		crtc_state = drm_atomic_get_crtc_state(state, plane_state->crtc);
+		if (IS_ERR(crtc_state))
+			return PTR_ERR(crtc_state);
+
+		if (crtc_state->enable &&
+		    pxa_lcdc_fb_layered(plane_state->fb) !=
+		    to_pxa_lcdc_crtc_state(crtc_state)->layered)
+			crtc_state->mode_changed = true;
+	}
+
+	return drm_atomic_helper_check(drm, state);
+}
+
 static const struct drm_mode_config_funcs pxa_lcdc_mode_config_funcs = {
 	.fb_create = drm_gem_fb_create,
-	.atomic_check = drm_atomic_helper_check,
+	.atomic_check = pxa_lcdc_atomic_check,
 	.atomic_commit = drm_atomic_helper_commit,
 };
 
