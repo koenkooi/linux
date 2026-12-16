@@ -16,6 +16,7 @@
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/slab.h>
 
 #include <drm/clients/drm_client_setup.h>
@@ -188,9 +189,6 @@
  */
 #define LDCMD_LENGTH_MAX	GENMASK(20, 2)
 
-/* FSADR ignores the low address bits, so a frame must start on this boundary. */
-#define PXA_LCDC_FSADR_ALIGN	8
-
 /* Bit 0 of a frame branch register address is the branch request itself. */
 #define FBR_BRANCH		BIT(0)
 
@@ -223,7 +221,20 @@ struct pxa_lcdc_dma_desc {
  */
 #define PXA_LCDC_PCLK_TOLERANCE_PCT	5
 
+/**
+ * struct pxa_lcdc_soc_data - differences between controller generations
+ * @fsadr_align: FSADR ignores the address bits below this boundary
+ */
+struct pxa_lcdc_soc_data {
+	unsigned int fsadr_align;
+};
+
+static const struct pxa_lcdc_soc_data pxa25x_data = {
+	.fsadr_align = 8,
+};
+
 struct pxa_lcdc {
+	const struct pxa_lcdc_soc_data *soc;
 	struct drm_device drm;
 	struct drm_plane plane;
 	struct drm_crtc crtc;
@@ -356,6 +367,7 @@ static const u64 pxa_lcdc_format_modifiers[] = {
 static int pxa_lcdc_plane_atomic_check(struct drm_plane *plane,
 				       struct drm_atomic_commit *state)
 {
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(plane->dev);
 	struct drm_plane_state *new_plane_state =
 		drm_atomic_get_new_plane_state(state, plane);
 	struct drm_crtc_state *new_crtc_state = NULL;
@@ -403,7 +415,7 @@ static int pxa_lcdc_plane_atomic_check(struct drm_plane *plane,
 	}
 
 	addr = drm_fb_dma_get_gem_addr(fb, new_plane_state, 0);
-	if (!IS_ALIGNED(addr, PXA_LCDC_FSADR_ALIGN)) {
+	if (!IS_ALIGNED(addr, lcdc->soc->fsadr_align)) {
 		drm_dbg_kms(plane->dev, "scanout address %pad misaligned\n",
 			    &addr);
 		return -EINVAL;
@@ -784,15 +796,36 @@ static void pxa_lcdc_release_rmem(void *data)
 	of_reserved_mem_device_release(data);
 }
 
+/*
+ * The generic compatible is what every devicetree carried before the per-SoC
+ * ones existed, on all three generations, so the generation it stands for
+ * has to come from the machine. A generation this driver does not know is
+ * declined before the hardware is touched.
+ */
+static const struct pxa_lcdc_soc_data *pxa_lcdc_soc_data(struct device *dev)
+{
+	const struct pxa_lcdc_soc_data *soc = device_get_match_data(dev);
+
+	if (soc)
+		return soc;
+
+	if (of_machine_is_compatible("marvell,pxa250"))
+		return &pxa25x_data;
+
+	return NULL;
+}
+
 static int pxa_lcdc_probe(struct platform_device *pdev)
 {
+	const struct pxa_lcdc_soc_data *soc;
 	struct device *dev = &pdev->dev;
 	struct drm_bridge *bridge;
 	struct pxa_lcdc *lcdc;
 	struct drm_device *drm;
 	int ret, irq;
 
-	if (!of_machine_is_compatible("marvell,pxa250"))
+	soc = pxa_lcdc_soc_data(dev);
+	if (!soc)
 		return -ENODEV;
 
 	/*
@@ -816,6 +849,7 @@ static int pxa_lcdc_probe(struct platform_device *pdev)
 	if (IS_ERR(lcdc))
 		return PTR_ERR(lcdc);
 	drm = &lcdc->drm;
+	lcdc->soc = soc;
 
 	platform_set_drvdata(pdev, drm);
 
