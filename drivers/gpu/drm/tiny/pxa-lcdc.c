@@ -25,6 +25,7 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic_state_helper.h>
+#include <drm/drm_blend.h>
 #include <drm/drm_bridge.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
@@ -78,10 +79,9 @@
  *
  * The PXA27x and PXA3xx controllers add LCCR4, LCCR5 and LCSR1 and the
  * overlay and cursor DMA channels to the PXA25x register set. The driver
- * scans out the base plane only and keeps every added channel switched off
- * and its interrupt sources masked, but it has to program those registers
- * all the same: LCCR5 resets to every source unmasked, and a bootloader may
- * leave an overlay enabled or LCCR4[PCDDIV] set. Older devicetrees give the
+ * has to program those registers even where it does not use the channels:
+ * LCCR5 resets to every source unmasked, and a bootloader may leave an
+ * overlay enabled or LCCR4[PCDDIV] set. Older devicetrees give the
  * controller the generic ``marvell,pxa2xx-lcdc`` compatible on every
  * generation, so for that compatible the generation is taken from the
  * machine compatible.
@@ -93,6 +93,33 @@
  * the overlays sit above it. The layout is controller-wide configuration
  * that may only change while the controller is stopped, so switching
  * between the two formats is a full modeset.
+ *
+ * DOC: overlays
+ *
+ * On the PXA27x, overlay 1 and overlay 2 are DRM overlay planes with
+ * immutable zpos: the base at 0, overlay 2 at 1 and overlay 1 at 2, the
+ * order the controller composes them in with LCCR0[OUC] set. They can only
+ * be enabled in the layered layout. Neither scales, and neither may reach
+ * outside the screen, which the manual leaves undefined and which the
+ * controller could not crop anyway, having no stride register.
+ *
+ * There is no per-plane alpha and no colour key. What the hardware has is
+ * a transparency bit in each pixel, the X bit of XRGB1555: with it set and
+ * every colour bit clear the pixel shows the layer below; with it set and
+ * any colour bit set, overlay 1 blends with what is below by the LCCR4
+ * K1-K3 constants. That is not DRM's per-plane alpha, which applies to every
+ * pixel alike, and the bit is the inverse of an alpha bit, so neither an
+ * alpha property nor ARGB1555 is offered, and DRM has no generic colour key
+ * property to map anything else to. K1-K3 are set to draw half transparent
+ * pixels opaque, which leaves 0x8000 as the one transparent XRGB1555 value
+ * on either overlay. A client that fills the X bit with ones therefore sees
+ * black pixels show the layer below.
+ *
+ * A running overlay is reprogrammed the way the manual gives: new control
+ * register values, then a branch of each of its DMA channels to a new
+ * descriptor. The branch takes effect at the end of the channel's current
+ * frame and raises the channel's branch status, and the commit's event
+ * waits for that, as the old framebuffer is read until then.
  *
  * DOC: vblank
  *
@@ -145,9 +172,21 @@
 #define LCSR1			0x034	/* PXA27x and later */
 #define LCSR			0x038
 #define OVL1C1			0x050	/* PXA27x and later */
+#define OVL1C2			0x060	/* PXA27x and later */
 #define OVL2C1			0x070	/* PXA27x and later */
 #define CCR			0x090	/* PXA27x and later */
 #define FDADR0			0x200
+
+/*
+ * The DMA channels of the PXA27x, each with its own descriptor registers:
+ * 0 the base, 1 overlay 1, 2 to 4 the Y (or RGB), Cb and Cr planes of
+ * overlay 2 and 5 the cursor. Channel 6 feeds smart panels only.
+ */
+#define PXA_LCDC_CH_OVL1	1
+#define PXA_LCDC_NUM_OVL_CH	4	/* channels 1 to 4 */
+
+#define FDADR(ch)		(FDADR0 + (ch) * 0x10)
+#define FBR(ch)			(FBR0 + (ch) * 4)	/* channels 0 to 4 */
 
 #define LCCR0_ENB		BIT(0)	/* controller enable */
 #define LCCR0_LDM		BIT(3)	/* disable-done interrupt mask */
@@ -175,6 +214,7 @@
  * 1 to 6, one six-bit group each at bits 0, 8, 16 and 24.
  */
 #define LCCR5_ALL_MASKS		0x3f3f3f3f
+#define LCCR5_BSM_OVL		GENMASK(19, 16)	/* branch, channels 1 to 4 */
 
 #define LCCR4_PCDDIV		BIT(31)	/* pixel clock is LCLK / (PCD + 1) */
 /* K1, K2 and K3 all at 8/8: a half transparent pixel is drawn opaque. */
@@ -235,6 +275,24 @@
 
 /* Input FIFO underrun of channels 2 to 6; bit 24 is reserved. */
 #define LCSR1_IU_ALL		GENMASK(29, 25)
+/* Branch status of channels 1 to 6. */
+#define LCSR1_BS(ch)		BIT((ch) + 15)
+#define LCSR1_BS_SHIFT		15
+
+/*
+ * Overlay control registers 1 and 2: size, depth and enable in the first,
+ * position and, for overlay 2, the pixel format in the second. Sizes are
+ * biased by one. Positions are written as the 0-based coordinate, which is
+ * what pxafb does; the manual's "actual position = value + 1" counts from 1.
+ */
+#define OVLC1_EN		BIT(31)
+#define OVLC1_BPP(x)		((x) << 20)
+#define OVLC1_LPO(x)		(((x) - 1) << 10)	/* lines */
+#define OVLC1_PPL(x)		(((x) - 1) << 0)	/* pixels per line */
+#define OVLC2_YPOS(x)		((x) << 10)
+#define OVLC2_XPOS(x)		((x) << 0)
+
+#define OVL_BPP_16		4
 
 /*
  * LDCMD carries the frame length in bytes in bits 20:0, of which bits 1:0
@@ -247,8 +305,12 @@
 #define FIDR_SHIFT		3
 #define FIDR_TAG_MASK		GENMASK(28, 0)
 
-/* Bit 0 of a frame branch register address is the branch request itself. */
+/*
+ * Bit 0 of a frame branch register address is the branch request itself;
+ * bit 1 asks for the channel's branch status bit once the branch is taken.
+ */
 #define FBR_BRANCH		BIT(0)
+#define FBR_BINT		BIT(1)
 
 /*
  * One frame descriptor finishes a frame and then reloads the descriptor at
@@ -261,6 +323,26 @@ struct pxa_lcdc_dma_desc {
 	u32 fsadr;
 	u32 fidr;
 	u32 ldcmd;
+} __aligned(16);
+
+/*
+ * The coherent memory the controller fetches descriptors from. The PXA25x
+ * has the base channel only and is given @base alone.
+ *
+ * The overlay channels are switched by a branch rather than by rewriting
+ * the descriptor in use, because the manual requires a branch after every
+ * change of an overlay's control registers anyway, so each channel has a
+ * pair of self-linked descriptors and alternates between them. A channel
+ * that a new format no longer fetches through branches to @idle instead,
+ * which fetches @idle_data. A channel of an overlay being switched off keeps
+ * its own descriptor: the overlay leaves the screen only at a frame
+ * boundary, and a frame as short as @idle_data would run the FIFOs dry first.
+ */
+struct pxa_lcdc_dma_area {
+	struct pxa_lcdc_dma_desc base;
+	struct pxa_lcdc_dma_desc idle;
+	struct pxa_lcdc_dma_desc chan[PXA_LCDC_NUM_OVL_CH][2];
+	u32 idle_data[4] __aligned(16);
 };
 
 /*
@@ -323,10 +405,81 @@ static const struct pxa_lcdc_soc_data pxa3xx_data = {
 	.has_lccr45 = true,
 };
 
+/**
+ * struct pxa_lcdc_format - an overlay pixel format
+ * @fourcc: the DRM format
+ * @ctl1: its OVLxC1 bits-per-pixel field
+ * @ctl2: its OVL2C2 format field
+ * @width_align: lines must hold a multiple of this many pixels, so that
+ *	every line of every plane starts on a word, which the controller
+ *	requires as it has no stride
+ * @xpos_align: the horizontal position must be a multiple of this; the
+ *	manual states no such rule, so these are the ones pxafb enforces
+ */
+struct pxa_lcdc_format {
+	u32 fourcc;
+	u32 ctl1;
+	u32 ctl2;
+	u8 width_align;
+	u8 xpos_align;
+};
+
+/**
+ * struct pxa_lcdc_overlay_desc - what tells overlay 1 and overlay 2 apart
+ * @chan: the first DMA channel; overlay 2 uses three for planar formats
+ * @ctl1: offset of its OVLxC1
+ * @ctl2: offset of its OVLxC2
+ * @zpos: its fixed place in the stacking order
+ * @formats: its pixel formats
+ * @num_formats: the number of @formats
+ */
+struct pxa_lcdc_overlay_desc {
+	unsigned int chan;
+	u32 ctl1;
+	u32 ctl2;
+	unsigned int zpos;
+	const struct pxa_lcdc_format *formats;
+	unsigned int num_formats;
+};
+
+/**
+ * struct pxa_lcdc_overlay - an overlay plane and its hardware state
+ * @plane: the DRM plane
+ * @desc: which overlay it is
+ * @on: the overlay is enabled in OVLxC1
+ * @ctl1: OVLxC1 as last written, without the enable bit
+ * @ctl2: OVLxC2 as last written
+ * @num_chans: DMA channels it is fetching through
+ * @slot: which descriptor of each channel's pair is the current one
+ *
+ * Everything but @plane and @desc is protected by drm_device.event_lock.
+ */
+struct pxa_lcdc_overlay {
+	struct drm_plane plane;
+	const struct pxa_lcdc_overlay_desc *desc;
+	bool on;
+	u32 ctl1;
+	u32 ctl2;
+	unsigned int num_chans;
+	unsigned int slot;
+};
+
+/*
+ * Work the hardware has been given and the commit's event waits for: the
+ * base channel loading a flipped descriptor, and the branch of each overlay
+ * channel.
+ */
+#define PXA_LCDC_NUM_OVERLAYS		1
+
+#define PXA_LCDC_PENDING_BASE		BIT(0)
+#define PXA_LCDC_PENDING_CH(ch)		BIT(ch)
+#define PXA_LCDC_PENDING_OVL		GENMASK(PXA_LCDC_NUM_OVL_CH, 1)
+
 struct pxa_lcdc {
 	const struct pxa_lcdc_soc_data *soc;
 	struct drm_device drm;
 	struct drm_plane plane;
+	struct pxa_lcdc_overlay overlays[PXA_LCDC_NUM_OVERLAYS];
 	struct drm_crtc crtc;
 	struct drm_encoder encoder;
 	struct drm_connector *connector;
@@ -334,6 +487,8 @@ struct pxa_lcdc {
 	void __iomem *base;
 	struct clk *clk;
 
+	/* The base descriptor is the first member of the area. */
+	struct pxa_lcdc_dma_area *dma;
 	struct pxa_lcdc_dma_desc *desc;
 	dma_addr_t desc_dma;
 
@@ -358,7 +513,7 @@ struct pxa_lcdc {
 
 	/* Protected by drm_device.event_lock. */
 	struct drm_pending_vblank_event *event;
-	bool base_pending;
+	u32 pending;
 	u32 base_tag;
 	dma_addr_t base_addr;
 	u32 base_length;
@@ -366,6 +521,20 @@ struct pxa_lcdc {
 	/* Written only by the interrupt handler. */
 	u32 input_underruns;
 	u32 output_underruns;
+};
+
+/*
+ * The overlay planes compute their register image and scanout addresses in
+ * atomic_check. Overlay 2 fetches up to three planes, through channels 2, 3
+ * and 4 in order.
+ */
+struct pxa_lcdc_plane_state {
+	struct drm_plane_state base;
+	u32 ctl1;
+	u32 ctl2;
+	unsigned int num_chans;
+	dma_addr_t addr[3];
+	u32 length[3];
 };
 
 /*
@@ -393,6 +562,22 @@ static inline struct pxa_lcdc_crtc_state *
 to_pxa_lcdc_crtc_state(struct drm_crtc_state *state)
 {
 	return container_of(state, struct pxa_lcdc_crtc_state, base);
+}
+
+static inline struct pxa_lcdc_overlay *to_pxa_lcdc_overlay(struct drm_plane *plane)
+{
+	return container_of(plane, struct pxa_lcdc_overlay, plane);
+}
+
+static inline struct pxa_lcdc_plane_state *
+to_pxa_lcdc_plane_state(struct drm_plane_state *state)
+{
+	return container_of(state, struct pxa_lcdc_plane_state, base);
+}
+
+static dma_addr_t pxa_lcdc_dma_addr(struct pxa_lcdc *lcdc, const void *p)
+{
+	return lcdc->desc_dma + ((const u8 *)p - (const u8 *)lcdc->dma);
 }
 
 static u32 pxa_lcdc_read(struct pxa_lcdc *lcdc, u32 reg)
@@ -549,21 +734,38 @@ static bool pxa_lcdc_base_latched(struct pxa_lcdc *lcdc)
 	       fsadr - lcdc->base_addr <= lcdc->base_length;
 }
 
-static void pxa_lcdc_handle_sof(struct pxa_lcdc *lcdc)
+/* Called with drm_device.event_lock held. */
+static void pxa_lcdc_send_event(struct pxa_lcdc *lcdc)
 {
 	struct drm_crtc *crtc = &lcdc->crtc;
 
-	drm_crtc_handle_vblank(crtc);
+	if (!lcdc->event)
+		return;
+
+	drm_crtc_send_vblank_event(crtc, lcdc->event);
+	lcdc->event = NULL;
+	drm_crtc_vblank_put(crtc);
+}
+
+/*
+ * A branch status bit is sticky whether or not it is masked, so a branch
+ * whose own interrupt went missing is still seen at the next start of frame.
+ */
+static void pxa_lcdc_handle_status(struct pxa_lcdc *lcdc, bool sof, u32 lcsr1)
+{
+	if (sof)
+		drm_crtc_handle_vblank(&lcdc->crtc);
 
 	spin_lock(&lcdc->drm.event_lock);
-	if (lcdc->base_pending && pxa_lcdc_base_latched(lcdc)) {
-		lcdc->base_pending = false;
-		if (lcdc->event) {
-			drm_crtc_send_vblank_event(crtc, lcdc->event);
-			lcdc->event = NULL;
-			drm_crtc_vblank_put(crtc);
-		}
-	}
+
+	lcdc->pending &= ~((lcsr1 >> LCSR1_BS_SHIFT) & PXA_LCDC_PENDING_OVL);
+	if (sof && lcdc->pending & PXA_LCDC_PENDING_BASE &&
+	    pxa_lcdc_base_latched(lcdc))
+		lcdc->pending &= ~PXA_LCDC_PENDING_BASE;
+
+	if (!lcdc->pending)
+		pxa_lcdc_send_event(lcdc);
+
 	spin_unlock(&lcdc->drm.event_lock);
 }
 
@@ -598,8 +800,7 @@ static irqreturn_t pxa_lcdc_irq(int irq, void *data)
 				    lcsr, lcsr1);
 
 	/* With the timer pacing vblank, a stray status bit must not count. */
-	if (lcsr & LCSR_SOF && lcdc->sof_ok)
-		pxa_lcdc_handle_sof(lcdc);
+	pxa_lcdc_handle_status(lcdc, lcsr & LCSR_SOF && lcdc->sof_ok, lcsr1);
 
 	return IRQ_HANDLED;
 }
@@ -737,7 +938,10 @@ static void pxa_lcdc_plane_atomic_update(struct drm_plane *plane,
 	lcdc->base_addr = addr;
 	lcdc->base_length = length;
 	/* A stopped controller loads the descriptor afresh on enable. */
-	lcdc->base_pending = lcdc->running && lcdc->sof_ok;
+	if (lcdc->running && lcdc->sof_ok)
+		lcdc->pending |= PXA_LCDC_PENDING_BASE;
+	else
+		lcdc->pending &= ~PXA_LCDC_PENDING_BASE;
 
 	spin_unlock_irqrestore(&lcdc->drm.event_lock, flags);
 
@@ -757,6 +961,369 @@ static const struct drm_plane_funcs pxa_lcdc_plane_funcs = {
 	.atomic_create_state = drm_atomic_helper_plane_create_state,
 	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
+};
+
+/*
+ * Overlay 1 is RGBT 5:5:5, offered as XRGB1555. Its 24-bit mode, whose
+ * transparency rule the manual does not give, is left out.
+ */
+static const struct pxa_lcdc_format pxa_lcdc_ovl1_formats[] = {
+	{
+		.fourcc = DRM_FORMAT_XRGB1555,
+		.ctl1 = OVLC1_BPP(OVL_BPP_16),
+		.width_align = 2,
+		.xpos_align = 2,
+	},
+};
+
+/*
+ * Overlay 1 sits above overlay 2 and both above the layered base, the
+ * cursor above everything.
+ */
+static const struct pxa_lcdc_overlay_desc
+pxa_lcdc_overlay_descs[PXA_LCDC_NUM_OVERLAYS] = {
+	{
+		.chan = PXA_LCDC_CH_OVL1,
+		.ctl1 = OVL1C1,
+		.ctl2 = OVL1C2,
+		.zpos = 2,
+		.formats = pxa_lcdc_ovl1_formats,
+		.num_formats = ARRAY_SIZE(pxa_lcdc_ovl1_formats),
+	},
+};
+
+static const struct pxa_lcdc_format *
+pxa_lcdc_overlay_format(const struct pxa_lcdc_overlay_desc *desc, u32 fourcc)
+{
+	unsigned int i;
+
+	for (i = 0; i < desc->num_formats; i++)
+		if (desc->formats[i].fourcc == fourcc)
+			return &desc->formats[i];
+
+	return NULL;
+}
+
+static int pxa_lcdc_overlay_atomic_check(struct drm_plane *plane,
+					 struct drm_atomic_commit *state)
+{
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(plane->dev);
+	struct pxa_lcdc_overlay *ovl = to_pxa_lcdc_overlay(plane);
+	struct drm_plane_state *new_state =
+		drm_atomic_get_new_plane_state(state, plane);
+	struct pxa_lcdc_plane_state *pstate = to_pxa_lcdc_plane_state(new_state);
+	struct drm_framebuffer *fb = new_state->fb;
+	struct drm_crtc_state *crtc_state = NULL;
+	const struct drm_format_info *info;
+	const struct pxa_lcdc_format *fmt;
+	unsigned int i, width, height;
+	struct drm_rect dst;
+	int ret;
+
+	if (new_state->crtc)
+		crtc_state = drm_atomic_get_new_crtc_state(state, new_state->crtc);
+
+	ret = drm_atomic_helper_check_plane_state(new_state, crtc_state,
+						  DRM_PLANE_NO_SCALING,
+						  DRM_PLANE_NO_SCALING,
+						  true, true);
+	if (ret || !fb || !crtc_state->enable)
+		return ret;
+
+	/*
+	 * The manual leaves an overlay that reaches outside the base frame
+	 * undefined, and without a stride register the controller cannot
+	 * crop one, so the overlay has to lie wholly on the screen.
+	 */
+	dst = drm_plane_state_dest(new_state);
+	if (!new_state->visible || !drm_rect_equals(&new_state->dst, &dst)) {
+		drm_dbg_kms(plane->dev, "overlay must lie within the screen\n");
+		return -EINVAL;
+	}
+
+	info = fb->format;
+	fmt = pxa_lcdc_overlay_format(ovl->desc, info->format);
+	if (!fmt)
+		return -EINVAL;
+
+	width = drm_rect_width(&dst);
+	height = drm_rect_height(&dst);
+	if (width % fmt->width_align || dst.x1 % fmt->xpos_align) {
+		drm_dbg_kms(plane->dev, "overlay at x %d, %u wide, misaligned\n",
+			    dst.x1, width);
+		return -EINVAL;
+	}
+
+	/*
+	 * Each plane is scanned as a contiguous run of exactly its own lines,
+	 * so every pitch has to match the overlay width.
+	 */
+	for (i = 0; i < info->num_planes; i++) {
+		u32 pitch = drm_format_info_plane_width(info, width, i) *
+			    info->cpp[i];
+		u32 length = pitch * drm_format_info_plane_height(info, height, i);
+		dma_addr_t addr = drm_fb_dma_get_gem_addr(fb, new_state, i);
+
+		if (fb->pitches[i] != pitch) {
+			drm_dbg_kms(plane->dev, "plane %u pitch %u must be %u\n",
+				    i, fb->pitches[i], pitch);
+			return -EINVAL;
+		}
+
+		if (length > LDCMD_LENGTH_MAX ||
+		    !IS_ALIGNED(addr, lcdc->soc->fsadr_align)) {
+			drm_dbg_kms(plane->dev,
+				    "plane %u at %pad, %u bytes, not programmable\n",
+				    i, &addr, length);
+			return -EINVAL;
+		}
+
+		pstate->addr[i] = addr;
+		pstate->length[i] = length;
+	}
+
+	pstate->num_chans = info->num_planes;
+	pstate->ctl1 = OVLC1_PPL(width) | OVLC1_LPO(height) | fmt->ctl1;
+	pstate->ctl2 = OVLC2_XPOS(dst.x1) | OVLC2_YPOS(dst.y1) | fmt->ctl2;
+
+	return 0;
+}
+
+/*
+ * Branch @ch to @desc at the end of its current frame and have the
+ * controller report when it has loaded @desc. Until then the channel may
+ * still be reading the framebuffer it had, so the commit's event waits.
+ */
+static void pxa_lcdc_branch(struct pxa_lcdc *lcdc, unsigned int ch,
+			    const struct pxa_lcdc_dma_desc *desc)
+{
+	pxa_lcdc_write(lcdc, LCSR1, LCSR1_BS(ch));
+	pxa_lcdc_write(lcdc, FBR(ch),
+		       pxa_lcdc_dma_addr(lcdc, desc) | FBR_BINT | FBR_BRANCH);
+
+	if (lcdc->sof_ok)
+		lcdc->pending |= PXA_LCDC_PENDING_CH(ch);
+}
+
+/*
+ * Called with drm_device.event_lock held.
+ *
+ * A running overlay takes new control register values and new descriptors
+ * the way the manual gives: the control registers first, which blank the
+ * overlay, then a branch on every channel it fetches through, after which
+ * it reappears from the next frame. The control registers are only written
+ * when they change, so a page flip does not blank the overlay for a frame.
+ *
+ * An overlay being switched on gets its descriptors through FDADRx and then
+ * its control registers, so that no channel fetches before it has one, and
+ * also a branch without a status report, in case the channel kept fetching
+ * after it was last switched off and would otherwise reload its idle
+ * descriptor over the FDADRx value. A channel that a new format adds to a
+ * running overlay is likewise given its descriptor first.
+ *
+ * While the controller is stopped its clock is off, so only the descriptors
+ * are written and the registers are loaded when it is enabled.
+ */
+static void pxa_lcdc_overlay_on(struct pxa_lcdc *lcdc,
+				struct pxa_lcdc_overlay *ovl,
+				const struct pxa_lcdc_plane_state *pstate)
+{
+	const struct pxa_lcdc_overlay_desc *d = ovl->desc;
+	bool fresh = !ovl->on || !lcdc->running;
+	unsigned int old_chans = ovl->num_chans;
+	struct pxa_lcdc_dma_desc *desc;
+	unsigned int i, ch;
+
+	ovl->slot = fresh ? 0 : !ovl->slot;
+	for (i = 0; i < pstate->num_chans; i++) {
+		desc = &lcdc->dma->chan[d->chan + i - 1][ovl->slot];
+		desc->fdadr = pxa_lcdc_dma_addr(lcdc, desc);
+		desc->fsadr = pstate->addr[i];
+		desc->fidr = 0;
+		desc->ldcmd = pstate->length[i];
+	}
+
+	/*
+	 * A channel starts fetching as soon as its overlay is enabled in a
+	 * format that uses it, and until it has a descriptor it fetches
+	 * whatever FDADRx held, which fills its FIFO with stale bytes that
+	 * shift the picture sideways for as long as the overlay stays on.
+	 * Every register write between the enable and the descriptor adds
+	 * to the shift, so the descriptors go in first.
+	 */
+	if (lcdc->running)
+		for (i = fresh ? 0 : old_chans; i < pstate->num_chans; i++)
+			pxa_lcdc_write(lcdc, FDADR(d->chan + i),
+				       pxa_lcdc_dma_addr(lcdc,
+					&lcdc->dma->chan[d->chan + i - 1][ovl->slot]));
+
+	if (lcdc->running &&
+	    (fresh || pstate->ctl1 != ovl->ctl1 || pstate->ctl2 != ovl->ctl2)) {
+		pxa_lcdc_write(lcdc, d->ctl2, pstate->ctl2);
+		pxa_lcdc_write(lcdc, d->ctl1, pstate->ctl1 | OVLC1_EN);
+	}
+
+	ovl->on = true;
+	ovl->ctl1 = pstate->ctl1;
+	ovl->ctl2 = pstate->ctl2;
+	ovl->num_chans = pstate->num_chans;
+
+	if (!lcdc->running)
+		return;
+
+	for (i = 0; i < pstate->num_chans; i++) {
+		ch = d->chan + i;
+		desc = &lcdc->dma->chan[ch - 1][ovl->slot];
+		if (fresh || i >= old_chans)
+			pxa_lcdc_write(lcdc, FBR(ch), desc->fdadr | FBR_BRANCH);
+		else
+			pxa_lcdc_branch(lcdc, ch, desc);
+	}
+
+	/* Channels the new format no longer fetches through. */
+	for (; !fresh && i < old_chans; i++)
+		pxa_lcdc_branch(lcdc, d->chan + i, &lcdc->dma->idle);
+}
+
+/*
+ * Called with drm_device.event_lock held, with the clock running and the
+ * controller not yet enabled.
+ */
+static void pxa_lcdc_overlay_load(struct pxa_lcdc *lcdc,
+				  const struct pxa_lcdc_overlay *ovl)
+{
+	const struct pxa_lcdc_overlay_desc *d = ovl->desc;
+	unsigned int i, ch;
+
+	if (!ovl->on)
+		return;
+
+	pxa_lcdc_write(lcdc, d->ctl2, ovl->ctl2);
+	pxa_lcdc_write(lcdc, d->ctl1, ovl->ctl1 | OVLC1_EN);
+	for (i = 0; i < ovl->num_chans; i++) {
+		ch = d->chan + i;
+		pxa_lcdc_write(lcdc, FDADR(ch),
+			       lcdc->dma->chan[ch - 1][ovl->slot].fdadr);
+	}
+}
+
+/*
+ * Called with drm_device.event_lock held. Switching an overlay off is the
+ * same procedure as changing it, with the enable bit cleared.
+ */
+static void pxa_lcdc_overlay_off(struct pxa_lcdc *lcdc,
+				 struct pxa_lcdc_overlay *ovl)
+{
+	const struct pxa_lcdc_overlay_desc *d = ovl->desc;
+	unsigned int i;
+
+	if (!ovl->on)
+		return;
+	ovl->on = false;
+
+	if (!lcdc->running)
+		return;
+
+	pxa_lcdc_write(lcdc, d->ctl1, ovl->ctl1);
+	/*
+	 * The channels go on fetching their full-length frames: the overlay is
+	 * only taken off the screen at the frame boundary, and a 16-byte
+	 * frame would run their FIFOs dry before that.
+	 */
+	for (i = 0; i < ovl->num_chans; i++)
+		pxa_lcdc_branch(lcdc, d->chan + i,
+				&lcdc->dma->chan[d->chan + i - 1][ovl->slot]);
+}
+
+static void pxa_lcdc_overlay_atomic_update(struct drm_plane *plane,
+					   struct drm_atomic_commit *state)
+{
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(plane->dev);
+	struct pxa_lcdc_overlay *ovl = to_pxa_lcdc_overlay(plane);
+	struct drm_plane_state *new_state =
+		drm_atomic_get_new_plane_state(state, plane);
+	unsigned long flags;
+	int idx;
+
+	if (!new_state->visible) {
+		spin_lock_irqsave(&lcdc->drm.event_lock, flags);
+		pxa_lcdc_overlay_off(lcdc, ovl);
+		spin_unlock_irqrestore(&lcdc->drm.event_lock, flags);
+		return;
+	}
+
+	if (!drm_dev_enter(&lcdc->drm, &idx))
+		return;
+
+	spin_lock_irqsave(&lcdc->drm.event_lock, flags);
+	pxa_lcdc_overlay_on(lcdc, ovl, to_pxa_lcdc_plane_state(new_state));
+	spin_unlock_irqrestore(&lcdc->drm.event_lock, flags);
+
+	drm_dev_exit(idx);
+}
+
+/* Not guarded by drm_dev_enter(), for the reason the CRTC disable is not. */
+static void pxa_lcdc_overlay_atomic_disable(struct drm_plane *plane,
+					    struct drm_atomic_commit *state)
+{
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(plane->dev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&lcdc->drm.event_lock, flags);
+	pxa_lcdc_overlay_off(lcdc, to_pxa_lcdc_overlay(plane));
+	spin_unlock_irqrestore(&lcdc->drm.event_lock, flags);
+}
+
+static const struct drm_plane_helper_funcs pxa_lcdc_overlay_helper_funcs = {
+	.prepare_fb = drm_gem_plane_helper_prepare_fb,
+	.atomic_check = pxa_lcdc_overlay_atomic_check,
+	.atomic_update = pxa_lcdc_overlay_atomic_update,
+	.atomic_disable = pxa_lcdc_overlay_atomic_disable,
+};
+
+static void pxa_lcdc_plane_destroy_state(struct drm_plane *plane,
+					 struct drm_plane_state *state)
+{
+	__drm_atomic_helper_plane_destroy_state(state);
+	kfree(to_pxa_lcdc_plane_state(state));
+}
+
+static struct drm_plane_state *
+pxa_lcdc_plane_create_state(struct drm_plane *plane)
+{
+	struct pxa_lcdc_plane_state *state;
+
+	state = kzalloc_obj(*state);
+	if (!state)
+		return ERR_PTR(-ENOMEM);
+
+	__drm_atomic_helper_plane_state_init(&state->base, plane);
+
+	return &state->base;
+}
+
+static struct drm_plane_state *
+pxa_lcdc_plane_duplicate_state(struct drm_plane *plane)
+{
+	struct pxa_lcdc_plane_state *old = to_pxa_lcdc_plane_state(plane->state);
+	struct pxa_lcdc_plane_state *state;
+
+	state = kmemdup(old, sizeof(*state), GFP_KERNEL);
+	if (!state)
+		return NULL;
+
+	__drm_atomic_helper_plane_duplicate_state(plane, &state->base);
+
+	return &state->base;
+}
+
+static const struct drm_plane_funcs pxa_lcdc_overlay_funcs = {
+	.update_plane = drm_atomic_helper_update_plane,
+	.disable_plane = drm_atomic_helper_disable_plane,
+	.destroy = drm_plane_cleanup,
+	.atomic_create_state = pxa_lcdc_plane_create_state,
+	.atomic_duplicate_state = pxa_lcdc_plane_duplicate_state,
+	.atomic_destroy_state = pxa_lcdc_plane_destroy_state,
 };
 
 static bool pxa_lcdc_in_range(int val, int min, int max)
@@ -857,7 +1424,8 @@ static int pxa_lcdc_crtc_atomic_check(struct drm_crtc *crtc,
 {
 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
 	struct pxa_lcdc_crtc_state *pstate = to_pxa_lcdc_crtc_state(crtc_state);
-	const struct drm_plane_state *primary;
+	const struct drm_plane_state *primary, *plane_state;
+	struct drm_plane *plane;
 	int ret;
 
 	if (!crtc_state->enable)
@@ -877,6 +1445,17 @@ static int pxa_lcdc_crtc_atomic_check(struct drm_crtc *crtc,
 		primary = drm_atomic_get_new_plane_state(state, crtc->primary);
 		pstate->layered = primary && pxa_lcdc_fb_layered(primary->fb);
 		pxa_lcdc_compute_regs(to_pxa_lcdc(crtc->dev), pstate);
+	}
+
+	if (pstate->layered)
+		return 0;
+
+	drm_atomic_crtc_state_for_each_plane_state(plane, plane_state, crtc_state) {
+		if (plane != crtc->primary && plane_state->visible) {
+			drm_dbg_kms(crtc->dev,
+				    "overlays need an XRGB1555 primary plane\n");
+			return -EINVAL;
+		}
 	}
 
 	return 0;
@@ -925,8 +1504,9 @@ static void pxa_lcdc_check_sof(struct pxa_lcdc *lcdc)
  * frame descriptor address is loaded while the enable bit is clear and that
  * the enable bit is set last, because setting it starts the descriptor fetch.
  *
- * FDADR1 is not written: the second DMA channel exists only for a dual-scan
- * panel, which LCCR0_SDS selects and which this driver never sets.
+ * FDADR1 is only written for overlay 1 on the PXA27x. On the PXA25x the
+ * second DMA channel exists only for a dual-scan panel, which LCCR0_SDS
+ * selects and which this driver never sets.
  */
 static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 					struct drm_atomic_commit *state)
@@ -934,6 +1514,7 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
 	const struct pxa_lcdc_crtc_state *cstate =
 		to_pxa_lcdc_crtc_state(crtc->state);
+	unsigned int i;
 	int idx;
 
 	if (!drm_dev_enter(&lcdc->drm, &idx))
@@ -949,7 +1530,9 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 
 	if (lcdc->soc->has_lccr45) {
 		pxa_lcdc_write(lcdc, LCCR4, cstate->lccr4);
-		pxa_lcdc_write(lcdc, LCCR5, LCCR5_ALL_MASKS);
+		pxa_lcdc_write(lcdc, LCCR5, lcdc->soc->has_overlays ?
+			       LCCR5_ALL_MASKS & ~LCCR5_BSM_OVL :
+			       LCCR5_ALL_MASKS);
 		pxa_lcdc_write(lcdc, LCSR1, ~0u);
 	}
 
@@ -957,6 +1540,15 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 	pxa_lcdc_write(lcdc, LCCR2, cstate->lccr2);
 	pxa_lcdc_write(lcdc, LCCR1, cstate->lccr1);
 	pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0);
+
+	/* The planes were updated before the enable, with the clock off. */
+	if (lcdc->soc->has_overlays) {
+		spin_lock_irq(&lcdc->drm.event_lock);
+		for (i = 0; i < ARRAY_SIZE(lcdc->overlays); i++)
+			pxa_lcdc_overlay_load(lcdc, &lcdc->overlays[i]);
+		spin_unlock_irq(&lcdc->drm.event_lock);
+	}
+
 	pxa_lcdc_write(lcdc, FDADR0, lcdc->desc_dma);
 	pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0 | LCCR0_ENB);
 
@@ -995,8 +1587,21 @@ static void pxa_lcdc_crtc_atomic_disable(struct drm_crtc *crtc,
 					 struct drm_atomic_commit *state)
 {
 	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
+	unsigned int i;
+	u32 pending;
 
 	drm_crtc_vblank_off(crtc);
+
+	/*
+	 * The manual warns that stopping the controller while an overlay
+	 * branch is still in flight leaves it misbehaving until a reset.
+	 */
+	if (read_poll_timeout(READ_ONCE, pending,
+			      !(pending & PXA_LCDC_PENDING_OVL),
+			      USEC_PER_MSEC,
+			      PXA_LCDC_DISABLE_TIMEOUT_MS * USEC_PER_MSEC,
+			      false, lcdc->pending))
+		drm_err(&lcdc->drm, "timed out waiting for overlay branches\n");
 
 	spin_lock_irq(&lcdc->lock);
 	lcdc->running = false;
@@ -1006,20 +1611,33 @@ static void pxa_lcdc_crtc_atomic_disable(struct drm_crtc *crtc,
 		drm_err(&lcdc->drm, "timed out waiting for the controller to stop\n");
 
 	/*
+	 * A flip that never reached the screen will not reach it now. The
+	 * overlays are switched off with the controller, and the planes that
+	 * stay enabled are programmed afresh before it is started again.
+	 */
+	spin_lock_irq(&crtc->dev->event_lock);
+	for (i = 0; lcdc->soc->has_overlays && i < ARRAY_SIZE(lcdc->overlays); i++) {
+		pxa_lcdc_write(lcdc, lcdc->overlays[i].desc->ctl1, 0);
+		lcdc->overlays[i].on = false;
+	}
+
+	/*
+	 * Whatever descriptor a channel was left on must not be the
+	 * one a later enable starts from; the clock is still on here.
+	 */
+	for (i = 1; lcdc->soc->has_overlays && i <= PXA_LCDC_NUM_OVL_CH; i++) {
+		pxa_lcdc_write(lcdc, FDADR(i), 0);
+		pxa_lcdc_write(lcdc, FBR(i), 0);
+	}
+	lcdc->pending = 0;
+	pxa_lcdc_send_event(lcdc);
+	spin_unlock_irq(&crtc->dev->event_lock);
+
+	/*
 	 * Only now: gating the clock while the controller still scans strands
 	 * the panel's sync signals part way through a frame.
 	 */
 	clk_disable_unprepare(lcdc->clk);
-
-	/* A flip that never reached the screen will not reach it now. */
-	spin_lock_irq(&crtc->dev->event_lock);
-	lcdc->base_pending = false;
-	if (lcdc->event) {
-		drm_crtc_send_vblank_event(crtc, lcdc->event);
-		lcdc->event = NULL;
-		drm_crtc_vblank_put(crtc);
-	}
-	spin_unlock_irq(&crtc->dev->event_lock);
 }
 
 /*
@@ -1043,7 +1661,7 @@ static void pxa_lcdc_crtc_atomic_flush(struct drm_crtc *crtc,
 	spin_lock_irq(&crtc->dev->event_lock);
 	if (!have_vblank)
 		drm_crtc_send_vblank_event(crtc, event);
-	else if (lcdc->base_pending)
+	else if (lcdc->pending)
 		lcdc->event = event;
 	else
 		drm_crtc_arm_vblank_event(crtc, event);
@@ -1161,11 +1779,40 @@ static const struct drm_encoder_funcs pxa_lcdc_encoder_funcs = {
 	.destroy = drm_encoder_cleanup,
 };
 
+static int pxa_lcdc_overlay_init(struct pxa_lcdc *lcdc,
+				 struct pxa_lcdc_overlay *ovl,
+				 const struct pxa_lcdc_overlay_desc *desc)
+{
+	u32 formats[8];
+	unsigned int i;
+	int ret;
+
+	if (WARN_ON(desc->num_formats > ARRAY_SIZE(formats)))
+		return -EINVAL;
+
+	for (i = 0; i < desc->num_formats; i++)
+		formats[i] = desc->formats[i].fourcc;
+
+	ovl->desc = desc;
+	ret = drm_universal_plane_init(&lcdc->drm, &ovl->plane,
+				       drm_crtc_mask(&lcdc->crtc),
+				       &pxa_lcdc_overlay_funcs,
+				       formats, desc->num_formats,
+				       pxa_lcdc_format_modifiers,
+				       DRM_PLANE_TYPE_OVERLAY, NULL);
+	if (ret)
+		return ret;
+	drm_plane_helper_add(&ovl->plane, &pxa_lcdc_overlay_helper_funcs);
+
+	return drm_plane_create_zpos_immutable_property(&ovl->plane, desc->zpos);
+}
+
 static int pxa_lcdc_pipe_init(struct pxa_lcdc *lcdc, struct drm_bridge *bridge)
 {
 	struct drm_device *drm = &lcdc->drm;
 	const u32 *formats = pxa_lcdc_formats;
 	unsigned int num_formats = ARRAY_SIZE(pxa_lcdc_formats);
+	unsigned int i;
 	int ret;
 
 	if (lcdc->soc->has_overlays) {
@@ -1187,6 +1834,19 @@ static int pxa_lcdc_pipe_init(struct pxa_lcdc *lcdc, struct drm_bridge *bridge)
 	if (ret)
 		return ret;
 	drm_crtc_helper_add(&lcdc->crtc, &pxa_lcdc_crtc_helper_funcs);
+
+	if (lcdc->soc->has_overlays) {
+		ret = drm_plane_create_zpos_immutable_property(&lcdc->plane, 0);
+		if (ret)
+			return ret;
+
+		for (i = 0; i < ARRAY_SIZE(lcdc->overlays); i++) {
+			ret = pxa_lcdc_overlay_init(lcdc, &lcdc->overlays[i],
+						    &pxa_lcdc_overlay_descs[i]);
+			if (ret)
+				return ret;
+		}
+	}
 
 	ret = drm_encoder_init(drm, &lcdc->encoder, &pxa_lcdc_encoder_funcs,
 			       DRM_MODE_ENCODER_DPI, NULL);
@@ -1404,20 +2064,30 @@ static int pxa_lcdc_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	lcdc->desc = dmam_alloc_coherent(dev, sizeof(*lcdc->desc),
-					 &lcdc->desc_dma, GFP_KERNEL);
-	if (!lcdc->desc)
+	lcdc->dma = dmam_alloc_coherent(dev, soc->has_overlays ?
+					sizeof(*lcdc->dma) : sizeof(*lcdc->desc),
+					&lcdc->desc_dma, GFP_KERNEL);
+	if (!lcdc->dma)
 		return -ENOMEM;
+	lcdc->desc = &lcdc->dma->base;
 
 	/*
-	 * The branch request overloads bit 0 of a descriptor address, so a
-	 * descriptor address must not have it set.
+	 * Descriptor addresses are 16-byte aligned, and the frame branch
+	 * registers use the low bits that frees for the branch request.
 	 */
-	if (WARN_ON(lcdc->desc_dma & FBR_BRANCH))
+	if (WARN_ON(!IS_ALIGNED(lcdc->desc_dma, sizeof(*lcdc->desc))))
 		return -EINVAL;
 
 	lcdc->desc->fdadr = lcdc->desc_dma;
 	lcdc->desc->fidr = 0;
+
+	if (soc->has_overlays) {
+		struct pxa_lcdc_dma_desc *idle = &lcdc->dma->idle;
+
+		idle->fdadr = pxa_lcdc_dma_addr(lcdc, idle);
+		idle->fsadr = pxa_lcdc_dma_addr(lcdc, lcdc->dma->idle_data);
+		idle->ldcmd = sizeof(lcdc->dma->idle_data);
+	}
 
 	ret = clk_prepare_enable(lcdc->clk);
 	if (ret)
