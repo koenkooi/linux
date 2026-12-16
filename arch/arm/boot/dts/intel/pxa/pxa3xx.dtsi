@@ -293,6 +293,10 @@
 			status = "okay";
 		};
 
+		lcdc: lcd-controller@44000000 {
+			compatible = "marvell,pxa300-lcdc";
+		};
+
 		gcu: display-controller@54000000 {
 			compatible = "marvell,pxa300-gcu";
 			reg = <0x54000000 0x1000>;

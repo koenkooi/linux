@@ -143,6 +143,10 @@
 			status = "disabled";
 		};
 
+		lcdc: lcd-controller@44000000 {
+			compatible = "marvell,pxa270-lcdc";
+		};
+
 		pxa_camera: imaging@50000000 {
 			compatible = "marvell,pxa270-qci";
 			reg = <0x50000000 0x1000>;
