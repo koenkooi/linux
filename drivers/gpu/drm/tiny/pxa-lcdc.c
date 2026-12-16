@@ -17,7 +17,9 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
@@ -26,6 +28,7 @@
 #include <drm/drm_bridge.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
+#include <drm/drm_debugfs.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_encoder.h>
 #include <drm/drm_fb_dma_helper.h>
@@ -44,6 +47,8 @@
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_rect.h>
+#include <drm/drm_vblank.h>
+#include <drm/drm_vblank_helper.h>
 
 /**
  * DOC: overview
@@ -83,25 +88,33 @@
  *
  * DOC: vblank
  *
- * The driver takes the controller interrupt but does not implement vblank.
- * The hardware has the sources for it -- ``LCSR_SOF``, ``LCSR_EOF`` and
- * ``LCSR_BS``, gated by ``LCCR0_SFM``, ``LCCR0_EFM`` and ``LCCR0_BM`` -- but
- * whether end-of-frame actually asserts once per frame from a self-linked
- * descriptor, or additionally requires a per-descriptor interrupt bit in
- * LDCMD, is not answerable from the register definitions available here. A
- * driver that calls drm_vblank_init() and then never receives an interrupt
- * makes every atomic commit wait for an event that never arrives, which on a
- * machine whose only console is the panel is unrecoverable. Losing the
- * feature is recoverable. The experiment that unblocks it is one boot with
- * ``LCCR0_EFM`` cleared, counting ``LCSR_EOF`` over a second.
+ * Vblank is the start-of-frame interrupt of the base channel. The controller
+ * raises ``LCSR_SOF`` only for a frame descriptor with ``LDCMD_SOFINT`` set,
+ * right after it has loaded that descriptor, which is just after the last
+ * word of the previous frame was fetched; the base descriptor always has
+ * the bit set and ``LCCR0_SFM`` gates the interrupt while vblank is on.
  *
- * Without vblank support drm_atomic_helper_check_modeset() marks every CRTC
- * state ``no_vblank`` and the default commit tail completes flip events
- * through drm_atomic_helper_fake_vblank(), so event delivery still works.
+ * A page flip rewrites the self-linked base descriptor in place, and the
+ * next descriptor load picks it up. Each flip also writes a new tag into
+ * the descriptor's frame ID word, which the controller copies to FIDR0 when
+ * it loads the descriptor, so the start-of-frame handler knows from FIDR0
+ * whether the frame that has just started is the flipped one, and only then
+ * sends the commit's event. Old framebuffers are released after that event
+ * rather than after the next vblank count, so they are never freed while
+ * the controller still reads them.
  *
- * The interrupt is claimed anyway because ``LCSR_BER`` (bus error) and
- * ``LCSR_ABC`` have no mask bit in LCCR0 at all, so an unclaimed line could
- * be asserted forever with no handler.
+ * A driver that has vblank enabled but never receives the interrupt makes
+ * every commit wait for an event that never arrives, which on a machine
+ * whose only console is the panel is unrecoverable. The first enable
+ * therefore polls the raw ``LCSR_SOF`` status for a few frames, and if the
+ * bit never sets, vblank falls back to a timer at the mode's refresh rate.
+ *
+ * FIFO underruns are not unmasked, because an underrunning controller would
+ * raise them continuously. Their sticky status bits are counted from the
+ * interrupt handler instead and reported in debugfs.
+ *
+ * ``LCSR_BER`` (bus error) and ``LCSR_ABC`` have no mask bit in LCCR0 at
+ * all, so the handler also has to acknowledge them.
  */
 
 #define DRIVER_NAME	"pxa-lcdc"
@@ -155,6 +168,9 @@
 
 #define LCCR4_PCDDIV		BIT(31)	/* pixel clock is LCLK / (PCD + 1) */
 
+#define FSADR0			0x204	/* current fetch address, read-only */
+#define FIDR0			0x208	/* frame ID of the loaded descriptor */
+
 /*
  * Every source is masked while the controller runs, the FIFO underrun ones
  * included, as the driver has no per-frame use for them. Disable-done stays
@@ -195,18 +211,27 @@
 #define LCCR3_BPP_RGB565	(4 << 24)
 
 #define LCSR_LDD		BIT(0)	/* disable done */
+#define LCSR_SOF		BIT(1)	/* start of frame */
 #define LCSR_BER		BIT(2)	/* bus error */
-#define LCSR_IUL		BIT(4)	/* input FIFO underrun, lower panel */
-#define LCSR_IUU		BIT(5)	/* input FIFO underrun, upper panel */
+#define LCSR_IU0		BIT(4)	/* input FIFO underrun, channel 0 */
+#define LCSR_IU1		BIT(5)	/* input FIFO underrun, channel 1 */
 #define LCSR_OU			BIT(6)	/* output FIFO underrun */
 
-#define LCSR_ERRORS		(LCSR_BER | LCSR_IUL | LCSR_IUU | LCSR_OU)
+#define LCSR_ERRORS		(LCSR_BER | LCSR_IU0 | LCSR_IU1 | LCSR_OU)
+
+/* Input FIFO underrun of channels 2 to 6; bit 24 is reserved. */
+#define LCSR1_IU_ALL		GENMASK(29, 25)
 
 /*
  * LDCMD carries the frame length in bytes in bits 20:0, of which bits 1:0
  * must be zero, and a length of zero is illegal.
  */
 #define LDCMD_LENGTH_MAX	GENMASK(20, 2)
+#define LDCMD_SOFINT		BIT(22)
+
+/* The frame ID word keeps its low three bits reserved. */
+#define FIDR_SHIFT		3
+#define FIDR_TAG_MASK		GENMASK(28, 0)
 
 /* Bit 0 of a frame branch register address is the branch request itself. */
 #define FBR_BRANCH		BIT(0)
@@ -231,6 +256,9 @@ struct pxa_lcdc_dma_desc {
  * roughly doubles that, so 100 ms is several frames of slack.
  */
 #define PXA_LCDC_DISABLE_TIMEOUT_MS	100
+
+/* Frames the first enable waits for a start-of-frame status bit. */
+#define PXA_LCDC_SOF_CHECK_FRAMES	3
 
 /*
  * Warn, but still program the divider, when the achievable pixel clock misses
@@ -290,6 +318,36 @@ struct pxa_lcdc {
 
 	struct pxa_lcdc_dma_desc *desc;
 	dma_addr_t desc_dma;
+
+	/*
+	 * Serialises LCCR0 read-modify-writes, @running and @vblank_on.
+	 * @vblank_on is what the core last asked for through enable_vblank and
+	 * disable_vblank, whether or not the controller was running; LCCR0_SFM
+	 * is derived from it whenever the controller is started.
+	 */
+	spinlock_t lock;
+	bool running;
+	bool vblank_on;
+
+	/*
+	 * Whether the start-of-frame interrupt was seen to work; until then
+	 * vblank runs from a timer. Changes only while vblank is off.
+	 */
+	bool sof_ok;
+
+	/* The frame period of the enabled mode, in microseconds. */
+	u32 frame_us;
+
+	/* Protected by drm_device.event_lock. */
+	struct drm_pending_vblank_event *event;
+	bool base_pending;
+	u32 base_tag;
+	dma_addr_t base_addr;
+	u32 base_length;
+
+	/* Written only by the interrupt handler. */
+	u32 input_underruns;
+	u32 output_underruns;
 };
 
 /*
@@ -429,6 +487,66 @@ static void pxa_lcdc_quiesce(struct pxa_lcdc *lcdc)
 	}
 }
 
+/*
+ * Called with lcdc->lock held and the controller running. Every start
+ * writes LCCR0 with all interrupts masked, so the start-of-frame mask is
+ * set here from @vblank_on rather than left to whichever enable_vblank call
+ * happened to find the controller running. Returns whether LCCR0 had to
+ * change.
+ *
+ * The status bit is sticky and set on every frame while masked, so it is
+ * cleared before unmasking; otherwise the unmask raises an interrupt for a
+ * frame that started long ago.
+ */
+static bool pxa_lcdc_apply_sfm(struct pxa_lcdc *lcdc)
+{
+	u32 lccr0 = pxa_lcdc_read(lcdc, LCCR0);
+
+	if (lcdc->vblank_on == !(lccr0 & LCCR0_SFM))
+		return false;
+
+	if (lcdc->vblank_on) {
+		pxa_lcdc_write(lcdc, LCSR, LCSR_SOF);
+		pxa_lcdc_write(lcdc, LCCR0, lccr0 & ~LCCR0_SFM);
+	} else {
+		pxa_lcdc_write(lcdc, LCCR0, lccr0 | LCCR0_SFM);
+	}
+
+	return true;
+}
+
+/*
+ * The tag says the flipped descriptor has been loaded. The fetch address
+ * check guards against a descriptor fetch that read the frame address just
+ * before the flip rewrote it and the tag just after.
+ */
+static bool pxa_lcdc_base_latched(struct pxa_lcdc *lcdc)
+{
+	u32 tag = (pxa_lcdc_read(lcdc, FIDR0) >> FIDR_SHIFT) & FIDR_TAG_MASK;
+	u32 fsadr = pxa_lcdc_read(lcdc, FSADR0);
+
+	return tag == lcdc->base_tag &&
+	       fsadr - lcdc->base_addr <= lcdc->base_length;
+}
+
+static void pxa_lcdc_handle_sof(struct pxa_lcdc *lcdc)
+{
+	struct drm_crtc *crtc = &lcdc->crtc;
+
+	drm_crtc_handle_vblank(crtc);
+
+	spin_lock(&lcdc->drm.event_lock);
+	if (lcdc->base_pending && pxa_lcdc_base_latched(lcdc)) {
+		lcdc->base_pending = false;
+		if (lcdc->event) {
+			drm_crtc_send_vblank_event(crtc, lcdc->event);
+			lcdc->event = NULL;
+			drm_crtc_vblank_put(crtc);
+		}
+	}
+	spin_unlock(&lcdc->drm.event_lock);
+}
+
 static irqreturn_t pxa_lcdc_irq(int irq, void *data)
 {
 	struct pxa_lcdc *lcdc = data;
@@ -444,14 +562,24 @@ static irqreturn_t pxa_lcdc_irq(int irq, void *data)
 	if (!lcsr && !lcsr1)
 		return IRQ_NONE;
 
-	if (lcsr & LCSR_ERRORS)
-		drm_err_ratelimited(&lcdc->drm, "controller error, LCSR 0x%08x\n",
-				    lcsr);
-
 	/* Write-one-to-clear: acknowledge exactly the bits that were read. */
 	pxa_lcdc_write(lcdc, LCSR, lcsr);
 	if (lcsr1)
 		pxa_lcdc_write(lcdc, LCSR1, lcsr1);
+
+	if (lcsr & (LCSR_IU0 | LCSR_IU1) || lcsr1 & LCSR1_IU_ALL)
+		WRITE_ONCE(lcdc->input_underruns, lcdc->input_underruns + 1);
+	if (lcsr & LCSR_OU)
+		WRITE_ONCE(lcdc->output_underruns, lcdc->output_underruns + 1);
+
+	if (lcsr & LCSR_ERRORS || lcsr1 & LCSR1_IU_ALL)
+		drm_err_ratelimited(&lcdc->drm,
+				    "controller error, LCSR 0x%08x LCSR1 0x%08x\n",
+				    lcsr, lcsr1);
+
+	/* With the timer pacing vblank, a stray status bit must not count. */
+	if (lcsr & LCSR_SOF && lcdc->sof_ok)
+		pxa_lcdc_handle_sof(lcdc);
 
 	return IRQ_HANDLED;
 }
@@ -528,16 +656,14 @@ static int pxa_lcdc_plane_atomic_check(struct drm_plane *plane,
 /*
  * Update the scanout address in place. The controller reloads the frame
  * descriptor at the end of every frame because the descriptor links to
- * itself, so a new address is picked up at the next frame boundary. The
- * write is a single naturally aligned 32-bit store into DMA-coherent memory,
- * so a concurrent descriptor fetch reads either the old address or the new
- * one, never a mixture.
+ * itself, so a new address is picked up at the next frame boundary. Each
+ * word is a single naturally aligned 32-bit store into DMA-coherent memory,
+ * so a concurrent descriptor fetch reads either the old or the new value of
+ * each, and the tag is written last so that the interrupt handler can tell
+ * which frame carries the new address.
  *
  * The controller also offers an immediate branch through FBR0, which takes
- * effect on the current frame. That is not used here because the only signal
- * that a branch has been consumed is LCSR_BS, and this driver does not
- * implement vblank, so a second address change inside one frame would race
- * the first with nothing to serialise against.
+ * effect on the current frame and tears it.
  */
 static void pxa_lcdc_plane_atomic_update(struct drm_plane *plane,
 					 struct drm_atomic_commit *state)
@@ -546,6 +672,9 @@ static void pxa_lcdc_plane_atomic_update(struct drm_plane *plane,
 	struct drm_plane_state *plane_state =
 		drm_atomic_get_new_plane_state(state, plane);
 	struct drm_framebuffer *fb = plane_state->fb;
+	unsigned long flags;
+	dma_addr_t addr;
+	u32 length;
 	int idx;
 
 	if (!fb)
@@ -559,9 +688,24 @@ static void pxa_lcdc_plane_atomic_update(struct drm_plane *plane,
 	 * a source offset moves the start address, and the controller has
 	 * no concept of a framebuffer taller than the frame it scans.
 	 */
-	lcdc->desc->fsadr = drm_fb_dma_get_gem_addr(fb, plane_state, 0);
-	lcdc->desc->ldcmd = fb->pitches[0] *
-			    (drm_rect_height(&plane_state->src) >> 16);
+	addr = drm_fb_dma_get_gem_addr(fb, plane_state, 0);
+	length = fb->pitches[0] * (drm_rect_height(&plane_state->src) >> 16);
+
+	spin_lock_irqsave(&lcdc->drm.event_lock, flags);
+
+	lcdc->desc->fsadr = addr;
+	lcdc->desc->ldcmd = length | LDCMD_SOFINT;
+	/* A descriptor fetch must not see the new tag before the address. */
+	wmb();
+	lcdc->base_tag = (lcdc->base_tag + 1) & FIDR_TAG_MASK;
+	lcdc->desc->fidr = lcdc->base_tag << FIDR_SHIFT;
+
+	lcdc->base_addr = addr;
+	lcdc->base_length = length;
+	/* A stopped controller loads the descriptor afresh on enable. */
+	lcdc->base_pending = lcdc->running && lcdc->sof_ok;
+
+	spin_unlock_irqrestore(&lcdc->drm.event_lock, flags);
 
 	drm_dev_exit(idx);
 }
@@ -685,6 +829,43 @@ static int pxa_lcdc_crtc_atomic_check(struct drm_crtc *crtc,
 }
 
 /*
+ * Capped at a second, which no panel is refreshed slower than, so that a
+ * wait of a few frames stays within a u32 microsecond count.
+ */
+static u32 pxa_lcdc_frame_us(const struct drm_display_mode *mode)
+{
+	if (!mode->clock)
+		return USEC_PER_SEC;
+
+	return min_t(u64, USEC_PER_SEC,
+		     DIV_ROUND_UP_ULL((u64)mode->htotal * mode->vtotal *
+				      USEC_PER_MSEC, mode->clock));
+}
+
+/*
+ * Wait a few frame periods for the raw start-of-frame status, which the
+ * controller sets whether or not the interrupt is masked. The status is
+ * cleared first because it may already be set from the frame the enable
+ * started; the self-linked descriptor raises it again on every frame.
+ */
+static void pxa_lcdc_check_sof(struct pxa_lcdc *lcdc)
+{
+	u32 lcsr;
+
+	pxa_lcdc_write(lcdc, LCSR, LCSR_SOF);
+	if (readl_poll_timeout(lcdc->base + LCSR, lcsr, lcsr & LCSR_SOF,
+			       USEC_PER_MSEC,
+			       PXA_LCDC_SOF_CHECK_FRAMES * lcdc->frame_us)) {
+		drm_warn_once(&lcdc->drm,
+			      "no start-of-frame status, timing vblank with a timer\n");
+		return;
+	}
+	pxa_lcdc_write(lcdc, LCSR, LCSR_SOF);
+
+	lcdc->sof_ok = true;
+}
+
+/*
  * Turn the controller on. The register order is the one the programmer's
  * manual gives for this part, and the parts of it that matter are that the
  * frame descriptor address is loaded while the enable bit is clear and that
@@ -709,6 +890,8 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 		drm_dev_exit(idx);
 		return;
 	}
+
+	lcdc->frame_us = pxa_lcdc_frame_us(&crtc->state->adjusted_mode);
 
 	if (lcdc->soc->has_lccr45) {
 		pxa_lcdc_write(lcdc, LCCR4, cstate->lccr4);
@@ -735,6 +918,16 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 		pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0 | LCCR0_ENB);
 	}
 
+	if (!lcdc->sof_ok)
+		pxa_lcdc_check_sof(lcdc);
+
+	spin_lock_irq(&lcdc->lock);
+	lcdc->running = true;
+	pxa_lcdc_apply_sfm(lcdc);
+	spin_unlock_irq(&lcdc->lock);
+
+	drm_crtc_vblank_on(crtc);
+
 	drm_dev_exit(idx);
 }
 
@@ -749,6 +942,12 @@ static void pxa_lcdc_crtc_atomic_disable(struct drm_crtc *crtc,
 {
 	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
 
+	drm_crtc_vblank_off(crtc);
+
+	spin_lock_irq(&lcdc->lock);
+	lcdc->running = false;
+	spin_unlock_irq(&lcdc->lock);
+
 	if (pxa_lcdc_stop(lcdc))
 		drm_err(&lcdc->drm, "timed out waiting for the controller to stop\n");
 
@@ -757,14 +956,104 @@ static void pxa_lcdc_crtc_atomic_disable(struct drm_crtc *crtc,
 	 * the panel's sync signals part way through a frame.
 	 */
 	clk_disable_unprepare(lcdc->clk);
+
+	/* A flip that never reached the screen will not reach it now. */
+	spin_lock_irq(&crtc->dev->event_lock);
+	lcdc->base_pending = false;
+	if (lcdc->event) {
+		drm_crtc_send_vblank_event(crtc, lcdc->event);
+		lcdc->event = NULL;
+		drm_crtc_vblank_put(crtc);
+	}
+	spin_unlock_irq(&crtc->dev->event_lock);
+}
+
+/*
+ * An event whose flip is still waiting for the controller to load it is
+ * left to the interrupt handler. Any other event belongs to the next
+ * vblank, or to no vblank at all while the controller is stopped.
+ */
+static void pxa_lcdc_crtc_atomic_flush(struct drm_crtc *crtc,
+				       struct drm_atomic_commit *state)
+{
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
+	struct drm_pending_vblank_event *event = crtc->state->event;
+	bool have_vblank;
+
+	if (!event)
+		return;
+	crtc->state->event = NULL;
+
+	have_vblank = !drm_crtc_vblank_get(crtc);
+
+	spin_lock_irq(&crtc->dev->event_lock);
+	if (!have_vblank)
+		drm_crtc_send_vblank_event(crtc, event);
+	else if (lcdc->base_pending)
+		lcdc->event = event;
+	else
+		drm_crtc_arm_vblank_event(crtc, event);
+	spin_unlock_irq(&crtc->dev->event_lock);
 }
 
 static const struct drm_crtc_helper_funcs pxa_lcdc_crtc_helper_funcs = {
 	.mode_valid = pxa_lcdc_crtc_mode_valid,
 	.atomic_check = pxa_lcdc_crtc_atomic_check,
+	.atomic_flush = pxa_lcdc_crtc_atomic_flush,
 	.atomic_enable = pxa_lcdc_crtc_atomic_enable,
 	.atomic_disable = pxa_lcdc_crtc_atomic_disable,
 };
+
+static int pxa_lcdc_enable_vblank(struct drm_crtc *crtc)
+{
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
+	unsigned long flags;
+
+	if (!lcdc->sof_ok)
+		return drm_crtc_vblank_helper_enable_vblank_timer(crtc);
+
+	spin_lock_irqsave(&lcdc->lock, flags);
+	lcdc->vblank_on = true;
+	if (lcdc->running)
+		pxa_lcdc_apply_sfm(lcdc);
+	spin_unlock_irqrestore(&lcdc->lock, flags);
+
+	return 0;
+}
+
+static void pxa_lcdc_disable_vblank(struct drm_crtc *crtc)
+{
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
+	unsigned long flags;
+
+	if (!lcdc->sof_ok) {
+		drm_crtc_vblank_helper_disable_vblank_timer(crtc);
+		return;
+	}
+
+	spin_lock_irqsave(&lcdc->lock, flags);
+	lcdc->vblank_on = false;
+	if (lcdc->running)
+		pxa_lcdc_apply_sfm(lcdc);
+	spin_unlock_irqrestore(&lcdc->lock, flags);
+}
+
+/*
+ * With the interrupt working, the core's own timestamp taken in the handler
+ * is the best available, which returning false selects.
+ */
+static bool pxa_lcdc_get_vblank_timestamp(struct drm_crtc *crtc,
+					  int *max_error, ktime_t *vblank_time,
+					  bool in_vblank_irq)
+{
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
+
+	if (!lcdc->sof_ok)
+		return drm_crtc_vblank_helper_get_vblank_timestamp_from_timer(crtc,
+				max_error, vblank_time, in_vblank_irq);
+
+	return false;
+}
 
 static void pxa_lcdc_crtc_destroy_state(struct drm_crtc *crtc,
 					struct drm_crtc_state *state)
@@ -809,6 +1098,9 @@ static const struct drm_crtc_funcs pxa_lcdc_crtc_funcs = {
 	.page_flip = drm_atomic_helper_page_flip,
 	.atomic_duplicate_state = pxa_lcdc_crtc_duplicate_state,
 	.atomic_destroy_state = pxa_lcdc_crtc_destroy_state,
+	.enable_vblank = pxa_lcdc_enable_vblank,
+	.disable_vblank = pxa_lcdc_disable_vblank,
+	.get_vblank_timestamp = pxa_lcdc_get_vblank_timestamp,
 };
 
 static const struct drm_encoder_funcs pxa_lcdc_encoder_funcs = {
@@ -864,6 +1156,42 @@ static const struct drm_mode_config_funcs pxa_lcdc_mode_config_funcs = {
 	.atomic_commit = drm_atomic_helper_commit,
 };
 
+/*
+ * drm_atomic_helper_commit_tail() with the wait for the next vblank replaced
+ * by a wait for the commit's event. The event is sent once FIDR0 shows that
+ * the controller has loaded the new descriptor, whereas the vblank count can
+ * advance for a frame whose descriptor was fetched just before the flip, and
+ * the old framebuffers would then be released while still being read.
+ */
+static void pxa_lcdc_commit_tail(struct drm_atomic_commit *state)
+{
+	struct drm_device *drm = state->dev;
+
+	drm_atomic_helper_commit_modeset_disables(drm, state);
+	drm_atomic_helper_commit_planes(drm, state, 0);
+	drm_atomic_helper_commit_modeset_enables(drm, state);
+	drm_atomic_helper_fake_vblank(state);
+	drm_atomic_helper_commit_hw_done(state);
+	drm_atomic_helper_wait_for_flip_done(drm, state);
+	drm_atomic_helper_cleanup_planes(drm, state);
+}
+
+static const struct drm_mode_config_helper_funcs pxa_lcdc_mode_config_helpers = {
+	.atomic_commit_tail = pxa_lcdc_commit_tail,
+};
+
+static int pxa_lcdc_underruns_show(struct seq_file *m, void *data)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(entry->dev);
+
+	seq_printf(m, "input FIFO: %u\noutput FIFO: %u\n",
+		   READ_ONCE(lcdc->input_underruns),
+		   READ_ONCE(lcdc->output_underruns));
+
+	return 0;
+}
+
 static int pxa_lcdc_mode_config_init(struct pxa_lcdc *lcdc)
 {
 	struct drm_device *drm = &lcdc->drm;
@@ -884,6 +1212,7 @@ static int pxa_lcdc_mode_config_init(struct pxa_lcdc *lcdc)
 	drm->mode_config.max_height = 1024;
 	drm->mode_config.preferred_depth = 16;
 	drm->mode_config.funcs = &pxa_lcdc_mode_config_funcs;
+	drm->mode_config.helper_private = &pxa_lcdc_mode_config_helpers;
 
 	return 0;
 }
@@ -966,6 +1295,7 @@ static int pxa_lcdc_probe(struct platform_device *pdev)
 		return PTR_ERR(lcdc);
 	drm = &lcdc->drm;
 	lcdc->soc = soc;
+	spin_lock_init(&lcdc->lock);
 
 	platform_set_drvdata(pdev, drm);
 
@@ -1044,6 +1374,12 @@ static int pxa_lcdc_probe(struct platform_device *pdev)
 	ret = pxa_lcdc_pipe_init(lcdc, bridge);
 	if (ret)
 		return ret;
+
+	ret = drm_vblank_init(drm, 1);
+	if (ret)
+		return ret;
+
+	drm_debugfs_add_file(drm, "underruns", pxa_lcdc_underruns_show, NULL);
 
 	drm_mode_config_reset(drm);
 
