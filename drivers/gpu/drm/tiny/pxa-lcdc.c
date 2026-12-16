@@ -16,10 +16,12 @@
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_atomic_state_helper.h>
 #include <drm/drm_bridge.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
@@ -235,9 +237,28 @@ struct pxa_lcdc {
 	dma_addr_t desc_dma;
 };
 
+/*
+ * The register image for a mode is computed in atomic_check, so that a
+ * commit that cannot be programmed fails there and so that enable only
+ * copies values out.
+ */
+struct pxa_lcdc_crtc_state {
+	struct drm_crtc_state base;
+	u32 lccr0;
+	u32 lccr1;
+	u32 lccr2;
+	u32 lccr3;
+};
+
 static inline struct pxa_lcdc *to_pxa_lcdc(struct drm_device *drm)
 {
 	return container_of(drm, struct pxa_lcdc, drm);
+}
+
+static inline struct pxa_lcdc_crtc_state *
+to_pxa_lcdc_crtc_state(struct drm_crtc_state *state)
+{
+	return container_of(state, struct pxa_lcdc_crtc_state, base);
 }
 
 static u32 pxa_lcdc_read(struct pxa_lcdc *lcdc, u32 reg)
@@ -486,15 +507,58 @@ pxa_lcdc_crtc_mode_valid(struct drm_crtc *crtc,
 	return MODE_OK;
 }
 
+static void pxa_lcdc_compute_regs(struct pxa_lcdc *lcdc,
+				  struct pxa_lcdc_crtc_state *state)
+{
+	const struct drm_display_mode *mode = &state->base.adjusted_mode;
+	const struct drm_display_info *info = &lcdc->connector->display_info;
+
+	state->lccr0 = LCCR0_PAS | LCCR0_ALL_MASKS;
+
+	state->lccr1 = LCCR1_PPL(mode->hdisplay) |
+		       LCCR1_HSW(mode->hsync_end - mode->hsync_start) |
+		       LCCR1_ELW(mode->hsync_start - mode->hdisplay) |
+		       LCCR1_BLW(mode->htotal - mode->hsync_end);
+
+	state->lccr2 = LCCR2_LPP(mode->vdisplay) |
+		       LCCR2_VSW(mode->vsync_end - mode->vsync_start) |
+		       LCCR2_EFW(mode->vsync_start - mode->vdisplay) |
+		       LCCR2_BFW(mode->vtotal - mode->vsync_end);
+
+	state->lccr3 = LCCR3_PCD(pxa_lcdc_pcd(lcdc, mode)) | LCCR3_BPP_RGB565;
+	if (mode->flags & DRM_MODE_FLAG_NHSYNC)
+		state->lccr3 |= LCCR3_HSP;
+	if (mode->flags & DRM_MODE_FLAG_NVSYNC)
+		state->lccr3 |= LCCR3_VSP;
+	if (info->bus_flags & DRM_BUS_FLAG_DE_LOW)
+		state->lccr3 |= LCCR3_OEP;
+	if (info->bus_flags & DRM_BUS_FLAG_PIXDATA_DRIVE_NEGEDGE)
+		state->lccr3 |= LCCR3_PCP;
+}
+
 static int pxa_lcdc_crtc_atomic_check(struct drm_crtc *crtc,
 				      struct drm_atomic_commit *state)
 {
 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+	int ret;
 
 	if (!crtc_state->enable)
 		return 0;
 
-	return drm_atomic_helper_check_crtc_primary_plane(crtc_state);
+	ret = drm_atomic_helper_check_crtc_primary_plane(crtc_state);
+	if (ret)
+		return ret;
+
+	/*
+	 * Without a modeset the duplicated state already carries the
+	 * register image, and recomputing it would repeat the pixel clock
+	 * warning on every page flip.
+	 */
+	if (drm_atomic_crtc_needs_modeset(crtc_state))
+		pxa_lcdc_compute_regs(to_pxa_lcdc(crtc->dev),
+				      to_pxa_lcdc_crtc_state(crtc_state));
+
+	return 0;
 }
 
 /*
@@ -513,35 +577,12 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 					struct drm_atomic_commit *state)
 {
 	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
-	const struct drm_display_mode *mode = &crtc->state->adjusted_mode;
-	const struct drm_display_info *info = &lcdc->connector->display_info;
-	u32 lccr0, lccr1, lccr2, lccr3;
+	const struct pxa_lcdc_crtc_state *cstate =
+		to_pxa_lcdc_crtc_state(crtc->state);
 	int idx;
 
 	if (!drm_dev_enter(&lcdc->drm, &idx))
 		return;
-
-	lccr0 = LCCR0_PAS | LCCR0_ALL_MASKS;
-
-	lccr1 = LCCR1_PPL(mode->hdisplay) |
-		LCCR1_HSW(mode->hsync_end - mode->hsync_start) |
-		LCCR1_ELW(mode->hsync_start - mode->hdisplay) |
-		LCCR1_BLW(mode->htotal - mode->hsync_end);
-
-	lccr2 = LCCR2_LPP(mode->vdisplay) |
-		LCCR2_VSW(mode->vsync_end - mode->vsync_start) |
-		LCCR2_EFW(mode->vsync_start - mode->vdisplay) |
-		LCCR2_BFW(mode->vtotal - mode->vsync_end);
-
-	lccr3 = LCCR3_PCD(pxa_lcdc_pcd(lcdc, mode)) | LCCR3_BPP_RGB565;
-	if (mode->flags & DRM_MODE_FLAG_NHSYNC)
-		lccr3 |= LCCR3_HSP;
-	if (mode->flags & DRM_MODE_FLAG_NVSYNC)
-		lccr3 |= LCCR3_VSP;
-	if (info->bus_flags & DRM_BUS_FLAG_DE_LOW)
-		lccr3 |= LCCR3_OEP;
-	if (info->bus_flags & DRM_BUS_FLAG_PIXDATA_DRIVE_NEGEDGE)
-		lccr3 |= LCCR3_PCP;
 
 	if (clk_prepare_enable(lcdc->clk)) {
 		drm_err(&lcdc->drm, "failed to enable the LCD clock\n");
@@ -549,12 +590,12 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 		return;
 	}
 
-	pxa_lcdc_write(lcdc, LCCR3, lccr3);
-	pxa_lcdc_write(lcdc, LCCR2, lccr2);
-	pxa_lcdc_write(lcdc, LCCR1, lccr1);
-	pxa_lcdc_write(lcdc, LCCR0, lccr0);
+	pxa_lcdc_write(lcdc, LCCR3, cstate->lccr3);
+	pxa_lcdc_write(lcdc, LCCR2, cstate->lccr2);
+	pxa_lcdc_write(lcdc, LCCR1, cstate->lccr1);
+	pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0);
 	pxa_lcdc_write(lcdc, FDADR0, lcdc->desc_dma);
-	pxa_lcdc_write(lcdc, LCCR0, lccr0 | LCCR0_ENB);
+	pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0 | LCCR0_ENB);
 
 	drm_dev_exit(idx);
 }
@@ -601,13 +642,49 @@ static const struct drm_crtc_helper_funcs pxa_lcdc_crtc_helper_funcs = {
 	.atomic_disable = pxa_lcdc_crtc_atomic_disable,
 };
 
+static void pxa_lcdc_crtc_destroy_state(struct drm_crtc *crtc,
+					struct drm_crtc_state *state)
+{
+	__drm_atomic_helper_crtc_destroy_state(state);
+	kfree(to_pxa_lcdc_crtc_state(state));
+}
+
+static struct drm_crtc_state *
+pxa_lcdc_crtc_create_state(struct drm_crtc *crtc)
+{
+	struct pxa_lcdc_crtc_state *state;
+
+	state = kzalloc_obj(*state);
+	if (!state)
+		return ERR_PTR(-ENOMEM);
+
+	__drm_atomic_helper_crtc_state_init(&state->base, crtc);
+
+	return &state->base;
+}
+
+static struct drm_crtc_state *
+pxa_lcdc_crtc_duplicate_state(struct drm_crtc *crtc)
+{
+	struct pxa_lcdc_crtc_state *old = to_pxa_lcdc_crtc_state(crtc->state);
+	struct pxa_lcdc_crtc_state *state;
+
+	state = kmemdup(old, sizeof(*state), GFP_KERNEL);
+	if (!state)
+		return NULL;
+
+	__drm_atomic_helper_crtc_duplicate_state(crtc, &state->base);
+
+	return &state->base;
+}
+
 static const struct drm_crtc_funcs pxa_lcdc_crtc_funcs = {
-	.atomic_create_state = drm_atomic_helper_crtc_create_state,
+	.atomic_create_state = pxa_lcdc_crtc_create_state,
 	.destroy = drm_crtc_cleanup,
 	.set_config = drm_atomic_helper_set_config,
 	.page_flip = drm_atomic_helper_page_flip,
-	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
-	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
+	.atomic_duplicate_state = pxa_lcdc_crtc_duplicate_state,
+	.atomic_destroy_state = pxa_lcdc_crtc_destroy_state,
 };
 
 static const struct drm_encoder_funcs pxa_lcdc_encoder_funcs = {
