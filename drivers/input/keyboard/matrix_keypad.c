@@ -435,7 +435,8 @@ static int matrix_keypad_probe(struct platform_device *pdev)
 	if (err)
 		return err;
 
-	input_dev->name		= pdev->name;
+	if (device_property_read_string(&pdev->dev, "label", &input_dev->name))
+		input_dev->name = pdev->name;
 	input_dev->id.bustype	= BUS_HOST;
 	input_dev->open		= matrix_keypad_start;
 	input_dev->close	= matrix_keypad_stop;
