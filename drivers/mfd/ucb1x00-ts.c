@@ -85,6 +85,35 @@ static inline void ucb1x00_ts_settle(void)
 	udelay(min(settle_us, 1000U));
 }
 
+/*
+ * Report the median of the last three readings of each axis instead of
+ * the reading itself, to suppress single-reading spikes.
+ */
+static bool median;
+module_param(median, bool, 0644);
+MODULE_PARM_DESC(median, "report the median of the last three readings (default off)");
+
+static u16 ucb1x00_ts_median(const u16 *v, int n)
+{
+	u16 a, b, c;
+
+	if (n == 1)
+		return v[0];
+	if (n == 2)
+		return (v[0] + v[1]) / 2;
+
+	a = v[0];
+	b = v[1];
+	c = v[2];
+	if (a > b)
+		swap(a, b);
+	if (b > c)
+		swap(b, c);
+	if (a > b)
+		swap(a, b);
+	return b;
+}
+
 static inline void ucb1x00_ts_evt_add(struct ucb1x00_ts *ts, u16 pressure, u16 x, u16 y)
 {
 	struct input_dev *idev = ts->idev;
@@ -244,7 +273,8 @@ static int ucb1x00_thread(void *_ts)
 	struct ucb1x00_ts *ts = _ts;
 	DECLARE_WAITQUEUE(wait, current);
 	bool frozen, ignore = false, skipped = false;
-	int valid = 0;
+	int valid = 0, nsamples = 0;
+	u16 xs[3], ys[3];
 
 	set_freezable();
 	add_wait_queue(&ts->irq_wait, &wait);
@@ -292,6 +322,7 @@ static int ucb1x00_thread(void *_ts)
 				valid = 0;
 			}
 			skipped = false;
+			nsamples = 0;
 
 			timeout = MAX_SCHEDULE_TIMEOUT;
 		} else {
@@ -311,6 +342,20 @@ static int ucb1x00_thread(void *_ts)
 				if (!valid && !skipped) {
 					skipped = true;
 				} else {
+					if (median) {
+						if (nsamples == 3) {
+							xs[0] = xs[1];
+							xs[1] = xs[2];
+							ys[0] = ys[1];
+							ys[1] = ys[2];
+							nsamples = 2;
+						}
+						xs[nsamples] = x;
+						ys[nsamples] = y;
+						nsamples++;
+						x = ucb1x00_ts_median(xs, nsamples);
+						y = ucb1x00_ts_median(ys, nsamples);
+					}
 					ucb1x00_ts_evt_add(ts, p, x, y);
 					valid = 1;
 				}
