@@ -229,7 +229,7 @@ static int ucb1x00_thread(void *_ts)
 {
 	struct ucb1x00_ts *ts = _ts;
 	DECLARE_WAITQUEUE(wait, current);
-	bool frozen, ignore = false;
+	bool frozen, ignore = false, skipped = false;
 	int valid = 0;
 
 	set_freezable();
@@ -277,6 +277,7 @@ static int ucb1x00_thread(void *_ts)
 				ucb1x00_ts_event_release(ts);
 				valid = 0;
 			}
+			skipped = false;
 
 			timeout = MAX_SCHEDULE_TIMEOUT;
 		} else {
@@ -288,8 +289,17 @@ static int ucb1x00_thread(void *_ts)
 			 * to do any filtering they please.
 			 */
 			if (!ignore) {
-				ucb1x00_ts_evt_add(ts, p, x, y);
-				valid = 1;
+				/*
+				 * The first reading after the pen lands is
+				 * taken before the plates have settled on the
+				 * contact and is far off, so it is not reported.
+				 */
+				if (!valid && !skipped) {
+					skipped = true;
+				} else {
+					ucb1x00_ts_evt_add(ts, p, x, y);
+					valid = 1;
+				}
 			}
 
 			set_current_state(TASK_INTERRUPTIBLE);
