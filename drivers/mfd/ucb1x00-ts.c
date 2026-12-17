@@ -71,6 +71,20 @@ static void ucb1x00_ts_tbl_chk(struct ucb1x00_ts *ts, int on)
 
 static int adcsync;
 
+/*
+ * Time the plates get to settle after a switch, before the converter is
+ * read. 55 us is enough for a bare panel; the SL-5500's external pressure
+ * circuit loads the sheet and needs to be tried with longer.
+ */
+static unsigned int settle_us = 55;
+module_param(settle_us, uint, 0644);
+MODULE_PARM_DESC(settle_us, "microseconds to wait for the plates to settle (default 55, at most 1000)");
+
+static inline void ucb1x00_ts_settle(void)
+{
+	udelay(min(settle_us, 1000U));
+}
+
 static inline void ucb1x00_ts_evt_add(struct ucb1x00_ts *ts, u16 pressure, u16 x, u16 y)
 {
 	struct input_dev *idev = ts->idev;
@@ -118,7 +132,7 @@ static inline unsigned int ucb1x00_ts_read_pressure(struct ucb1x00_ts *ts)
 				  UCB_TS_CR_TSPX_POW | UCB_TS_CR_TSMX_POW |
 				  UCB_TS_CR_MODE_POS | UCB_TS_CR_BIAS_ENA);
 
-		udelay(55);
+		ucb1x00_ts_settle();
 
 		return ucb1x00_adc_read(ts->ucb, UCB_ADC_INP_AD2, ts->adcsync);
 	} else {
@@ -153,7 +167,7 @@ static inline unsigned int ucb1x00_ts_read_xpos(struct ucb1x00_ts *ts)
 			UCB_TS_CR_TSMX_GND | UCB_TS_CR_TSPX_POW |
 			UCB_TS_CR_MODE_POS | UCB_TS_CR_BIAS_ENA);
 
-	udelay(55);
+	ucb1x00_ts_settle();
 
 	return ucb1x00_adc_read(ts->ucb, UCB_ADC_INP_TSPY, ts->adcsync);
 }
@@ -181,7 +195,7 @@ static inline unsigned int ucb1x00_ts_read_ypos(struct ucb1x00_ts *ts)
 			UCB_TS_CR_TSMY_GND | UCB_TS_CR_TSPY_POW |
 			UCB_TS_CR_MODE_POS | UCB_TS_CR_BIAS_ENA);
 
-	udelay(55);
+	ucb1x00_ts_settle();
 
 	return ucb1x00_adc_read(ts->ucb, UCB_ADC_INP_TSPX, ts->adcsync);
 }
