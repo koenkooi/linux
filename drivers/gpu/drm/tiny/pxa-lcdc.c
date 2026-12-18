@@ -2473,6 +2473,15 @@ static int pxa_lcdc_pipe_init(struct pxa_lcdc *lcdc, struct drm_bridge *bridge)
 		ret = drm_plane_create_zpos_immutable_property(&lcdc->cursor, 3);
 		if (ret)
 			return ret;
+
+		/*
+		 * The converter accepts only fully transparent or fully opaque
+		 * pixels, for which pre-multiplied and coverage blending agree.
+		 */
+		ret = drm_plane_create_blend_mode_property(&lcdc->cursor,
+							   BIT(DRM_MODE_BLEND_PREMULTI));
+		if (ret)
+			return ret;
 	}
 
 	ret = drm_crtc_init_with_planes(drm, &lcdc->crtc, &lcdc->plane,
