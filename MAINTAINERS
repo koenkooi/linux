@@ -4475,6 +4475,12 @@ F:	include/uapi/linux/atm*
 F:	include/uapi/linux/sonet.h
 F:	net/atm/
 
+ATMEL AT77C104 FINGERCHIP DRIVER
+M:	Koen Kooi <koen@dominion.thruhere.net>
+S:	Maintained
+F:	Documentation/devicetree/bindings/misc/atmel,at77c104.yaml
+F:	drivers/misc/at77c104.c
+
 ATMEL MACB ETHERNET DRIVER
 M:	Théo Lebrun <theo.lebrun@bootlin.com>
 R:	Conor Dooley <conor.dooley@microchip.com>

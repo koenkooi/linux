@@ -217,6 +217,20 @@ config CS5535_CLOCK_EVENT_SRC
 	  MFGPTs have a better resolution and max interval than the
 	  generic PIT, and are suitable for use as high-res timers.
 
+config ATMEL_AT77C104
+	tristate "Atmel AT77C104 FingerChip fingerprint sensor"
+	depends on SPI
+	help
+	  Driver for the Atmel AT77C104 thermal swipe fingerprint sensor,
+	  found on the HP iPAQ hx279x. It exposes a fingerchipN misc
+	  character device; each read returns whole raw frames of 233
+	  little-endian 32-bit words, a header word followed by 232 columns
+	  of eight 4-bit pixels. Finger detection, stitching and matching
+	  are left to user space.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called at77c104.
+
 config GEHC_ACHC
 	tristate "GEHC ACHC support"
 	depends on SPI && SYSFS
