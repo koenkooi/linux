@@ -495,6 +495,96 @@ static int at77c104_dbg_reg_set(void *data, u64 val)
 DEFINE_DEBUGFS_ATTRIBUTE(at77c104_dbg_reg_fops, at77c104_dbg_reg_get,
 			 at77c104_dbg_reg_set, "0x%02llx\n");
 
+/*
+ * Runs the start sequence without asking for a frame header, so the
+ * registers and raw frames of a sensor that does not answer can still be
+ * examined by hand.
+ */
+static int at77c104_dbg_power_get(void *data, u64 *val)
+{
+	struct at77c104 *fc = data;
+
+	mutex_lock(&fc->lock);
+	*val = fc->powered;
+	mutex_unlock(&fc->lock);
+	return 0;
+}
+
+static int at77c104_dbg_power_set(void *data, u64 val)
+{
+	struct at77c104 *fc = data;
+	int ret = 0;
+
+	/* The character device owns the sensor while it is open. */
+	if (test_bit(0, &fc->busy))
+		return -EBUSY;
+
+	mutex_lock(&fc->lock);
+	if (val) {
+		ret = at77c104_start(fc);
+		if (ret)
+			at77c104_reset(fc);
+		else
+			fc->powered = true;
+	} else if (fc->powered) {
+		at77c104_power_off(fc);
+	}
+	mutex_unlock(&fc->lock);
+
+	return ret;
+}
+
+DEFINE_DEBUGFS_ATTRIBUTE(at77c104_dbg_power_fops, at77c104_dbg_power_get,
+			 at77c104_dbg_power_set, "%llu\n");
+
+/* Each open reads one frame, header or not, little-endian. */
+static int at77c104_dbg_frame_open(struct inode *inode, struct file *file)
+{
+	struct at77c104 *fc = inode->i_private;
+	u32 *buf;
+	int ret;
+
+	buf = kmalloc(AT77C104_FRAME_BYTES, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	mutex_lock(&fc->lock);
+	if (fc->powered)
+		ret = at77c104_read_frame(fc, buf, false);
+	else
+		ret = -ENODEV;
+	mutex_unlock(&fc->lock);
+
+	if (ret) {
+		kfree(buf);
+		return ret;
+	}
+
+	file->private_data = buf;
+	return 0;
+}
+
+static ssize_t at77c104_dbg_frame_read(struct file *file, char __user *ubuf,
+				       size_t count, loff_t *ppos)
+{
+	return simple_read_from_buffer(ubuf, count, ppos, file->private_data,
+				       AT77C104_FRAME_BYTES);
+}
+
+static int at77c104_dbg_frame_release(struct inode *inode, struct file *file)
+{
+	kfree(file->private_data);
+	return 0;
+}
+
+static const struct file_operations at77c104_dbg_frame_fops = {
+	.owner = THIS_MODULE,
+	.open = at77c104_dbg_frame_open,
+	.read = at77c104_dbg_frame_read,
+	.release = at77c104_dbg_frame_release,
+	.llseek = default_llseek,
+};
+
 static void at77c104_debugfs_init(struct at77c104 *fc)
 {
 	fc->debugfs = debugfs_create_dir(fc->name, NULL);
@@ -508,6 +598,12 @@ static void at77c104_debugfs_init(struct at77c104 *fc)
 				   &at77c104_dbg_heater_fops);
 	debugfs_create_u32("frames", 0400, fc->debugfs, &fc->frames);
 	debugfs_create_u32("bad_headers", 0400, fc->debugfs, &fc->bad_headers);
+	debugfs_create_x32("last_header", 0400, fc->debugfs, &fc->last_header);
+	debugfs_create_x8("start_mode", 0400, fc->debugfs, &fc->start_mode);
+	debugfs_create_file_unsafe("power", 0600, fc->debugfs, fc,
+				   &at77c104_dbg_power_fops);
+	debugfs_create_file("frame", 0400, fc->debugfs, fc,
+			    &at77c104_dbg_frame_fops);
 }
 
 static void at77c104_cleanup(void *data)
@@ -575,13 +671,16 @@ static int at77c104_probe(struct spi_device *spi)
 	if (!ret)
 		at77c104_power_off(fc);
 	mutex_unlock(&fc->lock);
+	/*
+	 * A sensor that gives no frame header stays bound, so its registers
+	 * and raw frames can be examined through debugfs; open() fails until
+	 * it answers.
+	 */
 	if (ret == -EBADMSG)
-		return dev_err_probe(dev, -ENODEV,
-				     "no frame header: mode reads 0x%02x, frame starts %08x %08x %08x %08x\n",
-				     fc->start_mode, fc->frame_buf[0],
-				     fc->frame_buf[1], fc->frame_buf[2],
-				     fc->frame_buf[3]);
-	if (ret)
+		dev_warn(dev, "no frame header: mode reads 0x%02x, frame starts %08x %08x %08x %08x\n",
+			 fc->start_mode, fc->frame_buf[0], fc->frame_buf[1],
+			 fc->frame_buf[2], fc->frame_buf[3]);
+	else if (ret)
 		return dev_err_probe(dev, ret, "failed to start the sensor\n");
 
 	fc->id = ida_alloc(&at77c104_ida, GFP_KERNEL);
