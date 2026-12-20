@@ -621,6 +621,7 @@
  * (lib/w100regs.h:1562-1584).
  */
 #define W100_DISP_RANGE(start, end) ((u32)(start) | ((u32)(end) << 16))
+#define W100_DISP_RANGE_END			GENMASK(25, 16)
 
 /* mc_fb_location_t/mc_ext_mem_location_t -- plain 16+16 start/top split,
  * both already pre-shifted right by 8 by their callers (matching the
@@ -3940,9 +3941,11 @@ static int w100_overlay_plane_helper_atomic_check(struct drm_plane *plane,
 						  struct drm_atomic_commit *state)
 {
 	struct drm_plane_state *new_plane_state = drm_atomic_get_new_plane_state(state, plane);
+	struct w100_device *w100 = to_w100(plane->dev);
 	struct drm_crtc *new_crtc = new_plane_state->crtc;
 	struct drm_crtc_state *new_crtc_state = NULL;
 	const struct drm_framebuffer *fb = new_plane_state->fb;
+	const struct w100_hw_mode *hw;
 	unsigned int src_x, src_y, src_w, src_h, dst_w, dst_h;
 	int ret;
 
@@ -3966,36 +3969,50 @@ static int w100_overlay_plane_helper_atomic_check(struct drm_plane *plane,
 		return 0;
 
 	/*
-	 * The front-end cannot clip its own output. mmVIDEO_H_POS is just a
-	 * start/end pair inside the graphics window; libw100's own
-	 * ac_overlay_setpos() answers a right-edge overhang by shrinking
-	 * total_req_video while leaving video_h_end past graphic_h_end
-	 * (lib/overlay.c:327-338), and nothing anywhere handles a left or top
-	 * overhang at all. Rather than guess at either, require the
-	 * destination rectangle to land wholly on screen: the helper above has
-	 * already clipped ->dst, so any disagreement with what userspace asked
-	 * for is exactly "this needed clipping".
+	 * The front-end has no output clip. Sharp's AtiCore_SetOverlayPos
+	 * programs the window end from the unclipped size and, when the window
+	 * crosses the active right edge, fetches only the visible width through
+	 * total_req_video; it never clips vertically and lets the end run past
+	 * the bottom. The same is accepted here for the right and bottom edges.
+	 * AtiCore rejects negative positions and nothing handles a window
+	 * starting before the active area, so a left or top overhang stays
+	 * -EINVAL: the helper above has already clipped ->dst, and a moved
+	 * start means it needed clipping there.
 	 */
 	if (new_plane_state->dst.x1 != new_plane_state->crtc_x ||
-	    new_plane_state->dst.y1 != new_plane_state->crtc_y ||
-	    drm_rect_width(&new_plane_state->dst) != (int)new_plane_state->crtc_w ||
-	    drm_rect_height(&new_plane_state->dst) != (int)new_plane_state->crtc_h)
+	    new_plane_state->dst.y1 != new_plane_state->crtc_y)
 		return -EINVAL;
+
+	/* An overhanging window end must still fit its 10-bit field. */
+	if (drm_rect_width(&new_plane_state->dst) != (int)new_plane_state->crtc_w ||
+	    drm_rect_height(&new_plane_state->dst) != (int)new_plane_state->crtc_h) {
+		hw = w100_find_hw_mode(w100, new_crtc_state->mode.hdisplay,
+				       new_crtc_state->mode.vdisplay);
+		if (!hw ||
+		    hw->left_margin + new_plane_state->crtc_x +
+		    new_plane_state->crtc_w > FIELD_MAX(W100_DISP_RANGE_END) ||
+		    hw->upper_margin + new_plane_state->crtc_y +
+		    new_plane_state->crtc_h > FIELD_MAX(W100_DISP_RANGE_END))
+			return -EINVAL;
+	}
 
 	/* mmVIDEO_Y_OFFSET/PITCH are plain byte quantities -- there is no
 	 * fractional source addressing, so the 16.16 source rectangle has to
-	 * be pixel-exact.
+	 * be pixel-exact. The unclipped rectangle is the one checked and
+	 * programmed: a right-edge clip of a scaled source can leave the
+	 * helper's clipped ->src fractional, while the hardware is handed the
+	 * whole source and the whole expanded width.
 	 */
-	if ((new_plane_state->src.x1 | new_plane_state->src.y1 |
-	     new_plane_state->src.x2 | new_plane_state->src.y2) & 0xffff)
+	if ((new_plane_state->src_x | new_plane_state->src_y |
+	     new_plane_state->src_w | new_plane_state->src_h) & 0xffff)
 		return -EINVAL;
 
-	src_x = new_plane_state->src.x1 >> 16;
-	src_y = new_plane_state->src.y1 >> 16;
-	src_w = drm_rect_width(&new_plane_state->src) >> 16;
-	src_h = drm_rect_height(&new_plane_state->src) >> 16;
-	dst_w = drm_rect_width(&new_plane_state->dst);
-	dst_h = drm_rect_height(&new_plane_state->dst);
+	src_x = new_plane_state->src_x >> 16;
+	src_y = new_plane_state->src_y >> 16;
+	src_w = new_plane_state->src_w >> 16;
+	src_h = new_plane_state->src_h >> 16;
+	dst_w = new_plane_state->crtc_w;
+	dst_h = new_plane_state->crtc_h;
 
 	/* drm_atomic_helper_check_plane_state() can only range-check the
 	 * scale, and a range cannot express "1x, 2x, 3x or 4x and nothing in
@@ -4064,12 +4081,12 @@ static void w100_overlay_program(struct w100_device *w100,
 	 * mode's left/upper margin: ac_overlay_setpos() derives video_h_start
 	 * from graphic_h_start the same way (lib/overlay.c:320-325).
 	 */
-	src_x = plane_state->src.x1 >> 16;
-	src_y = plane_state->src.y1 >> 16;
-	src_w = drm_rect_width(&plane_state->src) >> 16;
-	src_h = drm_rect_height(&plane_state->src) >> 16;
-	dst_w = drm_rect_width(&plane_state->dst);
-	dst_h = drm_rect_height(&plane_state->dst);
+	src_x = plane_state->src_x >> 16;
+	src_y = plane_state->src_y >> 16;
+	src_w = plane_state->src_w >> 16;
+	src_h = plane_state->src_h >> 16;
+	dst_w = plane_state->crtc_w;
+	dst_h = plane_state->crtc_h;
 
 	vram_offset = W100_OVERLAY_VRAM_OFFSET;
 	for (i = 0; i < fb->format->num_planes; i++) {
@@ -4100,11 +4117,14 @@ static void w100_overlay_program(struct w100_device *w100,
 	       FIELD_PREP(W100_VIDEO_CTRL_VER_EXP, dst_h / src_h - 1) |
 	       /* total_req_video, the per-line fetch request count, in 32-bit
 		* words of the *expanded* width: (width + 3) / 4 for the
-		* 8-bit luma of the YUV path, and (16 * width + 31) / 32 for
-		* a 16-bit RGB source, which also puts the field at bit 10.
+		* 8-bit luma of the YUV path, and
+		* (16 * width + 31) / 32 for a 16-bit RGB source, which also
+		* puts the field at bit 10. Only the visible part is fetched
+		* when the window overhangs the right edge.
 		*/
 	       FIELD_PREP(W100_VIDEO_CTRL_TOTAL_REQ_VIDEO,
-			  DIV_ROUND_UP(dst_w * fb->format->cpp[0], 4));
+			  DIV_ROUND_UP(drm_rect_width(&plane_state->dst) *
+				       fb->format->cpp[0], 4));
 
 	rgb_format = w100_overlay_rgb_format(fb->format->format);
 	if (rgb_format) {
