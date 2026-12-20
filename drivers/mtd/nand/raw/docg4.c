@@ -1,12 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /*
  *  Copyright © 2012 Mike Dunn <mikedunn@newsguy.com>
  *
  * mtd nand driver for M-Systems DiskOnChip G4
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
  *
  * Tested on the Palm Treo 680.  The G4 is also present on Toshiba Portege, Asus
  * P526, some HTC smartphones (Wizard, Prophet, ...), O2 XDA Zinc, maybe others.
@@ -30,12 +26,11 @@
 
 #include <linux/kernel.h>
 #include <linux/slab.h>
-#include <linux/init.h>
 #include <linux/string.h>
-#include <linux/sched.h>
 #include <linux/delay.h>
 #include <linux/module.h>
-#include <linux/export.h>
+#include <linux/mod_devicetable.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/io.h>
 #include <linux/bitops.h>
@@ -76,7 +71,8 @@ module_param(ignore_badblocks, bool, 0);
 MODULE_PARM_DESC(ignore_badblocks, "no badblock checking performed");
 
 struct docg4_priv {
-	struct mtd_info	*mtd;
+	struct nand_controller base;
+	struct nand_chip nand;
 	struct device *dev;
 	void __iomem *virtadr;
 	int status;
@@ -85,6 +81,8 @@ struct docg4_priv {
 		int column;
 		int page;
 	} last_command;
+	unsigned int id_pos;
+	int erase_page;
 	uint8_t oob_buf[16];
 	uint8_t ecc_buf[7];
 	int oob_page;
@@ -206,6 +204,16 @@ struct docg4_priv {
 #define DOCG4_IDREG1_VALUE     0x0400
 #define DOCG4_IDREG2_VALUE     0xfbff
 
+/*
+ * The G4 is identified by its ID register pair, checked before the chip is
+ * scanned, not by a NAND READID. The NAND core still identifies a chip by
+ * READID, so docg4_read_byte() answers it with these bytes without touching
+ * the chip and the scan matches them against docg4_flash_ids. The
+ * manufacturer byte is not a JEDEC code, and the third byte marks the array
+ * as MLC.
+ */
+static const u8 docg4_nand_id[] = { 'D', 'G', '4' };
+
 /* primitive polynomial used to build the Galois field used by hw ecc gen */
 #define DOCG4_PRIMITIVE_POLY   0x4443
 
@@ -261,6 +269,20 @@ static inline void write_nop(void __iomem *docptr)
 	writew(0, docptr + DOC_NOP);
 }
 
+/*
+ * A bootloader or a previous OS (WinCE with AutoDPDMode) may leave the chip
+ * in deep power-down, where it ignores the ASIC mode registers.  The vendor
+ * driver writes a NOP and reads offset 0 fourteen times before every reset.
+ */
+static void docg4_wake(void __iomem *docptr)
+{
+	int i;
+
+	write_nop(docptr);
+	for (i = 0; i < 14; i++)
+		readw(docptr);
+}
+
 static void docg4_read_buf(struct nand_chip *nand, uint8_t *buf, int len)
 {
 	int i;
@@ -268,7 +290,7 @@ static void docg4_read_buf(struct nand_chip *nand, uint8_t *buf, int len)
 	len >>= 1;
 
 	for (i = 0; i < len; i++)
-		p[i] = readw(nand->IO_ADDR_R);
+		p[i] = readw(nand->legacy.IO_ADDR_R);
 }
 
 static void docg4_write_buf16(struct nand_chip *nand, const uint8_t *buf,
@@ -279,7 +301,7 @@ static void docg4_write_buf16(struct nand_chip *nand, const uint8_t *buf,
 	len >>= 1;
 
 	for (i = 0; i < len; i++)
-		writew(p[i], nand->IO_ADDR_W);
+		writew(p[i], nand->legacy.IO_ADDR_W);
 }
 
 static int poll_status(struct docg4_priv *doc)
@@ -398,7 +420,8 @@ static int correct_data(struct mtd_info *mtd, uint8_t *buf, int page)
 	struct nand_chip *nand = mtd_to_nand(mtd);
 	struct docg4_priv *doc = nand_get_controller_data(nand);
 	void __iomem *docptr = doc->virtadr;
-	int i, numerrs, errpos[4];
+	int i, numerrs;
+	unsigned int errpos[DOCG4_T];
 	const uint8_t blank_read_hwecc[8] = {
 		0xcf, 0x72, 0xfc, 0x1b, 0xa9, 0xc7, 0xb9, 0 };
 
@@ -445,16 +468,14 @@ static int correct_data(struct mtd_info *mtd, uint8_t *buf, int page)
 	for (i = 0; i < 7; i++)
 		doc->ecc_buf[i] = bitrev8(doc->ecc_buf[i]);
 
-	numerrs = decode_bch(doc->bch, NULL, DOCG4_USERDATA_LEN, NULL,
+	numerrs = bch_decode(doc->bch, NULL, DOCG4_USERDATA_LEN, NULL,
 			     doc->ecc_buf, NULL, errpos);
 
-	if (numerrs == -EBADMSG) {
+	if (numerrs < 0) {
 		dev_warn(doc->dev, "uncorrectable errors at offset %08x\n",
 			 page * DOCG4_PAGE_SIZE);
 		return -EBADMSG;
 	}
-
-	BUG_ON(numerrs < 0);	/* -EINVAL, or anything other than -EBADMSG */
 
 	/* undo last step in BCH alg (modulo mirroring not needed) */
 	for (i = 0; i < numerrs; i++)
@@ -464,11 +485,11 @@ static int correct_data(struct mtd_info *mtd, uint8_t *buf, int page)
 	for (i = 0; i < numerrs; i++) {
 
 		/* ignore if error within oob ecc bytes */
-		if (errpos[i] > DOCG4_USERDATA_LEN * 8)
+		if (errpos[i] >= DOCG4_USERDATA_LEN * 8)
 			continue;
 
 		/* if error within oob area preceeding ecc bytes... */
-		if (errpos[i] > DOCG4_PAGE_SIZE * 8)
+		if (errpos[i] >= DOCG4_PAGE_SIZE * 8)
 			change_bit(errpos[i] - DOCG4_PAGE_SIZE * 8,
 				   (unsigned long *)nand->oob_poi);
 
@@ -487,6 +508,12 @@ static uint8_t docg4_read_byte(struct nand_chip *nand)
 	struct docg4_priv *doc = nand_get_controller_data(nand);
 
 	dev_dbg(doc->dev, "%s\n", __func__);
+
+	if (doc->last_command.command == NAND_CMD_READID) {
+		if (doc->id_pos < ARRAY_SIZE(docg4_nand_id))
+			return docg4_nand_id[doc->id_pos++];
+		return 0;
+	}
 
 	if (doc->last_command.command == NAND_CMD_STATUS) {
 		int status;
@@ -520,13 +547,13 @@ static void write_addr(struct docg4_priv *doc, uint32_t docg4_addr)
 	/* write the four address bytes packed in docg4_addr to the device */
 
 	void __iomem *docptr = doc->virtadr;
-	writeb(docg4_addr & 0xff, docptr + DOC_FLASHADDRESS);
+	writew(docg4_addr & 0xff, docptr + DOC_FLASHADDRESS);
 	docg4_addr >>= 8;
-	writeb(docg4_addr & 0xff, docptr + DOC_FLASHADDRESS);
+	writew(docg4_addr & 0xff, docptr + DOC_FLASHADDRESS);
 	docg4_addr >>= 8;
-	writeb(docg4_addr & 0xff, docptr + DOC_FLASHADDRESS);
+	writew(docg4_addr & 0xff, docptr + DOC_FLASHADDRESS);
 	docg4_addr >>= 8;
-	writeb(docg4_addr & 0xff, docptr + DOC_FLASHADDRESS);
+	writew(docg4_addr & 0xff, docptr + DOC_FLASHADDRESS);
 }
 
 static int read_progstatus(struct docg4_priv *doc)
@@ -669,6 +696,52 @@ static void write_page_prologue(struct mtd_info *mtd, uint32_t docg4_addr)
 	poll_status(doc);
 }
 
+static void erase_block(struct mtd_info *mtd, int page)
+{
+	struct nand_chip *nand = mtd_to_nand(mtd);
+	struct docg4_priv *doc = nand_get_controller_data(nand);
+	void __iomem *docptr = doc->virtadr;
+	uint16_t g4_page;
+
+	dev_dbg(doc->dev, "%s: page %04x\n", __func__, page);
+
+	sequence_reset(mtd);
+
+	writew(DOCG4_SEQ_BLOCKERASE, docptr + DOC_FLASHSEQUENCE);
+	writew(DOC_CMD_PROG_BLOCK_ADDR, docptr + DOC_FLASHCOMMAND);
+	write_nop(docptr);
+
+	/* only 2 bytes of address are written to specify erase block */
+	g4_page = (uint16_t)(page / 4);  /* to g4's 2k page addressing */
+	writew(g4_page & 0xff, docptr + DOC_FLASHADDRESS);
+	g4_page >>= 8;
+	writew(g4_page & 0xff, docptr + DOC_FLASHADDRESS);
+	write_nop(docptr);
+
+	writew(DOC_CMD_ERASECYCLE2, docptr + DOC_FLASHCOMMAND);
+	write_nop(docptr);
+	write_nop(docptr);
+
+	/* Erase takes milliseconds; sleep before polling instead of spinning. */
+	usleep_range(500, 1000);
+	poll_status(doc);
+	writew(DOCG4_SEQ_FLUSH, docptr + DOC_FLASHSEQUENCE);
+	writew(DOCG4_CMD_FLUSH, docptr + DOC_FLASHCOMMAND);
+	writew(DOC_ECCCONF0_READ_MODE | 4, docptr + DOC_ECCCONF0);
+	write_nop(docptr);
+	write_nop(docptr);
+	write_nop(docptr);
+	write_nop(docptr);
+	write_nop(docptr);
+
+	read_progstatus(doc);
+
+	writew(0, docptr + DOC_DATAEND);
+	write_nop(docptr);
+	poll_status(doc);
+	write_nop(docptr);
+}
+
 static uint32_t mtd_to_docg4_address(int page, int column)
 {
 	/*
@@ -760,11 +833,21 @@ static void docg4_command(struct nand_chip *nand, unsigned command, int column,
 		pageprog(mtd);
 		break;
 
+	case NAND_CMD_READID:
+		doc->id_pos = 0;
+		break;
+
+	case NAND_CMD_ERASE1:
+		/* the block is erased on ERASE2, which carries no address */
+		doc->erase_page = page_addr;
+		break;
+
+	case NAND_CMD_ERASE2:
+		erase_block(mtd, doc->erase_page);
+		break;
+
 	/* we don't expect these, based on review of nand_base.c */
 	case NAND_CMD_READOOB:
-	case NAND_CMD_READID:
-	case NAND_CMD_ERASE1:
-	case NAND_CMD_ERASE2:
 		dev_warn(doc->dev, "docg4_command: "
 			 "unexpected nand command 0x%x\n", command);
 		break;
@@ -892,59 +975,6 @@ static int docg4_read_oob(struct nand_chip *nand, int page)
 	return 0;
 }
 
-static int docg4_erase_block(struct nand_chip *nand, int page)
-{
-	struct mtd_info *mtd = nand_to_mtd(nand);
-	struct docg4_priv *doc = nand_get_controller_data(nand);
-	void __iomem *docptr = doc->virtadr;
-	uint16_t g4_page;
-	int status;
-
-	dev_dbg(doc->dev, "%s: page %04x\n", __func__, page);
-
-	sequence_reset(mtd);
-
-	writew(DOCG4_SEQ_BLOCKERASE, docptr + DOC_FLASHSEQUENCE);
-	writew(DOC_CMD_PROG_BLOCK_ADDR, docptr + DOC_FLASHCOMMAND);
-	write_nop(docptr);
-
-	/* only 2 bytes of address are written to specify erase block */
-	g4_page = (uint16_t)(page / 4);  /* to g4's 2k page addressing */
-	writeb(g4_page & 0xff, docptr + DOC_FLASHADDRESS);
-	g4_page >>= 8;
-	writeb(g4_page & 0xff, docptr + DOC_FLASHADDRESS);
-	write_nop(docptr);
-
-	/* start the erasure */
-	writew(DOC_CMD_ERASECYCLE2, docptr + DOC_FLASHCOMMAND);
-	write_nop(docptr);
-	write_nop(docptr);
-
-	usleep_range(500, 1000); /* erasure is long; take a snooze */
-	poll_status(doc);
-	writew(DOCG4_SEQ_FLUSH, docptr + DOC_FLASHSEQUENCE);
-	writew(DOCG4_CMD_FLUSH, docptr + DOC_FLASHCOMMAND);
-	writew(DOC_ECCCONF0_READ_MODE | 4, docptr + DOC_ECCCONF0);
-	write_nop(docptr);
-	write_nop(docptr);
-	write_nop(docptr);
-	write_nop(docptr);
-	write_nop(docptr);
-
-	read_progstatus(doc);
-
-	writew(0, docptr + DOC_DATAEND);
-	write_nop(docptr);
-	poll_status(doc);
-	write_nop(docptr);
-
-	status = nand->waitfunc(nand);
-	if (status < 0)
-		return status;
-
-	return status & NAND_STATUS_FAIL ? -EIO : 0;
-}
-
 static int write_page(struct mtd_info *mtd, struct nand_chip *nand,
 		      const uint8_t *buf, int page, bool use_ecc)
 {
@@ -1035,7 +1065,7 @@ static int docg4_write_oob(struct nand_chip *nand, int page)
 	return 0;
 }
 
-static int __init read_factory_bbt(struct mtd_info *mtd)
+static int read_factory_bbt(struct mtd_info *mtd)
 {
 	/*
 	 * The device contains a read-only factory bad block table.  Read it and
@@ -1044,7 +1074,6 @@ static int __init read_factory_bbt(struct mtd_info *mtd)
 
 	struct nand_chip *nand = mtd_to_nand(mtd);
 	struct docg4_priv *doc = nand_get_controller_data(nand);
-	uint32_t g4_addr = mtd_to_docg4_address(DOCG4_FACTORY_BBT_PAGE, 0);
 	uint8_t *buf;
 	int i, block;
 	__u32 eccfailed_stats = mtd->ecc_stats.failed;
@@ -1053,7 +1082,6 @@ static int __init read_factory_bbt(struct mtd_info *mtd)
 	if (buf == NULL)
 		return -ENOMEM;
 
-	read_page_prologue(mtd, g4_addr);
 	docg4_read_page(nand, buf, 0, DOCG4_FACTORY_BBT_PAGE);
 
 	/*
@@ -1119,7 +1147,6 @@ static int docg4_block_markbad(struct nand_chip *nand, loff_t ofs)
 	struct docg4_priv *doc = nand_get_controller_data(nand);
 	struct nand_bbt_descr *bbtd = nand->badblock_pattern;
 	int page = (int)(ofs >> nand->page_shift);
-	uint32_t g4_addr = mtd_to_docg4_address(page, 0);
 
 	dev_dbg(doc->dev, "%s: %08llx\n", __func__, ofs);
 
@@ -1138,9 +1165,7 @@ static int docg4_block_markbad(struct nand_chip *nand, loff_t ofs)
 		nand->oob_poi[bbtd->offs + i] = ~bbtd->pattern[i];
 
 	/* write first page of block */
-	write_page_prologue(mtd, g4_addr);
-	docg4_write_page(nand, buf, 1, page);
-	ret = pageprog(mtd);
+	ret = docg4_write_page(nand, buf, 1, page);
 
 	kfree(buf);
 
@@ -1164,10 +1189,22 @@ static int docg4_suspend(struct platform_device *pdev, pm_message_t state)
 
 	int i;
 	uint8_t pwr_down;
+	uint8_t flash_ctrl;
 	struct docg4_priv *doc = platform_get_drvdata(pdev);
 	void __iomem *docptr = doc->virtadr;
 
 	dev_dbg(doc->dev, "%s...\n", __func__);
+
+	/*
+	 * Power-down needs CE deasserted, so drop CE and bit 5 of FLASHCONTROL
+	 * before polling, as the vendor driver does.  The first read of a
+	 * register returns a stale value, hence the discarded readw()s.
+	 */
+	readw(docptr + DOC_FLASHCONTROL);
+	flash_ctrl = readb(docptr + DOC_FLASHCONTROL);
+	writew(flash_ctrl & ~0x30, docptr + DOC_FLASHCONTROL);
+
+	readw(docptr + DOC_POWERMODE);
 
 	/* poll the register that tells us we're ready to go to sleep */
 	for (i = 0; i < 10; i++) {
@@ -1177,7 +1214,7 @@ static int docg4_suspend(struct platform_device *pdev, pm_message_t state)
 		usleep_range(1000, 4000);
 	}
 
-	if (pwr_down & DOC_POWERDOWN_READY) {
+	if (!(pwr_down & DOC_POWERDOWN_READY)) {
 		dev_err(doc->dev, "suspend failed; "
 			"timeout polling DOC_POWERDOWN_READY\n");
 		return -EIO;
@@ -1213,82 +1250,46 @@ static int docg4_resume(struct platform_device *pdev)
 	return 0;
 }
 
-static void init_mtd_structs(struct mtd_info *mtd)
+static void init_mtd_structs(struct docg4_priv *doc)
 {
-	/* initialize mtd and nand data structures */
-
 	/*
-	 * Note that some of the following initializations are not usually
-	 * required within a nand driver because they are performed by the nand
-	 * infrastructure code as part of nand_scan().  In this case they need
-	 * to be initialized here because we skip call to nand_scan_ident() (the
-	 * first half of nand_scan()).  The call to nand_scan_ident() could be
-	 * skipped because for this device the chip id is not read in the manner
-	 * of a standard nand device.
+	 * The geometry comes from docg4_flash_ids during the scan; what is set
+	 * here is what the scan needs before it can talk to the chip.
 	 */
+	struct nand_chip *nand = &doc->nand;
+	struct mtd_info *mtd = nand_to_mtd(nand);
 
-	struct nand_chip *nand = mtd_to_nand(mtd);
-	struct docg4_priv *doc = nand_get_controller_data(nand);
-
-	mtd->size = DOCG4_CHIP_SIZE;
 	mtd->name = "Msys_Diskonchip_G4";
-	mtd->writesize = DOCG4_PAGE_SIZE;
-	mtd->erasesize = DOCG4_BLOCK_SIZE;
-	mtd->oobsize = DOCG4_OOB_SIZE;
-	mtd_set_ooblayout(mtd, &docg4_ooblayout_ops);
-	nand->chipsize = DOCG4_CHIP_SIZE;
-	nand->chip_shift = DOCG4_CHIP_SHIFT;
-	nand->bbt_erase_shift = nand->phys_erase_shift = DOCG4_ERASE_SHIFT;
-	nand->chip_delay = 20;
-	nand->page_shift = DOCG4_PAGE_SHIFT;
-	nand->pagemask = 0x3ffff;
-	nand->badblockpos = NAND_LARGE_BADBLOCK_POS;
-	nand->badblockbits = 8;
-	nand->ecc.mode = NAND_ECC_HW_SYNDROME;
-	nand->ecc.size = DOCG4_PAGE_SIZE;
-	nand->ecc.prepad = 8;
-	nand->ecc.bytes	= 8;
-	nand->ecc.strength = DOCG4_T;
 	nand->options = NAND_BUSWIDTH_16 | NAND_NO_SUBPAGE_WRITE;
-	nand->IO_ADDR_R = nand->IO_ADDR_W = doc->virtadr + DOC_IOSPACE_DATA;
-	nand->controller = &nand->dummy_controller;
-	nand_controller_init(nand->controller);
+	nand->legacy.chip_delay = 20;
+	nand->legacy.IO_ADDR_R = doc->virtadr + DOC_IOSPACE_DATA;
+	nand->legacy.IO_ADDR_W = doc->virtadr + DOC_IOSPACE_DATA;
 
 	/* methods */
-	nand->cmdfunc = docg4_command;
-	nand->waitfunc = docg4_wait;
-	nand->select_chip = docg4_select_chip;
-	nand->read_byte = docg4_read_byte;
-	nand->block_markbad = docg4_block_markbad;
-	nand->read_buf = docg4_read_buf;
-	nand->write_buf = docg4_write_buf16;
-	nand->erase = docg4_erase_block;
-	nand->set_features = nand_get_set_features_notsupp;
-	nand->get_features = nand_get_set_features_notsupp;
-	nand->ecc.read_page = docg4_read_page;
-	nand->ecc.write_page = docg4_write_page;
-	nand->ecc.read_page_raw = docg4_read_page_raw;
-	nand->ecc.write_page_raw = docg4_write_page_raw;
-	nand->ecc.read_oob = docg4_read_oob;
-	nand->ecc.write_oob = docg4_write_oob;
+	nand->legacy.cmdfunc = docg4_command;
+	nand->legacy.waitfunc = docg4_wait;
+	nand->legacy.select_chip = docg4_select_chip;
+	nand->legacy.read_byte = docg4_read_byte;
+	nand->legacy.block_markbad = docg4_block_markbad;
+	nand->legacy.read_buf = docg4_read_buf;
+	nand->legacy.write_buf = docg4_write_buf16;
+	nand->legacy.set_features = nand_get_set_features_notsupp;
+	nand->legacy.get_features = nand_get_set_features_notsupp;
 
 	/*
 	 * The way the nand infrastructure code is written, a memory-based bbt
 	 * is not created if NAND_SKIP_BBTSCAN is set.  With no memory bbt,
-	 * nand->block_bad() is used.  So when ignoring bad blocks, we skip the
-	 * scan and define a dummy block_bad() which always returns 0.
+	 * nand->legacy.block_bad() is used.  So when ignoring bad blocks, we
+	 * skip the scan and define a dummy block_bad() which always returns 0.
 	 */
 	if (ignore_badblocks) {
 		nand->options |= NAND_SKIP_BBTSCAN;
-		nand->block_bad	= docg4_block_neverbad;
+		nand->legacy.block_bad = docg4_block_neverbad;
 	}
-
 }
 
-static int read_id_reg(struct mtd_info *mtd)
+static int read_id_reg(struct docg4_priv *doc)
 {
-	struct nand_chip *nand = mtd_to_nand(mtd);
-	struct docg4_priv *doc = nand_get_controller_data(nand);
 	void __iomem *docptr = doc->virtadr;
 	uint16_t id1, id2;
 
@@ -1304,38 +1305,61 @@ static int read_id_reg(struct mtd_info *mtd)
 		return 0;
 	}
 
+	dev_info(doc->dev, "no DiskOnChip G4: ID registers %04x %04x\n",
+		 id1, id2);
+
 	return -ENODEV;
 }
 
-static char const *part_probes[] = { "cmdlinepart", "saftlpart", NULL };
+static struct nand_flash_dev docg4_flash_ids[] = {
+	{
+		.name = "DiskOnChip G4",
+		.id = { 'D', 'G', '4' },
+		.id_len = ARRAY_SIZE(docg4_nand_id),
+		.pagesize = DOCG4_PAGE_SIZE,
+		.chipsize = DOCG4_CHIP_SIZE >> 20,
+		.erasesize = DOCG4_BLOCK_SIZE,
+		.oobsize = DOCG4_OOB_SIZE,
+		.options = NAND_BUSWIDTH_16,
+		.ecc = { .strength_ds = DOCG4_T, .step_ds = DOCG4_PAGE_SIZE },
+	},
+	{ }
+};
 
 static int docg4_attach_chip(struct nand_chip *chip)
 {
 	struct mtd_info *mtd = nand_to_mtd(chip);
-	struct docg4_priv *doc = (struct docg4_priv *)(chip + 1);
-	int ret;
+	struct docg4_priv *doc = nand_get_controller_data(chip);
 
-	init_mtd_structs(mtd);
+	mtd_set_ooblayout(mtd, &docg4_ooblayout_ops);
+
+	chip->ecc.engine_type = NAND_ECC_ENGINE_TYPE_ON_HOST;
+	chip->ecc.placement = NAND_ECC_PLACEMENT_INTERLEAVED;
+	chip->ecc.algo = NAND_ECC_ALGO_BCH;
+	chip->ecc.size = DOCG4_PAGE_SIZE;
+	chip->ecc.prepad = 8;
+	chip->ecc.bytes	= 8;
+	chip->ecc.strength = DOCG4_T;
+	chip->ecc.read_page = docg4_read_page;
+	chip->ecc.write_page = docg4_write_page;
+	chip->ecc.read_page_raw = docg4_read_page_raw;
+	chip->ecc.write_page_raw = docg4_write_page_raw;
+	chip->ecc.read_oob = docg4_read_oob;
+	chip->ecc.write_oob = docg4_write_oob;
 
 	/* Initialize kernel BCH algorithm */
-	doc->bch = init_bch(DOCG4_M, DOCG4_T, DOCG4_PRIMITIVE_POLY);
+	doc->bch = bch_init(DOCG4_M, DOCG4_T, DOCG4_PRIMITIVE_POLY, false);
 	if (!doc->bch)
 		return -EINVAL;
 
-	reset(mtd);
-
-	ret = read_id_reg(mtd);
-	if (ret)
-		free_bch(doc->bch);
-
-	return ret;
+	return 0;
 }
 
 static void docg4_detach_chip(struct nand_chip *chip)
 {
-	struct docg4_priv *doc = (struct docg4_priv *)(chip + 1);
+	struct docg4_priv *doc = nand_get_controller_data(chip);
 
-	free_bch(doc->bch);
+	bch_free(doc->bch);
 }
 
 static const struct nand_controller_ops docg4_controller_ops = {
@@ -1343,94 +1367,94 @@ static const struct nand_controller_ops docg4_controller_ops = {
 	.detach_chip = docg4_detach_chip,
 };
 
-static int __init probe_docg4(struct platform_device *pdev)
+static int probe_docg4(struct platform_device *pdev)
 {
-	struct mtd_info *mtd;
-	struct nand_chip *nand;
-	void __iomem *virtadr;
-	struct docg4_priv *doc;
-	int len, retval;
-	struct resource *r;
 	struct device *dev = &pdev->dev;
+	struct docg4_priv *doc;
+	struct nand_chip *nand;
+	struct mtd_info *mtd;
+	int retval;
 
-	r = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (r == NULL) {
-		dev_err(dev, "no io memory resource defined!\n");
-		return -ENODEV;
-	}
+	doc = devm_kzalloc(dev, sizeof(*doc), GFP_KERNEL);
+	if (!doc)
+		return -ENOMEM;
 
-	virtadr = ioremap(r->start, resource_size(r));
-	if (!virtadr) {
-		dev_err(dev, "Diskonchip ioremap failed: %pR\n", r);
-		return -EIO;
-	}
+	doc->virtadr = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(doc->virtadr))
+		return PTR_ERR(doc->virtadr);
 
-	len = sizeof(struct nand_chip) + sizeof(struct docg4_priv);
-	nand = kzalloc(len, GFP_KERNEL);
-	if (nand == NULL) {
-		retval = -ENOMEM;
-		goto unmap;
-	}
-
-	mtd = nand_to_mtd(nand);
-	doc = (struct docg4_priv *) (nand + 1);
-	nand_set_controller_data(nand, doc);
-	mtd->dev.parent = &pdev->dev;
-	doc->virtadr = virtadr;
 	doc->dev = dev;
+	doc->oob_page = -1;
+	nand = &doc->nand;
+	mtd = nand_to_mtd(nand);
+	mtd->dev.parent = dev;
+	nand_set_controller_data(nand, doc);
+	nand_set_flash_node(nand, dev->of_node);
 	platform_set_drvdata(pdev, doc);
 
+	nand_controller_init(&doc->base);
+	doc->base.ops = &docg4_controller_ops;
+	nand->controller = &doc->base;
+
+	init_mtd_structs(doc);
+
 	/*
-	 * Running nand_scan() with maxchips == 0 will skip nand_scan_ident(),
-	 * which is a specific operation with this driver and done in the
-	 * ->attach_chip callback.
+	 * The scan's READID is answered without touching the chip, so make
+	 * sure a G4 is there first.
 	 */
-	nand->dummy_controller.ops = &docg4_controller_ops;
-	retval = nand_scan(nand, 0);
+	docg4_wake(doc->virtadr);
+	reset(mtd);
+	retval = read_id_reg(doc);
 	if (retval)
-		goto free_nand;
+		return retval;
+
+	retval = nand_scan_with_ids(nand, 1, docg4_flash_ids);
+	if (retval)
+		return retval;
 
 	retval = read_factory_bbt(mtd);
 	if (retval)
 		goto cleanup_nand;
 
-	retval = mtd_device_parse_register(mtd, part_probes, NULL, NULL, 0);
+	retval = mtd_device_register(mtd, NULL, 0);
 	if (retval)
 		goto cleanup_nand;
-
-	doc->mtd = mtd;
 
 	return 0;
 
 cleanup_nand:
 	nand_cleanup(nand);
-free_nand:
-	kfree(nand);
-unmap:
-	iounmap(virtadr);
 
 	return retval;
 }
 
-static int __exit cleanup_docg4(struct platform_device *pdev)
+static void cleanup_docg4(struct platform_device *pdev)
 {
 	struct docg4_priv *doc = platform_get_drvdata(pdev);
-	nand_release(mtd_to_nand(doc->mtd));
-	kfree(mtd_to_nand(doc->mtd));
-	iounmap(doc->virtadr);
-	return 0;
+	struct nand_chip *nand = &doc->nand;
+
+	WARN_ON(mtd_device_unregister(nand_to_mtd(nand)));
+	nand_cleanup(nand);
 }
+
+static const struct of_device_id docg4_of_match[] = {
+	{ .compatible = "m-systems,diskonchip-g4" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, docg4_of_match);
 
 static struct platform_driver docg4_driver = {
 	.driver		= {
 		.name	= "docg4",
+		.of_match_table = docg4_of_match,
 	},
+	.probe		= probe_docg4,
 	.suspend	= docg4_suspend,
 	.resume		= docg4_resume,
-	.remove		= __exit_p(cleanup_docg4),
+	.remove		= cleanup_docg4,
 };
 
-module_platform_driver_probe(docg4_driver, probe_docg4);
+module_platform_driver(docg4_driver);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Mike Dunn");
