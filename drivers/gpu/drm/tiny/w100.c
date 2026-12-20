@@ -46,6 +46,11 @@
  * the mplayer libvo backend vo_imageon.c as the reference consumer, and
  * the RGB source format from the stock vendor drivers of the chip.
  *
+ * On the W3220, the first of the chip's two 2 bpp hardware cursors can be
+ * offered as a 32x32 ARGB8888 cursor plane, reduced to two colours and a
+ * transparent code on the CPU. It is off unless the hw_cursor module
+ * parameter is set. The register protocol is the stock vendor driver's.
+ *
  * The W100 differs in its GRAPHIC_CTRL layout, takes no bus-master
  * memory settings and runs its QVGA timing from the crystal; the corgi
  * board data comes from the former arch/arm/mach-pxa/corgi.c. The W3200
@@ -99,6 +104,7 @@
 #include <linux/of_graph.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 
@@ -876,6 +882,21 @@ struct w100_2d_surface {
 #define W100_CP_WRAP_BLOCK_SIZE	(W100_CP_RB_BUFSZ - 9)
 
 /*
+ * Cursor bitmaps, above the command ring: two buffers for cursor 1, so a
+ * new image never overwrites the one the chip may still be fetching, and
+ * room for the same pair for cursor 2. The chip's alignment requirement
+ * is not known; 4 KiB satisfies any power of two up to that.
+ *
+ * The W3220 bitmap has a fixed 8-byte row pitch and no pitch register.
+ * 32x32 is the only size the stock driver hands to the hardware.
+ */
+#define W100_CURSOR_VRAM_OFFSET	ALIGN(W100_CP_RING_VRAM_OFFSET + W100_CP_RING_BYTES, SZ_4K)
+#define W100_CURSOR_VRAM_SIZE		SZ_1K
+#define W100_CURSOR_SIZE		32
+#define W100_CURSOR_PITCH		8
+#define W100_CURSOR_BYTES		(W100_CURSOR_SIZE * W100_CURSOR_PITCH)
+
+/*
  * CCE packet encodings, ati_dma.h:31-58.
  *
  * A type-0 packet is a register write burst: a header naming the first
@@ -1244,6 +1265,7 @@ struct w100_chip_info {
 	u32 (*graphic_ctrl)(const struct w100_hw_mode *hw, unsigned int rot);
 	bool has_overlay;
 	bool has_rotation;
+	bool has_cursor;
 };
 
 /* w100fb.c:1486-1497, the W3200/W3220 arm. */
@@ -1311,6 +1333,17 @@ static const struct w100_chip_info w100_w3220_info = {
 	.num_hw_modes	= ARRAY_SIZE(hx4700_w100_hw_modes),
 	.graphic_ctrl	= w100_w3220_graphic_ctrl,
 	.has_overlay	= true,
+	.has_cursor	= true,
+};
+
+/* Cursor 1 as last programmed, for the replay after a mode set. */
+struct w100_cursor {
+	u32 h_pos;		/* without W100_CURSOR_H_POS_EN */
+	u32 v_pos;
+	u32 color0;
+	u32 color1;
+	unsigned int buf;	/* the bitmap buffer OFFSET points at */
+	bool on;		/* H_POS last written with the enable set */
 };
 
 struct w100_device {
@@ -1332,6 +1365,8 @@ struct w100_device {
 
 	struct drm_plane primary_plane;
 	struct drm_plane overlay_plane;
+	struct drm_plane cursor_plane;
+	struct w100_cursor cursor;
 	struct drm_crtc crtc;
 	struct drm_encoder encoder;
 	struct drm_connector connector;
@@ -2042,6 +2077,7 @@ static void w100_cursor_park(struct w100_device *w100)
 	writel(0, w100->regs + W100_REG_CURSOR1_H_POS);
 	writel(0, w100->regs + W100_REG_CURSOR2_H_POS);
 	w100_update_enable(w100);
+	w100->cursor.on = false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -4440,6 +4476,363 @@ static int w100_overlay_plane_init(struct w100_device *w100)
 
 /* ------------------------------------------------------------------ */
 /*
+ * Hardware cursor plane, cursor 1 of the W3220.
+ *
+ * The cursor is 2 bpp with two colour registers and no alpha, so the
+ * ARGB8888 image is reduced on the CPU: alpha below one half becomes the
+ * transparent code, and the opaque pixels are split into two colours.
+ * Code 11 is never written, because nothing shows what the W3220 does
+ * with it.
+ *
+ * Clipping at the left and top edge is done by shifting the image while
+ * reducing it, and at the right and bottom edge by narrowing the window,
+ * so neither the clip register nor the clip bits in OFFSET are used:
+ * which of the two the W3220 honours is not known.
+ */
+
+/*
+ * Off by default: neither the cursor fetch from the SDRAM window nor the
+ * code meanings have been seen on a W3220 panel yet, and a hardware cursor
+ * plane that shows nothing leaves userspace without a pointer.
+ */
+static bool hw_cursor;
+module_param(hw_cursor, bool, 0444);
+MODULE_PARM_DESC(hw_cursor, "Offer the W3220 hardware cursor plane (default: false)");
+
+#define W100_CURSOR_CODE_COLOR0		0x0
+#define W100_CURSOR_CODE_COLOR1		0x1
+#define W100_CURSOR_FILL_TRANSPARENT	0xaa	/* code 10 in all four pixels */
+
+static const u32 w100_cursor_plane_formats[] = {
+	DRM_FORMAT_ARGB8888,
+};
+
+static const u64 w100_cursor_plane_format_modifiers[] = {
+	DRM_FORMAT_MOD_LINEAR,
+	DRM_FORMAT_MOD_INVALID
+};
+
+/* The only place the COLOR byte order is decided, so one change fixes it. */
+static u32 w100_cursor_color(u32 rgb)
+{
+	return ((rgb >> 16) & 0xff) | (rgb & 0xff00) | ((rgb & 0xff) << 16);
+}
+
+static unsigned int w100_cursor_luma(u32 rgb)
+{
+	return (2 * ((rgb >> 16) & 0xff) + 5 * ((rgb >> 8) & 0xff) +
+		(rgb & 0xff)) >> 3;
+}
+
+static u32 w100_cursor_pixel(const struct iosys_map *map,
+			     const struct drm_framebuffer *fb,
+			     unsigned int x, unsigned int y)
+{
+	return le32_to_cpu(iosys_map_rd(map, y * fb->pitches[0] + x * 4, __le32));
+}
+
+static u32 w100_cursor_mean(const u32 sum[3], unsigned int count)
+{
+	return (sum[0] / count) << 16 | (sum[1] / count) << 8 | sum[2] / count;
+}
+
+/*
+ * Reduce @width x @height pixels of @fb, starting at (@src_x, @src_y), into
+ * @bitmap at its top-left corner. Two distinct opaque colours or fewer are
+ * kept exactly, which covers the usual black and white pointers; more are
+ * split on luma at the midpoint of the darkest and lightest, and each half
+ * shown as its mean colour.
+ */
+static void w100_cursor_reduce(const struct iosys_map *map,
+			       const struct drm_framebuffer *fb,
+			       unsigned int src_x, unsigned int src_y,
+			       unsigned int width, unsigned int height,
+			       u8 *bitmap, u32 *dark, u32 *light)
+{
+	unsigned int lmin = UINT_MAX, lmax = 0, mid, ncolors = 0;
+	unsigned int count[2] = {}, x, y, i;
+	u32 colors[3], sum[2][3] = {};
+
+	memset(bitmap, W100_CURSOR_FILL_TRANSPARENT, W100_CURSOR_BYTES);
+	*dark = 0;
+	*light = 0;
+
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			u32 px = w100_cursor_pixel(map, fb, src_x + x, src_y + y);
+			u32 rgb = px & 0xffffff;
+			unsigned int luma;
+
+			if (px >> 24 < 0x80)
+				continue;
+
+			luma = w100_cursor_luma(rgb);
+			lmin = min(lmin, luma);
+			lmax = max(lmax, luma);
+
+			for (i = 0; i < ncolors; i++)
+				if (colors[i] == rgb)
+					break;
+			if (i == ncolors && ncolors < ARRAY_SIZE(colors))
+				colors[ncolors++] = rgb;
+		}
+	}
+
+	if (!ncolors)
+		return;
+
+	if (ncolors <= 2) {
+		*dark = colors[0];
+		*light = colors[ncolors - 1];
+		if (w100_cursor_luma(*dark) > w100_cursor_luma(*light))
+			swap(*dark, *light);
+	}
+	mid = (lmin + lmax) / 2;
+
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			u32 px = w100_cursor_pixel(map, fb, src_x + x, src_y + y);
+			u32 rgb = px & 0xffffff;
+			unsigned int shift = 6 - 2 * (x % 4);
+			u8 *byte = &bitmap[y * W100_CURSOR_PITCH + x / 4];
+			unsigned int code;
+
+			if (px >> 24 < 0x80)
+				continue;
+
+			if (ncolors <= 2) {
+				code = rgb == *dark ? W100_CURSOR_CODE_COLOR0
+						    : W100_CURSOR_CODE_COLOR1;
+			} else {
+				code = w100_cursor_luma(rgb) > mid ?
+				       W100_CURSOR_CODE_COLOR1 : W100_CURSOR_CODE_COLOR0;
+				sum[code][0] += (rgb >> 16) & 0xff;
+				sum[code][1] += (rgb >> 8) & 0xff;
+				sum[code][2] += rgb & 0xff;
+				count[code]++;
+			}
+
+			*byte = (*byte & ~(0x3 << shift)) | code << shift;
+		}
+	}
+
+	if (ncolors > 2) {
+		*dark = w100_cursor_mean(sum[0], count[0]);
+		*light = count[1] ? w100_cursor_mean(sum[1], count[1]) : *dark;
+	}
+}
+
+/*
+ * Wait for the last DISP_DB_BUF_CNTL commit to latch. The stock driver
+ * spins with no bound; 50 ms is three frames at 60 Hz.
+ */
+static void w100_cursor_wait_latched(struct w100_device *w100)
+{
+	u32 val;
+
+	if (readl_poll_timeout(w100->regs + W100_REG_DISP_DB_BUF_CNTL, val,
+			       !(val & W100_DISP_DB_BUF_CNTL_UPDATE_DB_BUF_DONE),
+			       10, 50 * USEC_PER_MSEC))
+		drm_warn_once(&w100->drm, "cursor register update did not latch\n");
+}
+
+/* The stock driver's order, H_POS last because it carries the enable. */
+static void w100_cursor_show(struct w100_device *w100)
+{
+	struct w100_cursor *cursor = &w100->cursor;
+	u32 offset = W100_FB_BASE + W100_CURSOR_VRAM_OFFSET +
+		     cursor->buf * W100_CURSOR_BYTES;
+
+	w100_update_disable(w100);
+	writel(cursor->color0, w100->regs + W100_REG_CURSOR1_COLOR0);
+	writel(cursor->color1, w100->regs + W100_REG_CURSOR1_COLOR1);
+	writel(FIELD_PREP(W100_CURSOR_OFFSET, offset),
+	       w100->regs + W100_REG_CURSOR1_OFFSET);
+	writel(0, w100->regs + W100_REG_CURSOR1_CLIP);
+	writel(cursor->v_pos, w100->regs + W100_REG_CURSOR1_V_POS);
+	writel(cursor->h_pos | W100_CURSOR_H_POS_EN,
+	       w100->regs + W100_REG_CURSOR1_H_POS);
+	w100_update_enable(w100);
+	cursor->on = true;
+}
+
+static void w100_cursor_hide(struct w100_device *w100)
+{
+	struct w100_cursor *cursor = &w100->cursor;
+
+	if (!cursor->on)
+		return;
+
+	w100_update_disable(w100);
+	writel(cursor->h_pos, w100->regs + W100_REG_CURSOR1_H_POS);
+	w100_update_enable(w100);
+	cursor->on = false;
+
+	w100_cursor_wait_latched(w100);
+}
+
+static int w100_cursor_plane_helper_atomic_check(struct drm_plane *plane,
+						 struct drm_atomic_commit *state)
+{
+	struct drm_plane_state *new_plane_state = drm_atomic_get_new_plane_state(state, plane);
+	const struct drm_framebuffer *fb = new_plane_state->fb;
+	struct drm_crtc_state *new_crtc_state = NULL;
+	int ret;
+
+	if (new_plane_state->crtc)
+		new_crtc_state = drm_atomic_get_new_crtc_state(state, new_plane_state->crtc);
+
+	ret = drm_atomic_helper_check_plane_state(new_plane_state, new_crtc_state,
+						  DRM_PLANE_NO_SCALING,
+						  DRM_PLANE_NO_SCALING,
+						  true, true);
+	if (ret || !fb)
+		return ret;
+
+	/* Rejected rather than cropped, so userspace draws the pointer itself. */
+	if (fb->width > W100_CURSOR_SIZE || fb->height > W100_CURSOR_SIZE ||
+	    new_plane_state->crtc_w > W100_CURSOR_SIZE ||
+	    new_plane_state->crtc_h > W100_CURSOR_SIZE)
+		return -EINVAL;
+
+	if ((new_plane_state->src.x1 | new_plane_state->src.y1 |
+	     new_plane_state->src.x2 | new_plane_state->src.y2) & 0xffff)
+		return -EINVAL;
+
+	return 0;
+}
+
+static void w100_cursor_plane_helper_atomic_update(struct drm_plane *plane,
+						   struct drm_atomic_commit *state)
+{
+	struct w100_device *w100 = to_w100(plane->dev);
+	struct drm_plane_state *plane_state = drm_atomic_get_new_plane_state(state, plane);
+	struct drm_shadow_plane_state *shadow = to_drm_shadow_plane_state(plane_state);
+	struct w100_cursor *cursor = &w100->cursor;
+	const struct drm_rect *dst = &plane_state->dst;
+	struct drm_crtc_state *crtc_state;
+	const struct w100_hw_mode *hw;
+	u8 bitmap[W100_CURSOR_BYTES];
+	u32 dark, light;
+	unsigned int buf;
+	int idx;
+
+	if (!drm_dev_enter(&w100->drm, &idx))
+		return;
+
+	if (!plane_state->visible) {
+		w100_cursor_hide(w100);
+		goto out;
+	}
+
+	/* From the new CRTC state: on an enabling commit the chip has not been
+	 * programmed with the mode yet.
+	 */
+	crtc_state = drm_atomic_get_new_crtc_state(state, plane_state->crtc);
+	hw = w100_find_hw_mode(w100, crtc_state->mode.hdisplay, crtc_state->mode.vdisplay);
+	if (WARN_ON(!hw))
+		goto out;
+
+	w100_cursor_reduce(&shadow->data[0], plane_state->fb,
+			   plane_state->src.x1 >> 16, plane_state->src.y1 >> 16,
+			   drm_rect_width(dst), drm_rect_height(dst),
+			   bitmap, &dark, &light);
+
+	/* Until the last OFFSET write latches, the buffer about to be
+	 * overwritten may still be the one being fetched.
+	 */
+	if (cursor->on)
+		w100_cursor_wait_latched(w100);
+
+	buf = cursor->buf ^ 1;
+	memcpy_toio(w100->vram + W100_CURSOR_VRAM_OFFSET + buf * W100_CURSOR_BYTES,
+		    bitmap, sizeof(bitmap));
+
+	cursor->buf = buf;
+	cursor->color0 = w100_cursor_color(dark);
+	cursor->color1 = w100_cursor_color(light);
+	cursor->h_pos = FIELD_PREP(W100_CURSOR_POS_START, hw->left_margin + dst->x1) |
+			FIELD_PREP(W100_CURSOR_POS_END, hw->left_margin + dst->x2);
+	cursor->v_pos = FIELD_PREP(W100_CURSOR_POS_START, hw->upper_margin + dst->y1) |
+			FIELD_PREP(W100_CURSOR_POS_END, hw->upper_margin + dst->y2);
+	w100_cursor_show(w100);
+
+out:
+	drm_dev_exit(idx);
+}
+
+/*
+ * Called from w100_crtc_helper_atomic_enable() once the chip is running the
+ * mode, for the same reason as w100_overlay_replay(). The bitmap is already
+ * in VRAM.
+ */
+static void w100_cursor_replay(struct w100_device *w100)
+{
+	struct drm_plane_state *plane_state = w100->cursor_plane.state;
+
+	if (!plane_state || !plane_state->crtc || !plane_state->fb ||
+	    !plane_state->visible)
+		return;
+
+	w100_cursor_show(w100);
+}
+
+static void w100_cursor_plane_helper_atomic_disable(struct drm_plane *plane,
+						    struct drm_atomic_commit *state)
+{
+	struct w100_device *w100 = to_w100(plane->dev);
+	int idx;
+
+	if (!drm_dev_enter(&w100->drm, &idx))
+		return;
+
+	w100_cursor_hide(w100);
+
+	drm_dev_exit(idx);
+}
+
+static const struct drm_plane_helper_funcs w100_cursor_plane_helper_funcs = {
+	DRM_GEM_SHADOW_PLANE_HELPER_FUNCS,
+	.atomic_check = w100_cursor_plane_helper_atomic_check,
+	.atomic_update = w100_cursor_plane_helper_atomic_update,
+	.atomic_disable = w100_cursor_plane_helper_atomic_disable,
+};
+
+static const struct drm_plane_funcs w100_cursor_plane_funcs = {
+	.update_plane = drm_atomic_helper_update_plane,
+	.disable_plane = drm_atomic_helper_disable_plane,
+	.destroy = drm_plane_cleanup,
+	DRM_GEM_SHADOW_PLANE_FUNCS,
+};
+
+static int w100_cursor_plane_init(struct w100_device *w100)
+{
+	struct drm_device *dev = &w100->drm;
+	struct drm_plane *plane = &w100->cursor_plane;
+	int ret;
+
+	ret = drm_universal_plane_init(dev, plane, 0, &w100_cursor_plane_funcs,
+				       w100_cursor_plane_formats,
+				       ARRAY_SIZE(w100_cursor_plane_formats),
+				       w100_cursor_plane_format_modifiers,
+				       DRM_PLANE_TYPE_CURSOR, NULL);
+	if (ret)
+		return ret;
+	drm_plane_helper_add(plane, &w100_cursor_plane_helper_funcs);
+
+	/* Above the overlay by assumption: no source shows the two together. */
+	ret = drm_plane_create_zpos_immutable_property(plane, 2);
+	if (ret)
+		return ret;
+
+	dev->mode_config.cursor_width = W100_CURSOR_SIZE;
+	dev->mode_config.cursor_height = W100_CURSOR_SIZE;
+
+	return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/*
  * Vblank from the chip interrupt.
  *
  * INTB is a level output that the host samples on its rising edge, so a
@@ -4654,6 +5047,7 @@ static void w100_crtc_helper_atomic_enable(struct drm_crtc *crtc, struct drm_ato
 		w100_panel_power_up(w100);
 	w100_apply_mode(w100, hw);
 	w100_overlay_replay(w100, hw);
+	w100_cursor_replay(w100);
 
 	/*
 	 * Backlight last, once the panel rails are up and the chip is
@@ -4779,6 +5173,7 @@ static int w100_pipe_init(struct w100_device *w100)
 {
 	struct drm_device *dev = &w100->drm;
 	struct drm_plane *primary_plane = &w100->primary_plane;
+	struct drm_plane *cursor_plane = NULL;
 	struct drm_crtc *crtc = &w100->crtc;
 	struct drm_encoder *encoder = &w100->encoder;
 	struct drm_connector *connector = &w100->connector;
@@ -4812,7 +5207,20 @@ static int w100_pipe_init(struct w100_device *w100)
 	if (ret)
 		return ret;
 
-	ret = drm_crtc_init_with_planes(dev, crtc, primary_plane, NULL,
+	if (!w100->info->has_cursor || !hw_cursor) {
+		/* No cursor plane. */
+	} else if (w100->vram_size >= W100_CURSOR_VRAM_OFFSET + W100_CURSOR_VRAM_SIZE) {
+		ret = w100_cursor_plane_init(w100);
+		if (ret)
+			return ret;
+		cursor_plane = &w100->cursor_plane;
+	} else {
+		drm_info(dev, "video memory window is %zu bytes, %u needed for the cursor plane -- cursor disabled\n",
+			 w100->vram_size,
+			 W100_CURSOR_VRAM_OFFSET + W100_CURSOR_VRAM_SIZE);
+	}
+
+	ret = drm_crtc_init_with_planes(dev, crtc, primary_plane, cursor_plane,
 					 &w100_crtc_funcs, NULL);
 	if (ret)
 		return ret;
