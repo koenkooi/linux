@@ -28,7 +28,9 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/sched/signal.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/spi/spi.h>
 #include <linux/uaccess.h>
 
@@ -37,10 +39,14 @@
 #define AT77C104_CMD_REG	GENMASK(5, 2)
 #define AT77C104_DATA_MASK	GENMASK(6, 0)
 
+#define AT77C104_REG_STATUS	0
 #define AT77C104_REG_MODE	1
 #define AT77C104_REG_HEATER	3
 
 #define AT77C104_MODE_ACQUIRE	0x44
+#define AT77C104_HEATER_ON	0x50
+#define AT77C104_MAX_BURST	3
+#define AT77C104_FRAME_TRIES	3
 
 #define AT77C104_FRAME_WORDS	233
 #define AT77C104_FRAME_BYTES	(AT77C104_FRAME_WORDS * 4)
@@ -55,10 +61,13 @@
 #define AT77C104_CTRL_HZ	99237
 #define AT77C104_FRAME_HZ	13000000
 
-/* Settling times the vendor driver waits after each control byte. */
-#define AT77C104_CMD_DELAY_US	100
-#define AT77C104_DATA_DELAY_US	170
-#define AT77C104_READ_DELAY_US	210
+/*
+ * Fixed waits of the Windows Mobile 2003 SE driver after a command byte
+ * and after a data byte; the Windows Mobile 5 driver polls the receive
+ * FIFO instead and has no fixed wait.
+ */
+#define AT77C104_CMD_DELAY_US	92
+#define AT77C104_DATA_DELAY_US	138
 #define AT77C104_RESET_US	20
 
 /*
@@ -82,10 +91,12 @@ struct at77c104 {
 	int id;
 	char name[24];
 	u8 dbg_reg;
+	u8 dbg_len;
+	bool heater;
 	u32 frames;
 	u32 bad_headers;
 	u32 *frame_buf;
-	u8 xfer_buf[2] __aligned(ARCH_DMA_MINALIGN);
+	u8 xfer_buf[1 + AT77C104_MAX_BURST] __aligned(ARCH_DMA_MINALIGN);
 };
 
 static void at77c104_reset(struct at77c104 *fc)
@@ -122,6 +133,9 @@ static int at77c104_write_reg(struct at77c104 *fc, u8 reg, u8 val)
 		},
 	};
 
+	if (reg == AT77C104_REG_STATUS)
+		return -EPERM;
+
 	fc->xfer_buf[0] = AT77C104_CMD_START |
 			  FIELD_PREP(AT77C104_CMD_REG, reg);
 	fc->xfer_buf[1] = val & AT77C104_DATA_MASK;
@@ -129,40 +143,47 @@ static int at77c104_write_reg(struct at77c104 *fc, u8 reg, u8 val)
 	return spi_sync_transfer(fc->ctrl, xfers, ARRAY_SIZE(xfers));
 }
 
-static int at77c104_read_reg(struct at77c104 *fc, u8 reg, u8 *val)
+/* Reads 1 to 3 bytes: the command byte is followed by that many dummy bytes. */
+static int at77c104_read_regs(struct at77c104 *fc, u8 reg, u8 *val,
+			      unsigned int len)
 {
-	struct spi_transfer xfers[] = {
-		{
-			.tx_buf = &fc->xfer_buf[0],
-			.len = 1,
-			.speed_hz = AT77C104_CTRL_HZ,
-			.bits_per_word = 8,
-			.delay = {
-				.value = AT77C104_CMD_DELAY_US,
-				.unit = SPI_DELAY_UNIT_USECS,
-			},
-		}, {
-			.rx_buf = &fc->xfer_buf[1],
-			.len = 1,
-			.speed_hz = AT77C104_CTRL_HZ,
-			.bits_per_word = 8,
-			.delay = {
-				.value = AT77C104_READ_DELAY_US,
-				.unit = SPI_DELAY_UNIT_USECS,
-			},
-		},
-	};
+	struct spi_transfer xfers[1 + AT77C104_MAX_BURST] = { };
+	unsigned int i;
 	int ret;
+
+	if (!len || len > AT77C104_MAX_BURST)
+		return -EINVAL;
 
 	fc->xfer_buf[0] = AT77C104_CMD_START | AT77C104_CMD_READ |
 			  FIELD_PREP(AT77C104_CMD_REG, reg);
 
-	ret = spi_sync_transfer(fc->ctrl, xfers, ARRAY_SIZE(xfers));
+	xfers[0].tx_buf = &fc->xfer_buf[0];
+	xfers[0].len = 1;
+	xfers[0].speed_hz = AT77C104_CTRL_HZ;
+	xfers[0].bits_per_word = 8;
+	xfers[0].delay.value = AT77C104_CMD_DELAY_US;
+	xfers[0].delay.unit = SPI_DELAY_UNIT_USECS;
+
+	for (i = 1; i <= len; i++) {
+		xfers[i].rx_buf = &fc->xfer_buf[i];
+		xfers[i].len = 1;
+		xfers[i].speed_hz = AT77C104_CTRL_HZ;
+		xfers[i].bits_per_word = 8;
+		xfers[i].delay.value = AT77C104_DATA_DELAY_US;
+		xfers[i].delay.unit = SPI_DELAY_UNIT_USECS;
+	}
+
+	ret = spi_sync_transfer(fc->ctrl, xfers, len + 1);
 	if (ret)
 		return ret;
 
-	*val = fc->xfer_buf[1];
+	memcpy(val, &fc->xfer_buf[1], len);
 	return 0;
+}
+
+static int at77c104_read_reg(struct at77c104 *fc, u8 reg, u8 *val)
+{
+	return at77c104_read_regs(fc, reg, val, 1);
 }
 
 static int at77c104_flush(struct at77c104 *fc)
@@ -197,13 +218,29 @@ static int at77c104_read_frame(struct at77c104 *fc, u32 *buf)
 		return ret;
 
 	fc->frames++;
-	if (FIELD_GET(AT77C104_HEADER_MASK, buf[0]) != AT77C104_HEADER_SYNC)
+	if (FIELD_GET(AT77C104_HEADER_MASK, buf[0]) != AT77C104_HEADER_SYNC) {
 		fc->bad_headers++;
+		return -EIO;
+	}
 
 	/* User space gets the words little-endian whatever the CPU order. */
 	cpu_to_le32_array(buf, AT77C104_FRAME_WORDS);
 
 	return 0;
+}
+
+static int at77c104_read_frame_retry(struct at77c104 *fc, u32 *buf)
+{
+	unsigned int i;
+	int ret = -EIO;
+
+	for (i = 0; i < AT77C104_FRAME_TRIES; i++) {
+		ret = at77c104_read_frame(fc, buf);
+		if (ret != -EIO)
+			break;
+	}
+
+	return ret;
 }
 
 static int at77c104_power_on(struct at77c104 *fc)
@@ -212,6 +249,7 @@ static int at77c104_power_on(struct at77c104 *fc)
 	u8 mode;
 	int ret;
 
+	fc->heater = false;
 	at77c104_reset(fc);
 
 	ret = at77c104_write_reg(fc, AT77C104_REG_MODE, AT77C104_MODE_ACQUIRE);
@@ -229,8 +267,12 @@ static int at77c104_power_on(struct at77c104 *fc)
 	if (ret)
 		return ret;
 
-	/* The vendor driver drops the first frame after the mode write. */
-	ret = at77c104_read_frame(fc, fc->frame_buf);
+	/*
+	 * The vendor driver drops the first frame after the mode write. The
+	 * sensor has no ID register, so a frame header is the only proof that
+	 * it answers.
+	 */
+	ret = at77c104_read_frame_retry(fc, fc->frame_buf);
 	if (ret)
 		return ret;
 
@@ -243,6 +285,7 @@ static void at77c104_power_off(struct at77c104 *fc)
 	int ret;
 
 	fc->powered = false;
+	fc->heater = false;
 
 	/* Never leave the heater on: user space may have set it through debugfs. */
 	ret = at77c104_write_reg(fc, AT77C104_REG_HEATER, 0);
@@ -307,8 +350,8 @@ static ssize_t at77c104_read(struct file *file, char __user *ubuf,
 		if (done && signal_pending(current))
 			break;
 
-		ret = at77c104_read_frame(fc, fc->frame_buf +
-					  done * AT77C104_FRAME_WORDS);
+		ret = at77c104_read_frame_retry(fc, fc->frame_buf +
+						done * AT77C104_FRAME_WORDS);
 		if (ret)
 			break;
 		done++;
@@ -350,6 +393,62 @@ static int at77c104_dbg_reg_get(void *data, u64 *val)
 	return ret;
 }
 
+static int at77c104_dbg_burst_show(struct seq_file *m, void *unused)
+{
+	struct at77c104 *fc = m->private;
+	u8 v[AT77C104_MAX_BURST];
+	unsigned int len, i;
+	int ret;
+
+	mutex_lock(&fc->lock);
+	len = clamp_t(unsigned int, fc->dbg_len, 1, AT77C104_MAX_BURST);
+	if (fc->powered)
+		ret = at77c104_read_regs(fc, fc->dbg_reg & 0xf, v, len);
+	else
+		ret = -ENODEV;
+	mutex_unlock(&fc->lock);
+
+	if (ret)
+		return ret;
+
+	for (i = 0; i < len; i++)
+		seq_printf(m, "%02x%c", v[i], i == len - 1 ? '\n' : ' ');
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(at77c104_dbg_burst);
+
+static int at77c104_dbg_heater_get(void *data, u64 *val)
+{
+	struct at77c104 *fc = data;
+
+	mutex_lock(&fc->lock);
+	*val = fc->heater;
+	mutex_unlock(&fc->lock);
+	return 0;
+}
+
+static int at77c104_dbg_heater_set(void *data, u64 val)
+{
+	struct at77c104 *fc = data;
+	int ret;
+
+	mutex_lock(&fc->lock);
+	if (fc->powered) {
+		ret = at77c104_write_reg(fc, AT77C104_REG_HEATER,
+					 val ? AT77C104_HEATER_ON : 0);
+		if (!ret)
+			fc->heater = !!val;
+	} else {
+		ret = -ENODEV;
+	}
+	mutex_unlock(&fc->lock);
+
+	return ret;
+}
+
+DEFINE_DEBUGFS_ATTRIBUTE(at77c104_dbg_heater_fops, at77c104_dbg_heater_get,
+			 at77c104_dbg_heater_set, "%llu\n");
+
 static int at77c104_dbg_reg_set(void *data, u64 val)
 {
 	struct at77c104 *fc = data;
@@ -377,6 +476,11 @@ static void at77c104_debugfs_init(struct at77c104 *fc)
 	debugfs_create_x8("reg_addr", 0600, fc->debugfs, &fc->dbg_reg);
 	debugfs_create_file_unsafe("reg_val", 0600, fc->debugfs, fc,
 				   &at77c104_dbg_reg_fops);
+	debugfs_create_u8("reg_len", 0600, fc->debugfs, &fc->dbg_len);
+	debugfs_create_file("reg_burst", 0400, fc->debugfs, fc,
+			    &at77c104_dbg_burst_fops);
+	debugfs_create_file_unsafe("heater", 0600, fc->debugfs, fc,
+				   &at77c104_dbg_heater_fops);
 	debugfs_create_u32("frames", 0400, fc->debugfs, &fc->frames);
 	debugfs_create_u32("bad_headers", 0400, fc->debugfs, &fc->bad_headers);
 }
@@ -396,7 +500,6 @@ static int at77c104_probe(struct spi_device *spi)
 	struct at77c104 *fc;
 	u8 pixel_cs;
 	bool locked;
-	u8 mode;
 	int ret;
 
 	fc = devm_kzalloc(dev, sizeof(*fc), GFP_KERNEL);
@@ -440,14 +543,15 @@ static int at77c104_probe(struct spi_device *spi)
 		return dev_err_probe(dev, PTR_ERR(fc->reset),
 				     "failed to get the reset GPIO\n");
 
+	fc->dbg_len = 1;
+
 	mutex_lock(&fc->lock);
-	at77c104_reset(fc);
-	ret = at77c104_read_reg(fc, AT77C104_REG_MODE, &mode);
+	ret = at77c104_power_on(fc);
+	if (!ret)
+		at77c104_power_off(fc);
 	mutex_unlock(&fc->lock);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to read the mode register\n");
-
-	dev_info(dev, "mode register reads 0x%02x after reset\n", mode);
+		return dev_err_probe(dev, ret, "no frame header from the sensor\n");
 
 	fc->id = ida_alloc(&at77c104_ida, GFP_KERNEL);
 	if (fc->id < 0)
