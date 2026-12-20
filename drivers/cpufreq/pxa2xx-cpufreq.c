@@ -143,7 +143,8 @@ static int pxa_cpufreq_change_voltage(const struct pxa_freqs *pxa_freq)
 
 	ret = regulator_set_voltage(vcc_core, vmin, vmax);
 	if (ret)
-		pr_err("Failed to set vcc_core in [%dmV..%dmV]\n", vmin, vmax);
+		pr_err("Failed to set vcc_core to %d..%d uV: %d\n",
+		       vmin, vmax, ret);
 	return ret;
 }
 
@@ -214,25 +215,29 @@ static bool pxa_enter_run_mode_398(unsigned int khz)
 	       khz == PXA255_RUN398_KHZ && !pxa255_clk_enter_run_mode_398();
 }
 
+/*
+ * The voltage goes up before the clock and down after it, and only once the
+ * clock is confirmed at the new rate. Any failure leaves the core at the
+ * higher of the two voltages and never raises the clock above what the
+ * supply has been set for.
+ */
 static int pxa_set_target(struct cpufreq_policy *policy, unsigned int idx)
 {
 	struct cpufreq_frequency_table *pxa_freqs_table;
-	const struct pxa_freqs *pxa_freq_settings;
+	const struct pxa_freqs *pxa_freq_settings, *new;
 	struct pxa_cpufreq_data *data = cpufreq_get_driver_data();
-	unsigned int new_freq_cpu;
-	int ret = 0;
+	unsigned int old_khz = policy->cur, got_khz;
+	int ret;
 
-	/* Get the current policy */
 	find_freq_tables(&pxa_freqs_table, &pxa_freq_settings);
-
-	new_freq_cpu = pxa_freq_settings[idx].khz;
+	new = &pxa_freq_settings[idx];
 
 	if (freq_debug)
 		pr_debug("Changing CPU frequency from %d Mhz to %d Mhz\n",
-			 policy->cur / 1000,  new_freq_cpu / 1000);
+			 old_khz / 1000, new->khz / 1000);
 
-	if (vcc_core && new_freq_cpu > policy->cur) {
-		ret = pxa_cpufreq_change_voltage(&pxa_freq_settings[idx]);
+	if (vcc_core && new->khz > old_khz) {
+		ret = pxa_cpufreq_change_voltage(new);
 		if (ret)
 			return ret;
 	}
@@ -243,20 +248,25 @@ static int pxa_set_target(struct cpufreq_policy *policy, unsigned int idx)
 	 * exactly 398131 kHz would land on the 298.6 MHz row below 398131.2.
 	 * Ask for the end of the kHz instead.
 	 */
-	if (!pxa_enter_run_mode_398(new_freq_cpu))
-		clk_set_rate(data->clk_core, new_freq_cpu * 1000 + 999);
+	if (!pxa_enter_run_mode_398(new->khz)) {
+		ret = clk_set_rate(data->clk_core, new->khz * 1000 + 999);
+		if (ret) {
+			pr_err("Failed to set the core clock to %u kHz: %d\n",
+			       new->khz, ret);
+			return ret;
+		}
+	}
 
-	/*
-	 * Even if voltage setting fails, we don't report it, as the frequency
-	 * change succeeded. The voltage reduction is not a critical failure,
-	 * only power savings will suffer from this.
-	 *
-	 * Note: if the voltage change fails, and a return value is returned, a
-	 * bug is triggered (seems a deadlock). Should anybody find out where,
-	 * the "return 0" should become a "return ret".
-	 */
-	if (vcc_core && new_freq_cpu < policy->cur)
-		ret = pxa_cpufreq_change_voltage(&pxa_freq_settings[idx]);
+	got_khz = pxa_cpufreq_get(policy->cpu);
+	if (got_khz != new->khz) {
+		pr_err("core clock at %u kHz after asking for %u kHz\n",
+		       got_khz, new->khz);
+		return -EIO;
+	}
+
+	if (vcc_core && new->khz < old_khz &&
+	    pxa_cpufreq_change_voltage(new))
+		pr_warn("vcc_core left at the %u kHz level\n", old_khz);
 
 	return 0;
 }
