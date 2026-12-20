@@ -115,11 +115,24 @@ properties:
     type: boolean
     description:
       The board leaves no GPIO line of the chip to float. Every line that
-      is not a GPIO hog is a GPIO output driven low from probe onwards,
-      instead of an input as after reset; consumers and hogs then set the
-      lines they use. Boards that wire unused lines to nothing, or that
-      need a supply enable held off until its consumer claims it, set
-      this.
+      is not a GPIO hog is a GPIO output driven low from probe onwards, or
+      high if listed in htc,gpio-default-high-lines, instead of an input
+      as after reset; consumers and hogs then set the lines they use.
+      Boards that wire unused lines to nothing, or that need a supply
+      enable held off until its consumer claims it, set this.
+
+  htc,gpio-default-high-lines:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 1
+    maxItems: 64
+    items:
+      maximum: 63
+    description:
+      Offsets of the lines that htc,gpio-default-output-low drives high
+      instead of low. Unlike a GPIO hog, such a line stays free for a
+      consumer to request, so an active-low enable, for example the
+      shutdown control of a transceiver, can be held off from probe until
+      its driver takes the line.
 
   led-controller:
     $ref: /schemas/leds/htc,asic3-leds.yaml
@@ -166,6 +179,8 @@ required:
 dependentRequired:
   interrupts: [interrupt-names]
   interrupt-names: [interrupts]
+  htc,gpio-default-high-lines:
+    - htc,gpio-default-output-low
 
 allOf:
   - if:
@@ -245,6 +260,7 @@ examples:
         gpio-controller;
         #gpio-cells = <2>;
         htc,gpio-default-output-low;
+        htc,gpio-default-high-lines = <16>;
 
         rs232-on-hog {
             gpio-hog;
