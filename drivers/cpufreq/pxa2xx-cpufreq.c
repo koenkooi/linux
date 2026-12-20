@@ -29,6 +29,7 @@
 #include <linux/io.h>
 #include <linux/cpu.h>
 #include <linux/of.h>
+#include <linux/platform_device.h>
 #include <linux/pm_opp.h>
 
 #ifdef DEBUG
@@ -158,20 +159,36 @@ static int pxa_cpufreq_change_voltage(const struct pxa_freqs *pxa_freq)
 	return ret;
 }
 
-static void pxa_cpufreq_init_voltages(void)
+/*
+ * A supply that is described but not registered yet defers the probe instead
+ * of being treated as absent, which would drop every row that needs it.
+ */
+static int pxa_cpufreq_init_voltages(void)
 {
+	struct device *cpu_dev = get_cpu_device(0);
+	struct regulator *reg = ERR_PTR(-ENODEV);
+
 	/*
 	 * regulator_get() succeeds against the always-present dummy
-	 * regulator when no real "vcc_core" supply is registered, so use
-	 * the optional variant to tell a genuine miss from the dummy.
+	 * regulator when no real supply is registered, so use the optional
+	 * variant to tell a genuine miss from the dummy.
 	 */
-	vcc_core = regulator_get_optional(NULL, "vcc_core");
-	if (IS_ERR(vcc_core)) {
+	if (cpu_dev)
+		reg = regulator_get_optional(cpu_dev, "cpu");
+	if (PTR_ERR(reg) == -ENODEV)
+		reg = regulator_get_optional(NULL, "vcc_core");
+
+	vcc_core = NULL;
+	if (PTR_ERR(reg) == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+
+	if (IS_ERR(reg)) {
 		pr_info("Didn't find vcc_core regulator\n");
-		vcc_core = NULL;
 	} else {
 		pr_info("Found vcc_core regulator\n");
+		vcc_core = reg;
 	}
+	return 0;
 }
 
 static void find_freq_tables(struct cpufreq_frequency_table **freq_table,
@@ -205,7 +222,7 @@ static struct device *pxa27x_opp_dev;
  * Returns false when the cpu node has no table or it leaves nothing usable,
  * which keeps the legacy table and the 416 MHz default in charge.
  */
-static bool __init pxa27x_apply_opp_table(void)
+static bool pxa27x_apply_opp_table(void)
 {
 	struct device *dev = get_cpu_device(0);
 	unsigned int i, n = 0;
@@ -269,7 +286,7 @@ static bool __init pxa27x_apply_opp_table(void)
  * only ever caps the set of rows; it cannot bring back a row the OPP table
  * or the voltage rules removed.
  */
-static unsigned int __init pxa27x_setup_freqs(void)
+static unsigned int pxa27x_setup_freqs(void)
 {
 	unsigned int i, cap = pxa27x_maxfreq ? pxa27x_maxfreq * 1000 : UINT_MAX;
 
@@ -383,7 +400,7 @@ static int pxa_cpufreq_init(struct cpufreq_policy *policy)
 	return 0;
 }
 
-static void __init pxa_cpufreq_setup_tables(void)
+static void pxa_cpufreq_setup_tables(void)
 {
 	unsigned int i, n = 0, cap;
 
@@ -408,7 +425,6 @@ static void __init pxa_cpufreq_setup_tables(void)
 		return;
 
 	/* vcc_core decides which table entries the board can use */
-	pxa_cpufreq_init_voltages();
 	cap = pxa27x_setup_freqs();
 
 	/* Generate the pxa27x cpufreq_frequency_table struct */
@@ -443,27 +459,77 @@ static void pxa_cpufreq_release(void)
 	vcc_core = NULL;
 }
 
-static int __init pxa_cpu_init(void)
+/*
+ * The tables are built in place from vcc_core and the OPP table, so they are
+ * set up once: the supply lookup comes before anything that changes state,
+ * and the device cannot be unbound and probed again.
+ */
+static int pxa_cpufreq_probe(struct platform_device *pdev)
 {
-	int ret = -ENODEV;
+	int ret;
+
+	if (cpu_is_pxa27x()) {
+		ret = pxa_cpufreq_init_voltages();
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "waiting for vcc_core\n");
+	}
 
 	pxa_cpufreq_data.clk_core = clk_get_sys(NULL, "core");
-	if (IS_ERR(pxa_cpufreq_data.clk_core))
+	if (IS_ERR(pxa_cpufreq_data.clk_core)) {
+		pxa_cpufreq_release();
 		return PTR_ERR(pxa_cpufreq_data.clk_core);
-
-	if (cpu_is_pxa25x() || cpu_is_pxa27x()) {
-		pxa_cpufreq_setup_tables();
-		ret = cpufreq_register_driver(&pxa_cpufreq_driver);
-		if (ret)
-			pxa_cpufreq_release();
 	}
+
+	pxa_cpufreq_setup_tables();
+	ret = cpufreq_register_driver(&pxa_cpufreq_driver);
+	if (ret)
+		pxa_cpufreq_release();
 	return ret;
+}
+
+static void pxa_cpufreq_remove(struct platform_device *pdev)
+{
+	cpufreq_unregister_driver(&pxa_cpufreq_driver);
+	pxa_cpufreq_release();
+}
+
+static struct platform_driver pxa_cpufreq_platdrv = {
+	.driver = {
+		.name = "pxa2xx-cpufreq",
+		.suppress_bind_attrs = true,
+	},
+	.probe = pxa_cpufreq_probe,
+	.remove = pxa_cpufreq_remove,
+};
+
+static struct platform_device *pxa_cpufreq_pdev;
+
+static int __init pxa_cpu_init(void)
+{
+	int ret;
+
+	if (!cpu_is_pxa25x() && !cpu_is_pxa27x())
+		return -ENODEV;
+
+	ret = platform_driver_register(&pxa_cpufreq_platdrv);
+	if (ret)
+		return ret;
+
+	pxa_cpufreq_pdev = platform_device_register_simple("pxa2xx-cpufreq",
+							   PLATFORM_DEVID_NONE,
+							   NULL, 0);
+	if (IS_ERR(pxa_cpufreq_pdev)) {
+		platform_driver_unregister(&pxa_cpufreq_platdrv);
+		return PTR_ERR(pxa_cpufreq_pdev);
+	}
+	return 0;
 }
 
 static void __exit pxa_cpu_exit(void)
 {
-	cpufreq_unregister_driver(&pxa_cpufreq_driver);
-	pxa_cpufreq_release();
+	platform_device_unregister(pxa_cpufreq_pdev);
+	platform_driver_unregister(&pxa_cpufreq_platdrv);
 }
 
 
