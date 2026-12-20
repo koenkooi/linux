@@ -10,6 +10,7 @@
 #include <linux/errno.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/string.h>
 #include <linux/slab.h>
 #include <linux/io.h>
@@ -91,7 +92,13 @@ static const struct mtd_ooblayout_ops nand_ooblayout_docg3_ops = {
 
 static inline u8 doc_readb(struct docg3 *docg3, u16 reg)
 {
-	u8 val = readb(docg3->cascade->base + reg);
+	void __iomem *base = docg3->cascade->base;
+	u8 val;
+
+	if (docg3->cascade->io16)
+		val = readw(base + (reg & ~1)) >> (8 * (reg & 1));
+	else
+		val = readb(base + reg);
 
 	trace_docg3_io(0, 8, reg, (int)val);
 	return val;
@@ -107,7 +114,15 @@ static inline u16 doc_readw(struct docg3 *docg3, u16 reg)
 
 static inline void doc_writeb(struct docg3 *docg3, u8 val, u16 reg)
 {
-	writeb(val, docg3->cascade->base + reg);
+	/*
+	 * Every byte register the driver writes sits at an even offset, so a
+	 * 16-bit write carries the value on the low byte lane, as the 8-bit
+	 * registers expect.
+	 */
+	if (docg3->cascade->io16)
+		writew(val, docg3->cascade->base + reg);
+	else
+		writeb(val, docg3->cascade->base + reg);
 	trace_docg3_io(1, 8, reg, val);
 }
 
@@ -1974,6 +1989,7 @@ static int __init docg3_probe(struct platform_device *pdev)
 	void __iomem *base;
 	int ret, floor;
 	struct docg3_cascade *cascade;
+	u32 width;
 
 	base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base))
@@ -1984,6 +2000,8 @@ static int __init docg3_probe(struct platform_device *pdev)
 	if (!cascade)
 		return ret;
 	cascade->base = base;
+	cascade->io16 = !device_property_read_u32(dev, "reg-io-width", &width) &&
+			width == 2;
 	mutex_init(&cascade->lock);
 	cascade->bch = bch_init(DOC_ECC_BCH_M, DOC_ECC_BCH_T,
 				DOC_ECC_BCH_PRIMPOLY, false);

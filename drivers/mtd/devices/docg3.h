@@ -260,12 +260,14 @@
  * @base: IO space to access all chips in the cascade
  * @bch: the BCH correcting control structure
  * @lock: lock to protect docg3 IO space from concurrent accesses
+ * @io16: every access to the IO space is 16 bits wide
  */
 struct docg3_cascade {
 	struct mtd_info *floors[DOC_MAX_NBFLOORS];
 	void __iomem *base;
 	struct bch_control *bch;
 	struct mutex lock;
+	bool io16;
 };
 
 /**
