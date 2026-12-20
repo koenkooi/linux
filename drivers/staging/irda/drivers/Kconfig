@@ -143,6 +143,15 @@ config ACT200L_DONGLE
 
 comment "FIR device drivers"
 
+config SA1100_FIR
+	tristate "SA1100 Internal IR"
+	depends on ARCH_SA1100 && IRDA && DMA_SA11X0 && OF
+	help
+	  Say Y or M here if you want to build support for the SA-1100
+	  serial port 2 infrared modes, SIR through the UART and FIR
+	  through the HSSP. The board's devicetree describes the port
+	  and the transceiver shutdown line.
+
 config PXA_FICP
 	tristate "Intel PXA2xx Internal FICP"
 	depends on ARCH_PXA && IRDA && OF
