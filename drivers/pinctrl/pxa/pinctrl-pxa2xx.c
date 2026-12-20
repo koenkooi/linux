@@ -180,6 +180,12 @@ static const struct pinmux_ops pxa2xx_pinmux_ops = {
 	.gpio_set_direction = pxa2xx_pmx_gpio_set_direction,
 };
 
+static unsigned int pxa2xx_pad_af(struct pxa_pinctrl *pctl, unsigned int pin)
+{
+	return (readl_relaxed(pctl->base_gafr[pin / 16]) >> ((pin % 16) << 1)) &
+	       0x3;
+}
+
 static int pxa2xx_pconf_group_get(struct pinctrl_dev *pctldev,
 				  unsigned group,
 				  unsigned long *config)
@@ -195,6 +201,15 @@ static int pxa2xx_pconf_group_get(struct pinctrl_dev *pctldev,
 		if (!(pctl->keep_level[pin / 32] & BIT(pin % 32)))
 			return -EINVAL;
 		*config = pinconf_to_config_packed(PIN_CONFIG_PERSIST_STATE, 1);
+		return 0;
+	}
+
+	if (pinconf_to_config_param(*config) == PIN_CONFIG_LEVEL) {
+		if (!pctl->base_gplr[pin / 32] ||
+		    !(readl_relaxed(pctl->base_gpdr[pin / 32]) & BIT(pin % 32)))
+			return -EINVAL;
+		val = readl_relaxed(pctl->base_gplr[pin / 32]) & BIT(pin % 32);
+		*config = pinconf_to_config_packed(PIN_CONFIG_LEVEL, !!val);
 		return 0;
 	}
 
@@ -218,7 +233,7 @@ static int pxa2xx_pconf_group_set(struct pinctrl_dev *pctldev,
 	unsigned int pin = g->pins[0];
 	unsigned long flags;
 	void __iomem *pgsr = pctl->base_pgsr[pin / 32];
-	int i, is_set = -1, keep = -1;
+	int i, is_set = -1, keep = -1, level = -1;
 	u32 val;
 
 	for (i = 0; i < num_configs; i++) {
@@ -228,6 +243,9 @@ static int pxa2xx_pconf_group_set(struct pinctrl_dev *pctldev,
 			break;
 		case PIN_CONFIG_PERSIST_STATE:
 			keep = !!pinconf_to_config_argument(configs[i]);
+			break;
+		case PIN_CONFIG_LEVEL:
+			level = !!pinconf_to_config_argument(configs[i]);
 			break;
 		default:
 			return -EINVAL;
@@ -241,10 +259,33 @@ static int pxa2xx_pconf_group_set(struct pinctrl_dev *pctldev,
 		return -EINVAL;
 	}
 
-	dev_dbg(pctl->dev, "set sleep gpio state(pin=%d) level %d keep %d\n",
-		pin, is_set, keep);
+	if (level >= 0 && !pctl->base_gpsr[pin / 32]) {
+		dev_err(pctl->dev,
+			"no GPIO set/clear register, cannot drive P%u\n", pin);
+		return -EINVAL;
+	}
+
+	/*
+	 * Driving the level of a pad given to a peripheral would change the
+	 * direction the peripheral needs.
+	 */
+	if (level >= 0 && pxa2xx_pad_af(pctl, pin)) {
+		dev_err(pctl->dev, "P%u is not a GPIO, cannot drive it\n", pin);
+		return -EINVAL;
+	}
+
+	dev_dbg(pctl->dev,
+		"set gpio state(pin=%d) level %d sleep level %d keep %d\n",
+		pin, level, is_set, keep);
 
 	spin_lock_irqsave(&pctl->lock, flags);
+	if (level >= 0) {
+		/* Latch the level first so the pad never drives the old one. */
+		writel_relaxed(BIT(pin % 32), level ? pctl->base_gpsr[pin / 32] :
+				pctl->base_gpcr[pin / 32]);
+		val = readl_relaxed(pctl->base_gpdr[pin / 32]);
+		writel_relaxed(val | BIT(pin % 32), pctl->base_gpdr[pin / 32]);
+	}
 	if (is_set >= 0) {
 		pctl->keep_level[pin / 32] &= ~BIT(pin % 32);
 		val = readl_relaxed(pgsr);
@@ -436,6 +477,47 @@ static int pxa2xx_map_gplr(struct platform_device *pdev,
 	return 0;
 }
 
+/*
+ * The GPIO pin output set and clear registers sit in the GPIO controller's
+ * register block too. They are optional: without them no pad can be given
+ * a level.
+ */
+static int pxa2xx_map_gpscr(struct platform_device *pdev,
+			    struct pxa_pinctrl *pctl)
+{
+	struct resource *res;
+	void __iomem *base;
+	int i;
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 6);
+	if (!res)
+		return 0;
+	if (resource_size(res) < 0x18)
+		return -EINVAL;
+	base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
+	if (!base)
+		return -ENOMEM;
+	for (i = 0; i < min(pctl->nbanks, 3U); i++) {
+		pctl->base_gpsr[i] = base + 4 * i;
+		pctl->base_gpcr[i] = base + 0xc + 4 * i;
+	}
+
+	if (pctl->nbanks < 4)
+		return 0;
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 7);
+	if (!res)
+		return 0;
+	if (resource_size(res) < 0x10)
+		return -EINVAL;
+	base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
+	if (!base)
+		return -ENOMEM;
+	pctl->base_gpsr[3] = base;
+	pctl->base_gpcr[3] = base + 0xc;
+
+	return 0;
+}
+
 int pxa2xx_pinctrl_init(struct platform_device *pdev,
 			const struct pxa_desc_pin *ppins, int npins,
 			void __iomem *base_gafr[], void __iomem *base_gpdr[],
@@ -476,6 +558,10 @@ int pxa2xx_pinctrl_init(struct platform_device *pdev,
 	pctl->nbanks = roundup(maxpin, 32) / 32;
 
 	ret = pxa2xx_map_gplr(pdev, pctl);
+	if (ret)
+		return ret;
+
+	ret = pxa2xx_map_gpscr(pdev, pctl);
 	if (ret)
 		return ret;
 

@@ -58,6 +58,8 @@ struct pxa_pinctrl {
 	void __iomem			**base_gpdr;
 	void __iomem			**base_pgsr;
 	void __iomem			*base_gplr[4];
+	void __iomem			*base_gpsr[4];
+	void __iomem			*base_gpcr[4];
 	u32				keep_level[4];
 	unsigned int			nbanks;
 	struct device			*dev;
