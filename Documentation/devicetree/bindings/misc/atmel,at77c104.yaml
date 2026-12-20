@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/misc/atmel,at77c104.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Atmel AT77C104 FingerChip swipe fingerprint sensor
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description: |
+  Thermal swipe fingerprint sensor with a pixel array of 8 rows by 232
+  columns at 4 bits per pixel. It has two SPI slave interfaces on the same
+  clock and data lines, each with its own chip select: a slow interface
+  carrying single-byte commands for the control registers, and a fast
+  interface that clocks out one frame as 32-bit words, a header word
+  followed by one word per column.
+
+allOf:
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+properties:
+  compatible:
+    const: atmel,at77c104
+
+  reg:
+    items:
+      - description: Chip select of the control register interface
+      - description: Chip select of the pixel readout interface
+
+  spi-cpha: true
+
+  spi-cpol: true
+
+  reset-gpios:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - spi-cpha
+  - spi-cpol
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        fingerprint@0 {
+            compatible = "atmel,at77c104";
+            reg = <0>, <1>;
+            spi-max-frequency = <13000000>;
+            spi-cpha;
+            spi-cpol;
+            reset-gpios = <&gpio 85 GPIO_ACTIVE_HIGH>;
+        };
+    };
