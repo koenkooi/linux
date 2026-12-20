@@ -6,6 +6,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -13,6 +14,7 @@
 #include <linux/math.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
@@ -20,6 +22,7 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/workqueue.h>
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
@@ -161,6 +164,17 @@
  * whose only console is the panel is unrecoverable. The first enable
  * therefore polls the raw ``LCSR_SOF`` status for a few frames, and if the
  * bit never sets, vblank falls back to a timer at the mode's refresh rate.
+ *
+ * Nor may a commit depend on the interrupts alone. Work given to the
+ * controller arms a watchdog with the same deadline as a branch, unless
+ * older work still pending has an earlier one. If the work is still pending
+ * when it runs, a controller that is disabled or whose base channel fetch
+ * address no longer moves is taken as stalled and restarted from the mode
+ * and the latest layer state. Restarting blanks the panel for a frame, and
+ * an overlay underrun alone does not show a stall, so a controller that is
+ * still fetching is left running: it has only lost a status report. Either
+ * way the pending work is taken as done and the event is sent. The
+ * ``watchdog`` debugfs file counts both outcomes.
  *
  * FIFO underruns are not unmasked, because an underrunning controller would
  * raise them continuously. Their sticky status bits are counted from the
@@ -582,10 +596,28 @@ struct pxa_lcdc {
 	/* The frame period of the enabled mode, in microseconds. */
 	u32 frame_us;
 
+	/* The register image of the enabled mode, kept for a restart. */
+	u32 lccr0;
+	u32 lccr1;
+	u32 lccr2;
+	u32 lccr3;
+	u32 lccr4;
+
+	/*
+	 * Held by the commit tail while it programs the hardware, so that the
+	 * watchdog, which only tries for it, never restarts the controller
+	 * under a commit.
+	 */
+	struct mutex hw_lock;
+	struct delayed_work watchdog;
+
 	/* Protected by drm_device.event_lock. */
 	struct drm_pending_vblank_event *event;
 	u32 pending;
 	unsigned long branch_deadline;
+	unsigned long watchdog_deadline;
+	u32 watchdog_work;
+	u32 watchdog_underruns;
 	u32 base_tag;
 	dma_addr_t base_addr;
 	u32 base_length;
@@ -607,6 +639,11 @@ struct pxa_lcdc {
 	/* Written only by the interrupt handler. */
 	u32 input_underruns;
 	u32 output_underruns;
+	u32 ovl_underruns;
+
+	/* Written only by the watchdog. */
+	u32 restarts;
+	u32 released;
 };
 
 /*
@@ -860,6 +897,28 @@ static void pxa_lcdc_send_event(struct pxa_lcdc *lcdc)
 static void pxa_lcdc_cursor_landed(struct pxa_lcdc *lcdc);
 
 /*
+ * Called with drm_device.event_lock held, whenever the controller is given
+ * work that a commit's event will wait for; @work is the pending bits that
+ * work adds. Work given earlier and still pending keeps its deadline.
+ */
+static void pxa_lcdc_arm_watchdog(struct pxa_lcdc *lcdc, u32 work)
+{
+	unsigned long delay = usecs_to_jiffies(pxa_lcdc_wait_us(lcdc));
+
+	if (lcdc->watchdog_work & lcdc->pending &&
+	    delayed_work_pending(&lcdc->watchdog) &&
+	    time_before(lcdc->watchdog_deadline, jiffies + delay)) {
+		lcdc->watchdog_work |= work;
+		return;
+	}
+
+	lcdc->watchdog_work = work;
+	lcdc->watchdog_deadline = jiffies + delay;
+	lcdc->watchdog_underruns = READ_ONCE(lcdc->ovl_underruns);
+	mod_delayed_work(system_dfl_wq, &lcdc->watchdog, delay);
+}
+
+/*
  * Called with drm_device.event_lock held. Whether a channel reports every
  * branch is not documented for every case, and a report that never comes
  * must not hold the commit's event for good. A branch is taken at the end
@@ -906,6 +965,8 @@ static bool pxa_lcdc_handle_status(struct pxa_lcdc *lcdc, bool sof, u32 lcsr1)
 
 	if (!(lcdc->pending & ~PXA_LCDC_PENDING_CURSOR))
 		pxa_lcdc_send_event(lcdc);
+	if (!lcdc->pending)
+		cancel_delayed_work(&lcdc->watchdog);
 
 	spin_unlock(&lcdc->drm.event_lock);
 
@@ -936,6 +997,8 @@ static irqreturn_t pxa_lcdc_irq(int irq, void *data)
 		WRITE_ONCE(lcdc->input_underruns, lcdc->input_underruns + 1);
 	if (lcsr & LCSR_OU)
 		WRITE_ONCE(lcdc->output_underruns, lcdc->output_underruns + 1);
+	if (lcsr & LCSR_IU1 || lcsr1 & LCSR1_IU_ALL)
+		WRITE_ONCE(lcdc->ovl_underruns, lcdc->ovl_underruns + 1);
 
 	if (lcsr & LCSR_ERRORS || lcsr1 & LCSR1_IU_ALL)
 		drm_err_ratelimited(&lcdc->drm,
@@ -1330,11 +1393,17 @@ static void pxa_lcdc_branch(struct pxa_lcdc *lcdc, unsigned int ch,
 	unsigned int i;
 
 	if (track) {
+		u32 work = 0;
+
+		for (i = 0; i < num; i++)
+			work |= PXA_LCDC_PENDING_CH(ch + i);
+		pxa_lcdc_arm_watchdog(lcdc, work);
+
 		for (i = 0; i < num; i++) {
 			pxa_lcdc_write(lcdc, LCSR1, LCSR1_BS(ch + i));
-			lcdc->pending |= PXA_LCDC_PENDING_CH(ch + i);
 			fbr[i] |= FBR_BINT;
 		}
+		lcdc->pending |= work;
 		lcdc->branch_deadline = jiffies +
 					usecs_to_jiffies(pxa_lcdc_wait_us(lcdc));
 	}
@@ -2057,49 +2126,35 @@ static void pxa_lcdc_check_sof(struct pxa_lcdc *lcdc)
 }
 
 /*
- * Turn the controller on. The register order is the one the programmer's
- * manual gives for this part, and the parts of it that matter are that the
- * frame descriptor address is loaded while the enable bit is clear and that
- * the enable bit is set last, because setting it starts the descriptor fetch.
+ * Turn the controller on from the register image of the enabled mode and
+ * the layer state the planes recorded. The register order is the one the
+ * programmer's manual gives for this part, and the parts of it that matter
+ * are that the frame descriptor address is loaded while the enable bit is
+ * clear and that the enable bit is set last, because setting it starts the
+ * descriptor fetch.
  *
  * FDADR1 is only written for overlay 1 on the PXA27x. On the PXA25x the
  * second DMA channel exists only for a dual-scan panel, which LCCR0_SDS
  * selects and which this driver never sets.
  */
-static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
-					struct drm_atomic_commit *state)
+static void pxa_lcdc_start(struct pxa_lcdc *lcdc)
 {
-	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
-	const struct pxa_lcdc_crtc_state *cstate =
-		to_pxa_lcdc_crtc_state(crtc->state);
 	unsigned int i;
-	int idx;
-
-	if (!drm_dev_enter(&lcdc->drm, &idx))
-		return;
-
-	if (clk_prepare_enable(lcdc->clk)) {
-		drm_err(&lcdc->drm, "failed to enable the LCD clock\n");
-		drm_dev_exit(idx);
-		return;
-	}
-
-	lcdc->frame_us = pxa_lcdc_frame_us(&crtc->state->adjusted_mode);
 
 	if (lcdc->soc->has_lccr45) {
-		pxa_lcdc_write(lcdc, LCCR4, cstate->lccr4);
+		pxa_lcdc_write(lcdc, LCCR4, lcdc->lccr4);
 		pxa_lcdc_write(lcdc, LCCR5, lcdc->soc->has_overlays ?
 			       LCCR5_ALL_MASKS & ~LCCR5_BSM_BRANCH :
 			       LCCR5_ALL_MASKS);
 		pxa_lcdc_write(lcdc, LCSR1, ~0u);
 	}
 
-	pxa_lcdc_write(lcdc, LCCR3, cstate->lccr3);
-	pxa_lcdc_write(lcdc, LCCR2, cstate->lccr2);
-	pxa_lcdc_write(lcdc, LCCR1, cstate->lccr1);
-	pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0);
+	pxa_lcdc_write(lcdc, LCCR3, lcdc->lccr3);
+	pxa_lcdc_write(lcdc, LCCR2, lcdc->lccr2);
+	pxa_lcdc_write(lcdc, LCCR1, lcdc->lccr1);
+	pxa_lcdc_write(lcdc, LCCR0, lcdc->lccr0);
 
-	/* The planes were updated before the enable, with the clock off. */
+	/* The planes were updated with the controller stopped. */
 	if (lcdc->soc->has_overlays) {
 		spin_lock_irq(&lcdc->drm.event_lock);
 		for (i = 0; i < ARRAY_SIZE(lcdc->overlays); i++)
@@ -2109,7 +2164,7 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 	}
 
 	pxa_lcdc_write(lcdc, FDADR0, lcdc->desc_dma);
-	pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0 | LCCR0_ENB);
+	pxa_lcdc_write(lcdc, LCCR0, lcdc->lccr0 | LCCR0_ENB);
 
 	/*
 	 * The erratum's workaround is to enable, disable and enable again;
@@ -2118,7 +2173,7 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 	if (lcdc->soc->reenable_quirk) {
 		if (pxa_lcdc_stop(lcdc))
 			drm_err(&lcdc->drm, "timed out restarting the controller\n");
-		pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0);
+		pxa_lcdc_write(lcdc, LCCR0, lcdc->lccr0);
 
 		/*
 		 * The manual has every enabled channel's FDADRx written
@@ -2135,8 +2190,35 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 		}
 
 		pxa_lcdc_write(lcdc, FDADR0, lcdc->desc_dma);
-		pxa_lcdc_write(lcdc, LCCR0, cstate->lccr0 | LCCR0_ENB);
+		pxa_lcdc_write(lcdc, LCCR0, lcdc->lccr0 | LCCR0_ENB);
 	}
+}
+
+static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
+					struct drm_atomic_commit *state)
+{
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
+	const struct pxa_lcdc_crtc_state *cstate =
+		to_pxa_lcdc_crtc_state(crtc->state);
+	int idx;
+
+	if (!drm_dev_enter(&lcdc->drm, &idx))
+		return;
+
+	if (clk_prepare_enable(lcdc->clk)) {
+		drm_err(&lcdc->drm, "failed to enable the LCD clock\n");
+		drm_dev_exit(idx);
+		return;
+	}
+
+	lcdc->frame_us = pxa_lcdc_frame_us(&crtc->state->adjusted_mode);
+	lcdc->lccr0 = cstate->lccr0;
+	lcdc->lccr1 = cstate->lccr1;
+	lcdc->lccr2 = cstate->lccr2;
+	lcdc->lccr3 = cstate->lccr3;
+	lcdc->lccr4 = cstate->lccr4;
+
+	pxa_lcdc_start(lcdc);
 
 	if (!lcdc->sof_ok)
 		pxa_lcdc_check_sof(lcdc);
@@ -2149,6 +2231,28 @@ static void pxa_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 	drm_crtc_vblank_on(crtc);
 
 	drm_dev_exit(idx);
+}
+
+/*
+ * With the controller stopped and its clock on: switch the overlays and the
+ * cursor off, and clear the descriptor whatever channel was left on, which
+ * must not be the one a later enable starts from.
+ */
+static void pxa_lcdc_clear_layers(struct pxa_lcdc *lcdc)
+{
+	unsigned int i;
+
+	if (!lcdc->soc->has_overlays)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(lcdc->overlays); i++)
+		pxa_lcdc_write(lcdc, lcdc->overlays[i].desc->ctl1, 0);
+	pxa_lcdc_write(lcdc, CCR, 0);
+
+	for (i = 1; i <= PXA_LCDC_NUM_OVL_CH; i++) {
+		pxa_lcdc_write(lcdc, FDADR(i), 0);
+		pxa_lcdc_write(lcdc, pxa_lcdc_fbr(i), 0);
+	}
 }
 
 /*
@@ -2181,7 +2285,6 @@ static void pxa_lcdc_crtc_atomic_disable(struct drm_crtc *crtc,
 					 struct drm_atomic_commit *state)
 {
 	struct pxa_lcdc *lcdc = to_pxa_lcdc(crtc->dev);
-	unsigned int i;
 	u32 pending;
 
 	drm_crtc_vblank_off(crtc);
@@ -2206,6 +2309,9 @@ static void pxa_lcdc_crtc_atomic_disable(struct drm_crtc *crtc,
 			      false, lcdc->pending))
 		drm_err(&lcdc->drm, "timed out waiting for layer branches\n");
 
+	/* The watchdog restarts a running controller; this stops it. */
+	cancel_delayed_work_sync(&lcdc->watchdog);
+
 	spin_lock_irq(&lcdc->lock);
 	lcdc->running = false;
 	spin_unlock_irq(&lcdc->lock);
@@ -2213,20 +2319,7 @@ static void pxa_lcdc_crtc_atomic_disable(struct drm_crtc *crtc,
 	if (pxa_lcdc_stop(lcdc))
 		drm_err(&lcdc->drm, "timed out waiting for the controller to stop\n");
 
-	if (lcdc->soc->has_overlays) {
-		for (i = 0; i < ARRAY_SIZE(lcdc->overlays); i++)
-			pxa_lcdc_write(lcdc, lcdc->overlays[i].desc->ctl1, 0);
-		pxa_lcdc_write(lcdc, CCR, 0);
-
-		/*
-		 * Whatever descriptor a channel was left on must not be the
-		 * one a later enable starts from; the clock is still on here.
-		 */
-		for (i = 1; i <= PXA_LCDC_NUM_OVL_CH; i++) {
-			pxa_lcdc_write(lcdc, FDADR(i), 0);
-			pxa_lcdc_write(lcdc, pxa_lcdc_fbr(i), 0);
-		}
-	}
+	pxa_lcdc_clear_layers(lcdc);
 	pxa_lcdc_forget_layers(lcdc);
 
 	/*
@@ -2234,6 +2327,139 @@ static void pxa_lcdc_crtc_atomic_disable(struct drm_crtc *crtc,
 	 * the panel's sync signals part way through a frame.
 	 */
 	clk_disable_unprepare(lcdc->clk);
+}
+
+/*
+ * Whether the base channel is fetching. Its fetch address moves through
+ * every active line, so within half a frame it changes unless the
+ * controller has stopped or the vertical blanking is longer than that.
+ */
+static bool pxa_lcdc_scanning(struct pxa_lcdc *lcdc)
+{
+	u32 fsadr = pxa_lcdc_read(lcdc, FSADR0);
+
+	if (!(pxa_lcdc_read(lcdc, LCCR0) & LCCR0_ENB))
+		return false;
+
+	fsleep(max(lcdc->frame_us / 2, USEC_PER_MSEC));
+
+	return pxa_lcdc_read(lcdc, FSADR0) != fsadr;
+}
+
+/*
+ * Called with lcdc->hw_lock held and the controller running, but no longer
+ * fetching. There is no frame for a graceful disable to finish, so the
+ * controller is stopped quickly, then started again from the mode and the
+ * latest layer state, as a disable and enable would. Every branch in flight
+ * is moot afterwards: the overlays and the cursor are loaded afresh, and so
+ * is the base descriptor.
+ */
+static void pxa_lcdc_restart(struct pxa_lcdc *lcdc)
+{
+	spin_lock_irq(&lcdc->lock);
+	lcdc->running = false;
+	spin_unlock_irq(&lcdc->lock);
+
+	pxa_lcdc_write(lcdc, LCCR0, pxa_lcdc_read(lcdc, LCCR0) &
+		       ~(LCCR0_ENB | LCCR0_DIS));
+
+	pxa_lcdc_clear_layers(lcdc);
+	pxa_lcdc_write(lcdc, LCSR, ~0u);
+
+	spin_lock_irq(&lcdc->drm.event_lock);
+	if (lcdc->pending & PXA_LCDC_PENDING_CURSOR)
+		pxa_lcdc_cursor_landed(lcdc);
+	lcdc->pending = 0;
+	spin_unlock_irq(&lcdc->drm.event_lock);
+
+	pxa_lcdc_start(lcdc);
+
+	spin_lock_irq(&lcdc->lock);
+	lcdc->running = true;
+	pxa_lcdc_apply_sfm(lcdc);
+	spin_unlock_irq(&lcdc->lock);
+}
+
+/*
+ * Runs once the deadline of pending work has passed; see the vblank
+ * documentation above. It skips a turn while a commit programs the
+ * hardware, and the CRTC disable cancels it before stopping the controller.
+ */
+static void pxa_lcdc_watchdog(struct work_struct *work)
+{
+	struct pxa_lcdc *lcdc = container_of(to_delayed_work(work),
+					     struct pxa_lcdc, watchdog);
+	bool underrun, stalled = false;
+	u32 lcsr, lcsr1 = 0, done;
+
+	if (!mutex_trylock(&lcdc->hw_lock)) {
+		mod_delayed_work(system_dfl_wq, &lcdc->watchdog,
+				 usecs_to_jiffies(lcdc->frame_us));
+		return;
+	}
+
+	spin_lock_irq(&lcdc->drm.event_lock);
+	if (!lcdc->running || (!lcdc->pending && !lcdc->event)) {
+		spin_unlock_irq(&lcdc->drm.event_lock);
+		goto out;
+	}
+	if (time_before(jiffies, lcdc->watchdog_deadline)) {
+		mod_delayed_work(system_dfl_wq, &lcdc->watchdog,
+				 lcdc->watchdog_deadline - jiffies);
+		spin_unlock_irq(&lcdc->drm.event_lock);
+		goto out;
+	}
+	underrun = READ_ONCE(lcdc->ovl_underruns) != lcdc->watchdog_underruns;
+	spin_unlock_irq(&lcdc->drm.event_lock);
+
+	/* Underrun status is sticky and masked, so it may not have been seen. */
+	lcsr = pxa_lcdc_read(lcdc, LCSR);
+	if (lcdc->soc->has_lccr45)
+		lcsr1 = pxa_lcdc_read(lcdc, LCSR1);
+	if (lcsr & LCSR_IU1 || lcsr1 & LCSR1_IU_ALL)
+		underrun = true;
+
+	if (!pxa_lcdc_scanning(lcdc)) {
+		stalled = true;
+		pxa_lcdc_restart(lcdc);
+		WRITE_ONCE(lcdc->restarts, lcdc->restarts + 1);
+		drm_err_ratelimited(&lcdc->drm,
+				    "controller stalled%s (LCSR 0x%08x LCSR1 0x%08x), restarted\n",
+				    underrun ? " after an overlay underrun" : "",
+				    lcsr, lcsr1);
+	}
+
+	spin_lock_irq(&lcdc->drm.event_lock);
+
+	if (!stalled) {
+		if (lcdc->pending & PXA_LCDC_PENDING_BASE &&
+		    pxa_lcdc_base_latched(lcdc))
+			lcdc->pending &= ~PXA_LCDC_PENDING_BASE;
+		if (lcdc->pending)
+			drm_err_ratelimited(&lcdc->drm,
+					    "no status for pending work 0x%x%s, released\n",
+					    lcdc->pending,
+					    underrun ? " after an overlay underrun" : "");
+
+		spin_lock(&lcdc->lock);
+		if (pxa_lcdc_apply_sfm(lcdc))
+			drm_err_once(&lcdc->drm,
+				     "start-of-frame mask out of step with vblank\n");
+		spin_unlock(&lcdc->lock);
+	}
+
+	done = lcdc->pending;
+	lcdc->pending = 0;
+	if (done & PXA_LCDC_PENDING_CURSOR)
+		pxa_lcdc_cursor_landed(lcdc);
+
+	if (!stalled && lcdc->event)
+		WRITE_ONCE(lcdc->released, lcdc->released + 1);
+	pxa_lcdc_send_event(lcdc);
+
+	spin_unlock_irq(&lcdc->drm.event_lock);
+out:
+	mutex_unlock(&lcdc->hw_lock);
 }
 
 /*
@@ -2272,6 +2498,7 @@ static void pxa_lcdc_crtc_atomic_flush(struct drm_crtc *crtc,
 			pxa_lcdc_send_event(lcdc);
 		}
 		lcdc->event = event;
+		pxa_lcdc_arm_watchdog(lcdc, lcdc->pending);
 	} else {
 		drm_crtc_arm_vblank_event(crtc, event);
 	}
@@ -2570,10 +2797,13 @@ static const struct drm_mode_config_funcs pxa_lcdc_mode_config_funcs = {
 static void pxa_lcdc_commit_tail(struct drm_atomic_commit *state)
 {
 	struct drm_device *drm = state->dev;
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(drm);
 
+	mutex_lock(&lcdc->hw_lock);
 	drm_atomic_helper_commit_modeset_disables(drm, state);
 	drm_atomic_helper_commit_planes(drm, state, 0);
 	drm_atomic_helper_commit_modeset_enables(drm, state);
+	mutex_unlock(&lcdc->hw_lock);
 	drm_atomic_helper_fake_vblank(state);
 	drm_atomic_helper_commit_hw_done(state);
 	drm_atomic_helper_wait_for_flip_done(drm, state);
@@ -2592,6 +2822,18 @@ static int pxa_lcdc_underruns_show(struct seq_file *m, void *data)
 	seq_printf(m, "input FIFO: %u\noutput FIFO: %u\n",
 		   READ_ONCE(lcdc->input_underruns),
 		   READ_ONCE(lcdc->output_underruns));
+
+	return 0;
+}
+
+static int pxa_lcdc_watchdog_show(struct seq_file *m, void *data)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct pxa_lcdc *lcdc = to_pxa_lcdc(entry->dev);
+
+	seq_printf(m, "stall restarts: %u\nreleased events: %u\n",
+		   READ_ONCE(lcdc->restarts),
+		   READ_ONCE(lcdc->released));
 
 	return 0;
 }
@@ -2705,6 +2947,10 @@ static int pxa_lcdc_probe(struct platform_device *pdev)
 	drm = &lcdc->drm;
 	lcdc->soc = soc;
 	spin_lock_init(&lcdc->lock);
+	INIT_DELAYED_WORK(&lcdc->watchdog, pxa_lcdc_watchdog);
+	ret = drmm_mutex_init(drm, &lcdc->hw_lock);
+	if (ret)
+		return ret;
 
 	platform_set_drvdata(pdev, drm);
 
@@ -2812,6 +3058,7 @@ static int pxa_lcdc_probe(struct platform_device *pdev)
 		return ret;
 
 	drm_debugfs_add_file(drm, "underruns", pxa_lcdc_underruns_show, NULL);
+	drm_debugfs_add_file(drm, "watchdog", pxa_lcdc_watchdog_show, NULL);
 
 	drm_mode_config_reset(drm);
 
