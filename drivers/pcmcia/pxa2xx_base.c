@@ -207,26 +207,16 @@ pxa2xx_pcmcia_frequency_change(struct soc_pcmcia_socket *skt,
 			       unsigned long val,
 			       struct cpufreq_freqs *freqs)
 {
-	switch (val) {
-	case CPUFREQ_PRECHANGE:
-		if (freqs->new > freqs->old) {
-			debug(skt, 2, "new frequency %u.%uMHz > %u.%uMHz, "
-			       "pre-updating\n",
-			       freqs->new / 1000, (freqs->new / 100) % 10,
-			       freqs->old / 1000, (freqs->old / 100) % 10);
-			pxa2xx_pcmcia_set_timing(skt);
-		}
-		break;
-
-	case CPUFREQ_POSTCHANGE:
-		if (freqs->new < freqs->old) {
-			debug(skt, 2, "new frequency %u.%uMHz < %u.%uMHz, "
-			       "post-updating\n",
-			       freqs->new / 1000, (freqs->new / 100) % 10,
-			       freqs->old / 1000, (freqs->old / 100) % 10);
-			pxa2xx_pcmcia_set_timing(skt);
-		}
-		break;
+	/*
+	 * The cycle counts are derived from the memory clock, which only
+	 * reads back as its new value once the transition is done. A call
+	 * before a speed-up still sees the old rate and reprograms what is
+	 * already there, so every transition is handled afterwards.
+	 */
+	if (val == CPUFREQ_POSTCHANGE) {
+		debug(skt, 2, "new frequency %u.%uMHz, post-updating\n",
+		      freqs->new / 1000, (freqs->new / 100) % 10);
+		pxa2xx_pcmcia_set_timing(skt);
 	}
 	return 0;
 }
