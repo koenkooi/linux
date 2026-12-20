@@ -261,6 +261,23 @@
 #define W100_REG_VIDEO_H_POS		0x0454	/* mmVIDEO_H_POS */
 #define W100_REG_VIDEO_V_POS		0x0458	/* mmVIDEO_V_POS */
 #define W100_REG_DISP_DEBUG		0x04d4	/* mmDISP_DEBUG */
+
+/* Block DISPLAY, the two 2 bpp hardware cursors. CLIP exists on the W3220
+ * only.
+ */
+#define W100_REG_CURSOR1_OFFSET	0x0460	/* mmCURSOR1_OFFSET */
+#define W100_REG_CURSOR1_H_POS		0x0464	/* mmCURSOR1_H_POS */
+#define W100_REG_CURSOR1_V_POS		0x0468	/* mmCURSOR1_V_POS */
+#define W100_REG_CURSOR1_COLOR0	0x046c	/* mmCURSOR1_COLOR0 */
+#define W100_REG_CURSOR1_COLOR1	0x0470	/* mmCURSOR1_COLOR1 */
+#define W100_REG_CURSOR2_OFFSET	0x0474	/* mmCURSOR2_OFFSET */
+#define W100_REG_CURSOR2_H_POS		0x0478	/* mmCURSOR2_H_POS */
+#define W100_REG_CURSOR2_V_POS		0x047c	/* mmCURSOR2_V_POS */
+#define W100_REG_CURSOR2_COLOR0	0x0480	/* mmCURSOR2_COLOR0 */
+#define W100_REG_CURSOR2_COLOR1	0x0484	/* mmCURSOR2_COLOR1 */
+#define W100_REG_CURSOR1_CLIP		0x0554
+#define W100_REG_CURSOR2_CLIP		0x0558
+
 /* Block GFX, the chip's 2D drawing engine ("E2"): a ROP3 blitter that
  * reads and writes the chip's own memory only. Offsets from the
  * recovered w100fb.h:121-146,195, plus the one register that file never
@@ -610,6 +627,22 @@
  */
 #define W100_DISP_DB_BUF_CNTL_DISABLE	0x78	/* db_buf_cntl=0x1e, rest 0 */
 #define W100_DISP_DB_BUF_CNTL_ENABLE	0x7b	/* + update_db_buf|en_db_buf */
+
+/* disp_db_buf_cntl_rd_t. The stock W3220 driver spins after a commit
+ * until this reads 0.
+ */
+#define W100_DISP_DB_BUF_CNTL_UPDATE_DB_BUF_DONE	BIT(1)
+
+/* cursor{1,2}_offset_t: 24-bit chip-internal byte address. */
+#define W100_CURSOR_OFFSET		GENMASK(23, 0)
+
+/* cursor{1,2}_h_pos_t/cursor{1,2}_v_pos_t: start and exclusive end, both
+ * relative to the same origin as ACTIVE_{H,V}_DISP, plus the enable bit in
+ * H_POS. H_POS is written last because the enable latches with it.
+ */
+#define W100_CURSOR_POS_START		GENMASK(9, 0)
+#define W100_CURSOR_POS_END		GENMASK(25, 16)
+#define W100_CURSOR_H_POS_EN		BIT(31)
 
 /* rbbm_status_t, w100fb.h:818-845. Only these two fields are polled;
  * the rest are per-block busy bits nothing here consumes (and several
@@ -1998,6 +2031,19 @@ static void w100_update_enable(struct w100_device *w100)
 	writel(W100_DISP_DB_BUF_CNTL_ENABLE, w100->regs + W100_REG_DISP_DB_BUF_CNTL);
 }
 
+/*
+ * Turn both hardware cursors off. The stock driver never clears them at
+ * init, so an operating system started before this one, and chained from
+ * through kexec, can leave one shown.
+ */
+static void w100_cursor_park(struct w100_device *w100)
+{
+	w100_update_disable(w100);
+	writel(0, w100->regs + W100_REG_CURSOR1_H_POS);
+	writel(0, w100->regs + W100_REG_CURSOR2_H_POS);
+	w100_update_enable(w100);
+}
+
 /* ------------------------------------------------------------------ */
 /*
  * The GFX 2D engine: solid fill and screen-to-screen copy, all 16
@@ -2018,9 +2064,8 @@ static void w100_update_enable(struct w100_device *w100)
  *
  * Not implemented, because the hardware cannot do it:
  * colour-expand/imageblit (w100fb.c:560 falls back to cfb_imageblit and
- * kdrive wires no such hook), alpha compositing (kdrive NULLs every
- * PrepareBlend/Composite hook in ATIDrawEnable()), and a hardware
- * cursor (no mmCUR_* register exists in any of the three register maps).
+ * kdrive wires no such hook) and alpha compositing (kdrive NULLs every
+ * PrepareBlend/Composite hook in ATIDrawEnable()).
  */
 
 /*
@@ -4664,6 +4709,8 @@ static void w100_crtc_helper_atomic_disable(struct drm_crtc *crtc, struct drm_at
 	w100_cp_ring_fini_locked(w100);
 	mutex_unlock(&w100->accel_lock);
 
+	w100_cursor_park(w100);
+
 	/*
 	 * The bridge chain has already switched the panel off. w100fb left
 	 * the chip scanning out across a blank, and so does this path; the
@@ -4765,10 +4812,6 @@ static int w100_pipe_init(struct w100_device *w100)
 	if (ret)
 		return ret;
 
-	/* The overlay is not passed as the cursor argument here: it is not a
-	 * cursor plane, and this chip has no cursor hardware at all (no
-	 * mmCUR_* register in any of the three register maps).
-	 */
 	ret = drm_crtc_init_with_planes(dev, crtc, primary_plane, NULL,
 					 &w100_crtc_funcs, NULL);
 	if (ret)
@@ -5142,6 +5185,7 @@ static int w100_probe(struct platform_device *pdev)
 	 */
 	if (w100->info->has_overlay)
 		w100_overlay_park(w100);
+	w100_cursor_park(w100);
 
 	ret = w100_mode_config_init(w100);
 	if (ret)
