@@ -36,8 +36,8 @@
  *    irq_create_mapping(), since nothing pre-creates mappings for GPIO
  *    hwirqs and irq_find_mapping() would report "no IRQ" for them.
  *    GPIO hogs are supported; with htc,gpio-default-output-low every line
- *    that is not hogged is set as a low output before the gpio_chip is
- *    registered.
+ *    that is not hogged is set as an output before the gpio_chip is
+ *    registered, low unless htc,gpio-default-high-lines lists it.
  *
  *  - Clocks: twelve fixed-rate gate clk_hws on the single CLOCK_CDEX
  *    register (SPI, OWM, PWM0, PWM1, LED0-2, SD_HOST, SD_BUS, SMBUS, EX0,
@@ -329,20 +329,33 @@ static int asic3_gpio_register(struct asic3 *asic)
 }
 
 /*
- * Output-low default for the lines no gpio-hog claims, applied before the
+ * Output default for the lines no gpio-hog claims, applied before the
  * gpio_chip is registered: gpiolib reads every line's direction at
  * registration and applies the hogs right after, so a hogged line goes
  * from its reset state straight to the hog level without a low glitch.
+ * Lines listed in "htc,gpio-default-high-lines" start high instead; they
+ * are not hogs, so a consumer can still request them.
  */
-static void asic3_gpio_set_default_low(struct asic3 *asic)
+static void asic3_gpio_set_defaults(struct asic3 *asic)
 {
+	struct device_node *np = asic->dev->of_node;
 	u16 hogged[ASIC3_NUM_GPIO_BANKS] = { };
+	u16 high[ASIC3_NUM_GPIO_BANKS] = { };
 	unsigned int bank;
+	u32 offset;
+	int i, n;
 
-	for_each_available_child_of_node_scoped(asic->dev->of_node, child) {
-		u32 offset;
-		int i, n;
+	n = of_property_count_u32_elems(np, "htc,gpio-default-high-lines");
+	for (i = 0; i < n; i++) {
+		if (of_property_read_u32_index(np, "htc,gpio-default-high-lines",
+					       i, &offset) ||
+		    offset >= ASIC3_NUM_GPIOS)
+			continue;
+		high[offset / ASIC3_GPIOS_PER_BANK] |=
+			BIT(offset % ASIC3_GPIOS_PER_BANK);
+	}
 
+	for_each_available_child_of_node_scoped(np, child) {
 		if (!of_property_read_bool(child, "gpio-hog"))
 			continue;
 
@@ -361,7 +374,7 @@ static void asic3_gpio_set_default_low(struct asic3 *asic)
 		u32 base = ASIC3_BANK_TO_BASE(bank);
 		u16 lines = ~hogged[bank];
 
-		asic3_rmw(asic, base + ASIC3_GPIO_OUT, lines, 0);
+		asic3_rmw(asic, base + ASIC3_GPIO_OUT, lines, high[bank]);
 		asic3_rmw(asic, base + ASIC3_GPIO_DIRECTION, lines, lines);
 		asic3_write_register(asic, base + ASIC3_GPIO_ALT_FUNCTION, 0);
 	}
@@ -1509,7 +1522,7 @@ static int asic3_probe(struct platform_device *pdev)
 	}
 
 	if (device_property_read_bool(dev, "htc,gpio-default-output-low"))
-		asic3_gpio_set_default_low(asic);
+		asic3_gpio_set_defaults(asic);
 
 	ret = asic3_gpio_register(asic);
 	if (ret)
