@@ -25,6 +25,7 @@
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -821,6 +822,30 @@ static inline void i2c_pxa_stop_message(struct pxa_i2c *i2c)
 }
 
 /*
+ * Not every unit generates the STOP that ICR_MA requests after an
+ * address-only write: a PXA27x power I2C unit was seen keeping SCL low
+ * after an acknowledged zero-length write until it was reset. Keep MA
+ * set until the unit reports idle, and reset the unit if it never does,
+ * as the driver did for zero-length messages before MA was used.
+ */
+static void i2c_pxa_finish_master_abort(struct pxa_i2c *i2c)
+{
+	u32 isr;
+
+	if (!(readl(_ICR(i2c)) & ICR_MA))
+		return;
+
+	if (!readl_poll_timeout_atomic(_ISR(i2c), isr,
+				       !(isr & i2c->busy_mask), 10, 1000))
+		return;
+
+	dev_dbg(&i2c->adap.dev,
+		"no STOP after master abort, resetting: ISR=%08x IBMR=%02x\n",
+		isr, readl(_IBMR(i2c)));
+	i2c_pxa_reset(i2c);
+}
+
+/*
  * PXA I2C send master code
  * 1. Load master code to IDBR and send it.
  *    Note for HS mode, set ICR [GPIOEN].
@@ -1099,6 +1124,7 @@ static int i2c_pxa_do_xfer(struct pxa_i2c *i2c, struct i2c_msg *msg, int num)
 	 * The rest of the processing occurs in the interrupt handler.
 	 */
 	time_left = wait_event_timeout(i2c->wait, i2c->msg_num == 0, HZ * 5);
+	i2c_pxa_finish_master_abort(i2c);
 	i2c_pxa_stop_message(i2c);
 
 	/*
@@ -1220,6 +1246,7 @@ static int i2c_pxa_do_pio_xfer(struct pxa_i2c *i2c,
 		udelay(10);
 	}
 
+	i2c_pxa_finish_master_abort(i2c);
 	i2c_pxa_stop_message(i2c);
 
 	/*
