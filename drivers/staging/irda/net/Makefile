@@ -5,6 +5,7 @@
 subdir-ccflags-y += -I$(srctree)/drivers/staging/irda/include
 
 obj-$(CONFIG_IRDA) += irda.o
+obj-$(CONFIG_IRLAN) += irlan/
 obj-$(CONFIG_IRCOMM) += ircomm/
 
 irda-y := iriap.o iriap_event.o irlmp.o irlmp_event.o irlmp_frame.o \
