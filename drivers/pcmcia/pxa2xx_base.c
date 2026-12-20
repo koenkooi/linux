@@ -82,25 +82,33 @@
 #define MCXX_ASST_SHIFT     (7)
 #define MCXX_HOLD_SHIFT     (14)
 
+/*
+ * A cycle time that needs more cycles than a field holds would wrap into a
+ * short cycle through the mask, so the fields saturate at their longest
+ * setting instead.
+ */
 static inline u_int pxa2xx_mcxx_hold(u_int pcmcia_cycle_ns,
 				     u_int mem_clk_10khz)
 {
 	u_int code = pcmcia_cycle_ns * mem_clk_10khz;
-	return (code / 300000) + ((code % 300000) ? 1 : 0) - 1;
+	return min((code / 300000) + ((code % 300000) ? 1 : 0) - 1,
+		   (u_int)MCXX_HOLD_MASK);
 }
 
 static inline u_int pxa2xx_mcxx_asst(u_int pcmcia_cycle_ns,
 				     u_int mem_clk_10khz)
 {
 	u_int code = pcmcia_cycle_ns * mem_clk_10khz;
-	return (code / 300000) + ((code % 300000) ? 1 : 0) + 1;
+	return min((code / 300000) + ((code % 300000) ? 1 : 0) + 1,
+		   (u_int)MCXX_ASST_MASK);
 }
 
 static inline u_int pxa2xx_mcxx_setup(u_int pcmcia_cycle_ns,
 				      u_int mem_clk_10khz)
 {
 	u_int code = pcmcia_cycle_ns * mem_clk_10khz;
-	return (code / 100000) + ((code % 100000) ? 1 : 0) - 1;
+	return min((code / 100000) + ((code % 100000) ? 1 : 0) - 1,
+		   (u_int)MCXX_SETUP_MASK);
 }
 
 /* This function returns the (approximate) command assertion period, in
