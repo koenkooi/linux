@@ -398,6 +398,15 @@ properties:
         - description: Frequency in kHz
         - description: Voltage for OPP in uV
 
+  marvell,speed-grade:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 3
+    description:
+      Speed grade of the fitted PXA27x part, as the bit number matched
+      against the opp-supported-hw values of its operating points. Units of
+      one board model can carry parts of different grades, and the grade is
+      not readable from the SoC.
+
   mediatek,cci:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: Link to Mediatek Cache Coherent Interconnect
