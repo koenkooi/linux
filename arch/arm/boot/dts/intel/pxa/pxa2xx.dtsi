@@ -120,6 +120,24 @@
 			status = "disabled";
 		};
 
+		/*
+		 * The infrared port: the STUART for SIR and the FICP for FIR.
+		 * Boards enable either this node or the STUART as a serial
+		 * port, never both.
+		 */
+		irda: irda@40800000 {
+			compatible = "marvell,pxa250-irda";
+			reg = <0x40800000 0x1c>, <0x40700000 0x24>;
+			reg-names = "ficp", "stuart";
+			interrupts = <20>, <19>;
+			interrupt-names = "stuart", "icp";
+			clocks = <&clks CLK_STUART>, <&clks CLK_FICP>;
+			clock-names = "stuart", "ficp";
+			dmas = <&pdma 17 3>, <&pdma 18 3>;
+			dma-names = "rx", "tx";
+			status = "disabled";
+		};
+
 		hwuart: serial@41600000 {
 			compatible = "mrvl,pxa-uart";
 			reg = <0x41600000 0x30>;

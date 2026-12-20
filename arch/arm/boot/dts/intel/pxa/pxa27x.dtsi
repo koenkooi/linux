@@ -26,6 +26,10 @@
 			marvell,intc-nr-irqs = <34>;
 		};
 
+		irda@40800000 {
+			compatible = "marvell,pxa270-irda", "marvell,pxa250-irda";
+		};
+
 		pinctrl: pinctrl@40e00054 {
 			reg = <0x40e00054 0x20>, <0x40e0000c 0xc>, <0x40e0010c 4>,
 			      <0x40f00020 0x10>, <0x40e00000 0xc>,
