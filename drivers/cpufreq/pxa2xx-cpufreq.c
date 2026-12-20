@@ -214,13 +214,80 @@ static void find_freq_tables(struct cpufreq_frequency_table **freq_table,
 
 static unsigned int pxa27x_nr_freqs = NUM_PXA27x_FREQS;
 static struct device *pxa27x_opp_dev;
+static int pxa27x_grade_token;
+
+#define PXA27x_NR_GRADES	4
+#define PXA27x_UNGRADED_MAX_KHZ	416000
+
+static bool pxa27x_table_has_supported_hw(struct device *dev)
+{
+	struct device_node *np = dev_pm_opp_of_get_opp_desc_node(dev);
+	bool found = false;
+
+	if (!np)
+		return false;
+
+	for_each_available_child_of_node_scoped(np, child) {
+		if (of_property_present(child, "opp-supported-hw")) {
+			found = true;
+			break;
+		}
+	}
+	of_node_put(np);
+	return found;
+}
+
+/*
+ * Parts of one board model come in several speed grades, so a table whose
+ * rows carry opp-supported-hw needs the grade of the fitted part. Without a
+ * usable grade only the rows of the slowest grade remain, and nothing above
+ * the 416 MHz the legacy table assumes: a wrong guess upwards would run the
+ * core past its rating.
+ *
+ * Returns the highest frequency the grade allows, in kHz.
+ */
+static unsigned int pxa27x_select_grade(struct device *dev)
+{
+	static u32 mask;
+	unsigned int cap = UINT_MAX;
+	u32 grade;
+	int ret;
+
+	if (!pxa27x_table_has_supported_hw(dev))
+		return cap;
+
+	if (of_property_read_u32(dev->of_node, "marvell,speed-grade", &grade) ||
+	    grade >= PXA27x_NR_GRADES) {
+		pr_warn("CPU speed grade unknown, keeping rows up to %u kHz\n",
+			PXA27x_UNGRADED_MAX_KHZ);
+		grade = 0;
+		cap = PXA27x_UNGRADED_MAX_KHZ;
+	}
+
+	mask = BIT(grade);
+	ret = dev_pm_opp_set_supported_hw(dev, &mask, 1);
+	if (ret < 0) {
+		pr_err("Failed to set the CPU speed grade: %d\n", ret);
+		return PXA27x_UNGRADED_MAX_KHZ;
+	}
+	pxa27x_grade_token = ret;
+	return cap;
+}
+
+static void pxa27x_put_grade(void)
+{
+	if (pxa27x_grade_token > 0)
+		dev_pm_opp_put_supported_hw(pxa27x_grade_token);
+	pxa27x_grade_token = 0;
+}
 
 /*
  * Narrow pxa27x_freqs[] down to the rows the board's operating-points-v2
  * table lists. With a vcc_core regulator only rows carrying opp-microvolt are
  * kept, and the voltage range comes from the table; without one only rows
  * without it are kept, which the board runs at its boot voltage. Rows marked
- * turbo-mode become boost frequencies.
+ * turbo-mode become boost frequencies. Rows above what the CPU speed grade
+ * allows are dropped.
  *
  * Returns false when the cpu node has no table or it leaves nothing usable,
  * which keeps the legacy table and the 416 MHz default in charge.
@@ -228,10 +295,16 @@ static struct device *pxa27x_opp_dev;
 static bool pxa27x_apply_opp_table(void)
 {
 	struct device *dev = get_cpu_device(0);
-	unsigned int i, n = 0, n_base = 0;
+	unsigned int i, n = 0, n_base = 0, grade_cap;
 
-	if (!dev || dev_pm_opp_of_add_table(dev))
+	if (!dev)
 		return false;
+
+	grade_cap = pxa27x_select_grade(dev);
+	if (dev_pm_opp_of_add_table(dev)) {
+		pxa27x_put_grade();
+		return false;
+	}
 
 	for (i = 0; i < NUM_PXA27x_FREQS; i++) {
 		struct pxa_freqs row = pxa27x_freqs[i];
@@ -239,6 +312,9 @@ static bool pxa27x_apply_opp_table(void)
 		struct device_node *np;
 		bool has_supply, bad_supply;
 		u32 vmin = 0, vmax = 0;
+
+		if (row.khz > grade_cap)
+			continue;
 
 		opp = dev_pm_opp_find_freq_exact(dev, row.khz * 1000UL, true);
 		if (IS_ERR(opp))
@@ -280,6 +356,7 @@ static bool pxa27x_apply_opp_table(void)
 	/* boost frequencies are left out of cpuinfo, so one row must remain */
 	if (!n_base) {
 		dev_pm_opp_of_remove_table(dev);
+		pxa27x_put_grade();
 		return false;
 	}
 
@@ -487,6 +564,7 @@ static void pxa_cpufreq_release(void)
 	if (pxa27x_opp_dev)
 		dev_pm_opp_of_remove_table(pxa27x_opp_dev);
 	pxa27x_opp_dev = NULL;
+	pxa27x_put_grade();
 	if (vcc_core)
 		regulator_put(vcc_core);
 	vcc_core = NULL;
