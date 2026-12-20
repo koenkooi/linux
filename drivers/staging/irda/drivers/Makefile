@@ -8,6 +8,7 @@
 subdir-ccflags-y += -I$(srctree)/drivers/staging/irda/include
 
 # FIR drivers
+obj-$(CONFIG_SA1100_FIR)	+= sa1100_ir.o
 obj-$(CONFIG_PXA_FICP)	        += pxaficp_ir.o
 # SIR drivers
 obj-$(CONFIG_IRTTY_SIR)		+= irtty-sir.o	sir-dev.o
