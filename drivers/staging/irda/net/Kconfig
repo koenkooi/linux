@@ -27,6 +27,8 @@ comment "IrDA protocols"
 
 source "drivers/staging/irda/net/irlan/Kconfig"
 
+source "drivers/staging/irda/net/irnet/Kconfig"
+
 source "drivers/staging/irda/net/ircomm/Kconfig"
 
 config IRDA_ULTRA
