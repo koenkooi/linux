@@ -658,19 +658,31 @@
 };
 
 /*
- * Atmel AT77C104 FingerChip swipe sensor, fitted on some models only. It
- * has no binding or driver, so it has no node and SSP3 stays disabled.
- * Both ROM drivers use SPI mode 3 with two chip selects driven as plain
- * GPIOs: GPIO83 for the control registers (8-bit words, SCR 0x82 of the
- * 13 MHz clock) and GPIO21 for frame readout (32-bit words, SCR 0). Both
- * pulse GPIO85, the reset, high for about 20 us. GPIO99 is the sensor's
- * supply; the Windows Mobile 5 battery driver raises it.
+ * Atmel AT77C104 FingerChip swipe sensor, fitted on some models only, so
+ * SSP3 is enabled by the models that carry it. Both ROM drivers use SPI
+ * mode 3 with two chip selects driven as plain GPIOs: GPIO83 for the
+ * control registers (8-bit words, SCR 0x82 of the 13 MHz clock) and
+ * GPIO21 for frame readout (32-bit words, SCR 0). Both pulse GPIO85 high
+ * for about 20 us before configuring the sensor and hold it low otherwise.
+ * No supply is switched by either driver. GPIO99, sensor power in the
+ * hx2750 port, belongs to the battery driver.
  */
 &ssp3 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&ssp3_pins>;
-	cs-gpios = <&gpio 83 GPIO_ACTIVE_LOW>;
+	cs-gpios = <&gpio 83 GPIO_ACTIVE_LOW>, <&gpio 21 GPIO_ACTIVE_LOW>;
 	status = "disabled";
+
+	fingerprint@0 {
+		compatible = "atmel,at77c104";
+		reg = <0>, <1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fingerchip_pins>;
+		spi-max-frequency = <13000000>;
+		spi-cpha;
+		spi-cpol;
+		reset-gpios = <&gpio 85 GPIO_ACTIVE_HIGH>;
+	};
 };
 
 /*
@@ -1136,9 +1148,14 @@
 		};
 
 		ssp3-cs-pins {
-			groups = "P83";
+			groups = "P21", "P83";
 			function = "gpio_out";
 		};
+	};
+
+	fingerchip_pins: fingerchip-pins {
+		groups = "P85";
+		function = "gpio_out";
 	};
 
 	w1_pins: w1-pins {

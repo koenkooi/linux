@@ -67,14 +67,15 @@
 	post-pwm-on-delay-ms = <145>;
 };
 
-/*
- * The hx279x models carry the Atmel FingerChip swipe sensor. This unit's
- * board straps and hardware configuration block both report it as fitted.
- * It has no binding or driver, so SSP3 stays disabled as in the family
- * description.
- */
-
 /* This unit's strap word and hardware configuration block read grade 3. */
 &{/cpus/cpu@0} {
 	marvell,speed-grade = <3>;
+};
+
+/*
+ * The hx279x models carry the Atmel FingerChip swipe sensor. This unit's
+ * board straps and hardware configuration block both report it as fitted.
+ */
+&ssp3 {
+	status = "okay";
 };
