@@ -25,6 +25,8 @@ menuconfig IRDA
 comment "IrDA protocols"
 	depends on IRDA
 
+source "drivers/staging/irda/net/irlan/Kconfig"
+
 source "drivers/staging/irda/net/ircomm/Kconfig"
 
 config IRDA_ULTRA
