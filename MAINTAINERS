@@ -19233,6 +19233,7 @@ MSYSTEMS DISKONCHIP G3 MTD DRIVER
 M:	Robert Jarzmik <robert.jarzmik@free.fr>
 L:	linux-mtd@lists.infradead.org
 S:	Maintained
+F:	Documentation/devicetree/bindings/mtd/m-systems,diskonchip-g3.yaml
 F:	drivers/mtd/devices/docg3*
 
 MT9M114 ONSEMI SENSOR DRIVER
