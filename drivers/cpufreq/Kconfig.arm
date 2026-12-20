@@ -269,6 +269,7 @@ config ARM_TI_CPUFREQ
 config ARM_PXA2xx_CPUFREQ
 	tristate "Intel PXA2xx CPUfreq driver"
 	depends on PXA27x || PXA25x || COMPILE_TEST
+	select PM_OPP
 	help
 	  This add the CPUFreq driver support for Intel PXA2xx SOCs.
 
