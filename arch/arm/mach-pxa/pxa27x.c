@@ -21,6 +21,8 @@
 #include <linux/syscore_ops.h>
 #include <linux/io.h>
 #include <linux/irq.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/platform_data/i2c-pxa.h>
 #include <linux/platform_data/mmp_dma.h>
 #include <linux/soc/pxa/cpu.h>
@@ -286,6 +288,33 @@ void __init pxa27x_set_i2c_power_info(struct i2c_pxa_platform_data *info)
 	pxa_register_device(&pxa27x_device_i2c_power, info);
 }
 
+#define PXA27X_PWRI2C_BASE	0x40f00180
+
+/*
+ * PCFR_PI2CEN gives GPIO3 and GPIO4 to the power I2C controller. On a
+ * devicetree boot nothing else sets it, so set it here when the board
+ * enables the controller, as pxa27x_set_i2c_power_info() does for a board
+ * file.
+ */
+static void __init pxa27x_dt_enable_power_i2c(void)
+{
+	struct device_node *np;
+	struct resource res;
+
+	for_each_compatible_node(np, NULL, "mrvl,pxa-i2c") {
+		if (of_address_to_resource(np, 0, &res) ||
+		    res.start != PXA27X_PWRI2C_BASE ||
+		    !of_device_is_available(np))
+			continue;
+
+		local_irq_disable();
+		PCFR |= PCFR_PI2CEN;
+		local_irq_enable();
+		of_node_put(np);
+		break;
+	}
+}
+
 static struct platform_device *devices[] __initdata = {
 	&pxa27x_device_gpio,
 	&pxa27x_device_udc,
@@ -358,6 +387,8 @@ static int __init pxa27x_init(void)
 			pxa2xx_set_dmac_info(&pxa27x_dma_pdata);
 			ret = platform_add_devices(devices,
 						   ARRAY_SIZE(devices));
+		} else {
+			pxa27x_dt_enable_power_i2c();
 		}
 	}
 
