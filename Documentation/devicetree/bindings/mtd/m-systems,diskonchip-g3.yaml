@@ -4,22 +4,27 @@
 $id: http://devicetree.org/schemas/mtd/m-systems,diskonchip-g3.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: M-Systems DiskOnChip G3
+title: M-Systems DiskOnChip G3 and G4
 
 maintainers:
   - Robert Jarzmik <robert.jarzmik@free.fr>
+  - Koen Kooi <koen@dominion.thruhere.net>
 
 description:
-  The M-Systems (later SanDisk) DiskOnChip G3 is a NAND flash device of 64
-  to 256 MiB with an internal controller, attached to a memory bus through
-  a small register window.
+  The M-Systems (later SanDisk) DiskOnChip G3 and G4 are NAND flash devices
+  with an internal controller, attached to a memory bus through an 8 KiB
+  window that holds a boot block, a data port and the control registers.
+  The G3 holds 64 to 256 MiB of flash; the G4 holds 128 MiB of MLC flash
+  per die and was also made as a two-die part.
 
 allOf:
   - $ref: mtd.yaml#
 
 properties:
   compatible:
-    const: m-systems,diskonchip-g3
+    enum:
+      - m-systems,diskonchip-g3
+      - m-systems,diskonchip-g4
 
   reg:
     maxItems: 1
