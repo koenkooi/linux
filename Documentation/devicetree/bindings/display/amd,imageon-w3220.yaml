@@ -74,6 +74,14 @@ properties:
       - const: fb
       - const: wrap
 
+  interrupts:
+    maxItems: 1
+    description:
+      The chip's INTB interrupt output. The display controller raises it
+      when the scanout reaches a programmed line, which the driver uses
+      as its vertical blanking event. Without it, vertical blanking is
+      paced by a software timer.
+
   reset-gpios:
     maxItems: 1
     description:
@@ -167,12 +175,15 @@ additionalProperties: false
 examples:
   - |
     #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
 
     display@8000000 {
         compatible = "amd,imageon-w3220";
         reg = <0x08000000 0x10>, <0x08010000 0x2000>, <0x08800000 0x200000>,
               <0x08080000 0x40000>;
         reg-names = "cfg", "reg", "fb", "wrap";
+        interrupt-parent = <&gpio>;
+        interrupts = <13 IRQ_TYPE_EDGE_RISING>;
 
         reset-gpios = <&gpio 61 GPIO_ACTIVE_LOW>;
 
