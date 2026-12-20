@@ -19,6 +19,13 @@ description:
 
 allOf:
   - $ref: mtd.yaml#
+  - if:
+      properties:
+        compatible:
+          const: m-systems,diskonchip-g4
+    then:
+      properties:
+        reg-io-width: false
 
 properties:
   compatible:
@@ -28,6 +35,16 @@ properties:
 
   reg:
     maxItems: 1
+
+  reg-io-width:
+    description:
+      Width in bytes of every access to the window. Set to 2 when the
+      memory bus cannot perform byte writes to the chip, for instance a
+      PXA27x chip select programmed as 16-bit non-burst flash, which only
+      allows writes of the full bus width. Without the property both byte
+      and 16-bit accesses are used.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    const: 2
 
 required:
   - compatible
@@ -40,5 +57,12 @@ examples:
     flash@0 {
         compatible = "m-systems,diskonchip-g3";
         reg = <0x0 0x2000>;
+    };
+
+  - |
+    flash@8000000 {
+        compatible = "m-systems,diskonchip-g3";
+        reg = <0x08000000 0x2000>;
+        reg-io-width = <2>;
     };
 ...
