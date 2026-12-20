@@ -12,10 +12,12 @@ maintainers:
 description: |
   Thermal swipe fingerprint sensor with a pixel array of 8 rows by 232
   columns at 4 bits per pixel. It has two SPI slave interfaces on the same
-  clock and data lines, each with its own chip select: a slow interface
-  carrying single-byte commands for the control registers, and a fast
-  interface that clocks out one frame as 32-bit words, a header word
-  followed by one word per column.
+  clock and data lines, each with its own chip select, both in SPI mode 3.
+  The chip selects are active low and are normally GPIOs of the controller
+  (cs-gpios). The sensor has no interrupt line, supply or chip ID register.
+  The slow interface carries single-byte commands for the control
+  registers, and the fast interface clocks out one frame as 32-bit words, a
+  header word followed by one word per column.
 
 allOf:
   - $ref: /schemas/spi/spi-peripheral-props.yaml#
@@ -26,8 +28,12 @@ properties:
 
   reg:
     items:
-      - description: Chip select of the control register interface
-      - description: Chip select of the pixel readout interface
+      - description:
+          Chip select of the control register interface, 8-bit words at about
+          99 kHz. Active low.
+      - description:
+          Chip select of the pixel readout interface, 32-bit words at up to
+          13 MHz. Active low.
 
   spi-cpha: true
 
@@ -35,6 +41,8 @@ properties:
 
   reset-gpios:
     maxItems: 1
+    description:
+      Active-high reset input, pulsed for about 20 microseconds.
 
 required:
   - compatible
