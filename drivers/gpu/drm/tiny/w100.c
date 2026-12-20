@@ -49,11 +49,16 @@
  * The W100 differs in its GRAPHIC_CTRL layout, takes no bus-master
  * memory settings and runs its QVGA timing from the crystal; the corgi
  * board data comes from the former arch/arm/mach-pxa/corgi.c. The W3200
- * is not supported. The chip interrupt is not used, because the device
- * tree does not describe it; vblank events come from a timer instead.
- * That timer runs at the rate of the mode, which the vblank helpers take
- * from the CRTC mode, so with a turned scanout and its slower pixel clock
- * the events come faster than the panel refreshes.
+ * is not supported.
+ *
+ * Vblank events come from the chip interrupt when the device tree
+ * describes it: the display controller's vertical line counter is armed at
+ * the last active line, so each event marks the start of vertical
+ * blanking, when the double-buffered display registers take effect.
+ * Without the interrupt, or when the chip never raises it, the events come
+ * from a timer that runs at the rate of the CRTC mode, so with a turned
+ * scanout and its slower pixel clock they come faster than the panel
+ * refreshes.
  *
  * System sleep follows w100fb: the atomic helpers switch the display
  * and the bridge chain off, the chip's clocks and memory interface go
@@ -82,9 +87,11 @@
 #include <linux/backlight.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
@@ -93,6 +100,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
@@ -460,6 +468,28 @@
 #define W100_CIF_CNTL_INTERRUPT_ACTIVE_HIGH		BIT(20)
 #define W100_CIF_CNTL_DIS_SYSTEM_BITS			BIT(26)
 #define W100_CIF_CNTL_DIS_MR				BIT(27)
+
+/* cif_io_t intb_srp, the INTB pad's slew-rate control, which the stock
+ * WinCE driver sets when it hooks the interrupt.
+ */
+#define W100_CIF_IO_INTB_SRP				BIT(20)
+
+/* GEN_INT_CNTL and GEN_INT_STATUS: the same bit enables a source in the
+ * former and reports and acknowledges it in the latter. Only the vertical
+ * line source is used.
+ */
+#define W100_GEN_INT_CRTC_VLINE				BIT(1)
+
+#define W100_REG_GEN_STATUS		0x054c	/* mmGEN_STATUS */
+
+/* Reads 0 while the CRTC is in vertical blank. */
+#define W100_GEN_STATUS_NOT_VBLANK			BIT(10)
+
+/* disp_int_cntl_t vline_int_pos, and the active_v_disp_t end line it is
+ * set to.
+ */
+#define W100_DISP_INT_CNTL_VLINE_INT_POS		GENMASK(9, 0)
+#define W100_ACTIVE_V_DISP_END				GENMASK(25, 16)
 
 /* cif_read_dbg_t */
 #define W100_CIF_READ_DBG_DIS_RD_SAME_BYTE_TO_TRIG_FETCH BIT(17)
@@ -1359,6 +1389,23 @@ struct w100_device {
 	bool ring_ready;
 	const struct firmware *fw;
 	bool fw_warned;
+
+	/*
+	 * Chip interrupt, 0 when the device tree describes none. @irq_lock
+	 * covers the read-modify-write of mmGEN_INT_CNTL against the
+	 * handler, and the two reasons the vertical line source is armed:
+	 * @irq_vblank while DRM has vblank enabled, @irq_check while
+	 * w100_vblank_check() waits for one event in @irq_seen.
+	 * @vblank_irq selects the vblank source and is only written while
+	 * vblank is off; @vblank_irq_dead records that a check failed.
+	 */
+	int irq;
+	spinlock_t irq_lock;
+	bool irq_vblank;
+	bool irq_check;
+	struct completion irq_seen;
+	bool vblank_irq_dead;
+	bool vblank_irq;
 };
 
 #define to_w100(_dev) container_of(_dev, struct w100_device, drm)
@@ -1417,6 +1464,17 @@ static void w100_chip_bringup(struct w100_device *w100)
 	val |= W100_CIF_READ_DBG_DIS_RD_SAME_BYTE_TO_TRIG_FETCH;
 	writel(val, w100->regs + W100_REG_CIF_READ_DBG);
 
+	/*
+	 * A source left armed by the boot loader would hold INTB high, and a
+	 * line that never falls gives the edge-triggered host input no
+	 * further edges, so start with every source masked and acknowledged.
+	 * This comes before intb_oe is set below, so a source still pending
+	 * from the boot loader never reaches the pad as a stray edge.
+	 */
+	writel(0, w100->regs + W100_REG_GEN_INT_CNTL);
+	writel(readl(w100->regs + W100_REG_GEN_INT_STATUS),
+	       w100->regs + W100_REG_GEN_INT_STATUS);
+
 	/* mmCIF_CNTL: clear en_wait_to_compensate_dq_prop_dly, set
 	 * dis_system_bits/dis_mr/intb_oe/interrupt_active_high --
 	 * w100fb.c:913-919.
@@ -1426,6 +1484,11 @@ static void w100_chip_bringup(struct w100_device *w100)
 	val |= W100_CIF_CNTL_INTB_OE | W100_CIF_CNTL_INTERRUPT_ACTIVE_HIGH |
 	       W100_CIF_CNTL_DIS_SYSTEM_BITS | W100_CIF_CNTL_DIS_MR;
 	writel(val, w100->regs + W100_REG_CIF_CNTL);
+
+	if (w100->irq > 0) {
+		val = readl(w100->regs + W100_REG_CIF_IO);
+		writel(val | W100_CIF_IO_INTB_SRP, w100->regs + W100_REG_CIF_IO);
+	}
 
 	/*
 	 * cfgINTF_CNTL/cfgCPU_DEFAULTS: the recovered driver ORs
@@ -1879,38 +1942,29 @@ static void w100_set_dispregs(struct w100_device *w100, const struct w100_hw_mod
 }
 
 /*
- * w100_vsync() in the recovered driver (w100fb.c:1591-1628) -- an
- * internal busy-wait on one vline interrupt event used purely to pace
- * w100fb_activate_var()'s own register reprogramming sequence, unrelated
- * to W3220_IRQ (which no driver has ever used, see the file comment) and
- * unrelated to DRM's vblank machinery, which runs from a timer because
- * the chip's interrupt line is not described in the device tree. Ported
- * as a private synchronisation helper only.
+ * Paces the mode set's register reprogramming to the start of a vertical
+ * blank, as w100_vsync() did in the recovered driver (w100fb.c:1591-1628).
+ * That one enabled the vline interrupt source and polled its status, which
+ * with intb_oe set drives INTB and makes the handler run with nothing to
+ * claim. The stock WinCE driver waits for vblank on a bit in mmGEN_STATUS
+ * instead, out of blank first and then into it, which touches no
+ * interrupt register.
  */
 static void w100_wait_vline(struct w100_device *w100)
 {
-	u32 val;
 	int timeout = 30000;	/* 30 ms > 16.8 ms, w100fb.c:1594 */
 
-	val = readl(w100->regs + W100_REG_ACTIVE_V_DISP);
-	writel((val >> 16) & 0x3ff, w100->regs + W100_REG_DISP_INT_CNTL);
-
-	val = readl(w100->regs + W100_REG_GEN_INT_CNTL);
-	val &= ~BIT(1);
-	writel(val, w100->regs + W100_REG_GEN_INT_CNTL);
-	writel(BIT(1), w100->regs + W100_REG_GEN_INT_STATUS);
-	writel(val | BIT(1), w100->regs + W100_REG_GEN_INT_CNTL);
-	writel(BIT(1), w100->regs + W100_REG_GEN_INT_STATUS);
-
-	while (timeout > 0) {
-		if (readl(w100->regs + W100_REG_GEN_INT_STATUS) & BIT(1))
-			break;
+	while (timeout > 0 &&
+	       !(readl(w100->regs + W100_REG_GEN_STATUS) & W100_GEN_STATUS_NOT_VBLANK)) {
 		udelay(1);
 		timeout--;
 	}
 
-	writel(val, w100->regs + W100_REG_GEN_INT_CNTL);
-	writel(BIT(1), w100->regs + W100_REG_GEN_INT_STATUS);
+	while (timeout > 0 &&
+	       (readl(w100->regs + W100_REG_GEN_STATUS) & W100_GEN_STATUS_NOT_VBLANK)) {
+		udelay(1);
+		timeout--;
+	}
 }
 
 static void w100_update_disable(struct w100_device *w100)
@@ -2128,8 +2182,8 @@ static void w100_2d_setup_locked(struct w100_device *w100,
  * There is no fence, no scheduler and no dma_fence
  * signalling. This hardware has no completion interrupt to hang one on:
  * mmCP_RB_RPTR_ADDR writeback is left disabled exactly as kdrive leaves
- * it, and the board's W3220_IRQ line (PXA GPIO13) has never been wired
- * by any driver for this chip. Completion is polled -- see
+ * it, and the driver enables only the vertical line source of the chip
+ * interrupt. Completion is polled -- see
  * w100_cp_ring_drain() -- which is what both this hardware and this
  * driver's callers actually want, since every caller either reads the
  * result back or hands the memory straight to a CPU copy.
@@ -3931,9 +3985,8 @@ static void w100_overlay_program(struct w100_device *w100,
 	 * (lib/overlay.c:265-277) and around the mmVIDEO_H_POS/V_POS block in
 	 * ac_overlay_setpos() (lib/overlay.c:340-344). Collapsing its three
 	 * separate brackets (setup, setpos, enable) into one is what makes
-	 * this a genuinely atomic, tear-free plane update, and it needs no
-	 * vblank interrupt -- which matters, because this driver has none:
-	 * its vblank events come from a timer.
+	 * this a genuinely atomic, tear-free plane update without waiting
+	 * for a vblank.
 	 */
 	w100_update_disable(w100);
 
@@ -4248,6 +4301,174 @@ static int w100_overlay_plane_init(struct w100_device *w100)
 }
 
 /* ------------------------------------------------------------------ */
+/*
+ * Vblank from the chip interrupt.
+ *
+ * INTB is a level output that the host samples on its rising edge, so a
+ * source still pending when the handler returns would keep the line high
+ * and no later event could raise another edge. The handler therefore masks
+ * every source before it acknowledges and restores the mask afterwards:
+ * with the mask clear the line falls, and anything that became pending
+ * meanwhile raises it again. The stock WinCE driver's handler does the
+ * same.
+ */
+
+/* More than five frames of the VGA timing, which runs at about 57 Hz. */
+#define W100_VBLANK_CHECK_MS	100
+
+/* Called with irq_lock held. */
+static void w100_vline_irq_arm(struct w100_device *w100, bool arm)
+{
+	u32 cntl, vdisp;
+
+	cntl = readl(w100->regs + W100_REG_GEN_INT_CNTL);
+
+	if (arm) {
+		vdisp = readl(w100->regs + W100_REG_ACTIVE_V_DISP);
+		writel(FIELD_PREP(W100_DISP_INT_CNTL_VLINE_INT_POS,
+				  FIELD_GET(W100_ACTIVE_V_DISP_END, vdisp)),
+		       w100->regs + W100_REG_DISP_INT_CNTL);
+		writel(W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_STATUS);
+		writel(cntl | W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_CNTL);
+	} else {
+		writel(cntl & ~W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_CNTL);
+		writel(W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_STATUS);
+	}
+}
+
+static irqreturn_t w100_irq_handler(int irq, void *arg)
+{
+	struct w100_device *w100 = arg;
+	bool vblank, check;
+	u32 cntl, pending;
+
+	spin_lock(&w100->irq_lock);
+
+	vblank = w100->irq_vblank;
+	check = w100->irq_check;
+	if (!vblank && !check) {
+		spin_unlock(&w100->irq_lock);
+		return IRQ_NONE;
+	}
+
+	cntl = readl(w100->regs + W100_REG_GEN_INT_CNTL);
+	pending = readl(w100->regs + W100_REG_GEN_INT_STATUS) & cntl &
+		  W100_GEN_INT_CRTC_VLINE;
+	if (pending) {
+		writel(0, w100->regs + W100_REG_GEN_INT_CNTL);
+		writel(pending, w100->regs + W100_REG_GEN_INT_STATUS);
+		writel(cntl, w100->regs + W100_REG_GEN_INT_CNTL);
+	}
+
+	spin_unlock(&w100->irq_lock);
+
+	if (!pending)
+		return IRQ_NONE;
+
+	if (check)
+		complete(&w100->irq_seen);
+	if (vblank)
+		drm_crtc_handle_vblank(&w100->crtc);
+
+	return IRQ_HANDLED;
+}
+
+/*
+ * Nothing has shown that the W3220 drives INTB on the hx4700 or that the
+ * vertical line source fires, and a vblank source that stays silent would
+ * stall every page flip. So each CRTC enable waits for one event with
+ * vblank still off, and the driver falls back to the timer for good if
+ * none arrives. Checking every enable rather than only the first catches
+ * a source that worked once and then stopped, after a resume or a mode
+ * change; once it has failed the check is skipped, so a board whose
+ * interrupt never arrives pays the wait only once.
+ */
+static void w100_vblank_check(struct w100_device *w100)
+{
+	unsigned long flags;
+	unsigned long left;
+
+	if (w100->irq <= 0 || w100->vblank_irq_dead)
+		return;
+
+	reinit_completion(&w100->irq_seen);
+
+	spin_lock_irqsave(&w100->irq_lock, flags);
+	w100->irq_check = true;
+	w100_vline_irq_arm(w100, true);
+	spin_unlock_irqrestore(&w100->irq_lock, flags);
+
+	left = wait_for_completion_timeout(&w100->irq_seen,
+					   msecs_to_jiffies(W100_VBLANK_CHECK_MS));
+
+	spin_lock_irqsave(&w100->irq_lock, flags);
+	w100->irq_check = false;
+	w100_vline_irq_arm(w100, false);
+	spin_unlock_irqrestore(&w100->irq_lock, flags);
+
+	if (!left) {
+		w100->vblank_irq_dead = true;
+		w100->vblank_irq = false;
+		drm_warn(&w100->drm, "no interrupt from the chip in %u ms, vblank from a timer\n",
+			 W100_VBLANK_CHECK_MS);
+		return;
+	}
+
+	if (!w100->vblank_irq)
+		drm_info(&w100->drm, "vblank from the chip interrupt\n");
+	w100->vblank_irq = true;
+}
+
+static int w100_crtc_enable_vblank(struct drm_crtc *crtc)
+{
+	struct w100_device *w100 = to_w100(crtc->dev);
+	unsigned long flags;
+
+	if (!w100->vblank_irq)
+		return drm_crtc_vblank_helper_enable_vblank_timer(crtc);
+
+	spin_lock_irqsave(&w100->irq_lock, flags);
+	w100->irq_vblank = true;
+	w100_vline_irq_arm(w100, true);
+	spin_unlock_irqrestore(&w100->irq_lock, flags);
+
+	return 0;
+}
+
+static void w100_crtc_disable_vblank(struct drm_crtc *crtc)
+{
+	struct w100_device *w100 = to_w100(crtc->dev);
+	unsigned long flags;
+
+	if (!w100->vblank_irq) {
+		drm_crtc_vblank_helper_disable_vblank_timer(crtc);
+		return;
+	}
+
+	spin_lock_irqsave(&w100->irq_lock, flags);
+	w100->irq_vblank = false;
+	w100_vline_irq_arm(w100, false);
+	spin_unlock_irqrestore(&w100->irq_lock, flags);
+}
+
+/*
+ * With the interrupt, returning false makes the vblank core stamp each
+ * event with the time the handler ran.
+ */
+static bool w100_crtc_get_vblank_timestamp(struct drm_crtc *crtc, int *max_error,
+					   ktime_t *vblank_time, bool in_vblank_irq)
+{
+	struct w100_device *w100 = to_w100(crtc->dev);
+
+	if (w100->vblank_irq)
+		return false;
+
+	return drm_crtc_vblank_helper_get_vblank_timestamp_from_timer(crtc, max_error,
+								      vblank_time,
+								      in_vblank_irq);
+}
+
+/* ------------------------------------------------------------------ */
 
 static enum drm_mode_status w100_crtc_helper_mode_valid(struct drm_crtc *crtc,
 							  const struct drm_display_mode *mode)
@@ -4303,6 +4524,8 @@ static void w100_crtc_helper_atomic_enable(struct drm_crtc *crtc, struct drm_ato
 	 */
 	if (!w100->bridge)
 		backlight_enable(w100->backlight);
+
+	w100_vblank_check(w100);
 
 	drm_dev_exit(idx);
 
@@ -4372,7 +4595,9 @@ static const struct drm_crtc_funcs w100_crtc_funcs = {
 	.page_flip = drm_atomic_helper_page_flip,
 	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
-	DRM_CRTC_VBLANK_TIMER_FUNCS,
+	.enable_vblank = w100_crtc_enable_vblank,
+	.disable_vblank = w100_crtc_disable_vblank,
+	.get_vblank_timestamp = w100_crtc_get_vblank_timestamp,
 };
 
 static const struct drm_encoder_funcs w100_encoder_funcs = {
@@ -4715,6 +4940,9 @@ static int w100_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	spin_lock_init(&w100->irq_lock);
+	init_completion(&w100->irq_seen);
+
 	/*
 	 * Registered unconditionally, before anything can load the
 	 * microcode: the fetch itself happens lazily on the first mode
@@ -4799,7 +5027,21 @@ static int w100_probe(struct platform_device *pdev)
 				      chip_id, w100->info->name, w100->info->chip_id);
 	drm_info(drm, "Found %s (chip ID 0x%08x)\n", w100->info->name, chip_id);
 
+	w100->irq = platform_get_irq_optional(pdev, 0);
+	if (w100->irq == -ENXIO)
+		w100->irq = 0;
+	else if (w100->irq < 0)
+		return dev_err_probe(dev, w100->irq, "failed to get the interrupt\n");
+
 	w100_chip_bringup(w100);
+
+	/* After the bring-up, which leaves every chip source masked. */
+	if (w100->irq) {
+		ret = devm_request_irq(dev, w100->irq, w100_irq_handler, 0,
+				       dev_name(dev), w100);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to request the interrupt\n");
+	}
 
 	/* The video front-end comes out of reset in an undefined state and
 	 * nothing in this driver touches it again unless an overlay commit
