@@ -38,13 +38,13 @@
  * mmCP_* register.
  *
  * The chip's own fixed-function video front-end is driven as a second
- * KMS plane (DRM_PLANE_TYPE_OVERLAY): planar YUV scanned out of video
- * memory, converted to RGB and integer-upscaled in hardware, and
- * composited above the graphics plane by the CRTC. Neither w100fb nor
+ * KMS plane (DRM_PLANE_TYPE_OVERLAY): planar YUV or 16-bit RGB scanned
+ * out of video memory, YUV converted to RGB in hardware, integer-upscaled
+ * and composited above the graphics plane by the CRTC. Neither w100fb nor
  * kdrive touched that block, so the overlay register protocol is ported
  * from libw100 0.0.2's lib/overlay.c (GPLv2, Manuel Teira, 2006), with
- * the mplayer libvo backend vo_imageon.c as the reference consumer. The
- * overlay section below cites the per-register sources.
+ * the mplayer libvo backend vo_imageon.c as the reference consumer, and
+ * the RGB source format from the stock vendor drivers of the chip.
  *
  * The W100 differs in its GRAPHIC_CTRL layout, takes no bus-master
  * memory settings and runs its QVGA timing from the crystal; the corgi
@@ -260,6 +260,7 @@
 #define W100_REG_VIDEO_V_PITCH		0x0450	/* mmVIDEO_V_PITCH */
 #define W100_REG_VIDEO_H_POS		0x0454	/* mmVIDEO_H_POS */
 #define W100_REG_VIDEO_V_POS		0x0458	/* mmVIDEO_V_POS */
+#define W100_REG_DISP_DEBUG		0x04d4	/* mmDISP_DEBUG */
 /* Block GFX, the chip's 2D drawing engine ("E2"): a ROP3 blitter that
  * reads and writes the chip's own memory only. Offsets from the
  * recovered w100fb.h:121-146,195, plus the one register that file never
@@ -539,8 +540,7 @@
  * fields this driver ever sets are named. Every other bit is written as 0,
  * matching the zero-initialised shadow word libw100's own
  * ac_overlay_setup() builds: uv_combine[9] (planar U/V, not interleaved),
- * video_ch_sel[19] (the RGB source path, not implemented -- see the
- * overlay section), video_portrait[21:20] (no rotation here),
+ * video_portrait[21:20] (no rotation here),
  * video_inv_hor[24] (see w100_overlay_plane_init()), gamma_sel[27:26],
  * dis_limit[28], en_uv_hblend[29] and rgb_gamma_sel[31:30].
  */
@@ -552,9 +552,30 @@
 #define W100_VIDEO_CTRL_HOR_EXP		GENMASK(6, 5)
 #define W100_VIDEO_CTRL_VER_EXP		GENMASK(8, 7)
 #define W100_VIDEO_CTRL_TOTAL_REQ_VIDEO	GENMASK(18, 10)
+#define W100_VIDEO_CTRL_VIDEO_CH_SEL		BIT(19)
 #define W100_VIDEO_CTRL_YUV2RGB_EN		BIT(22)
 #define W100_VIDEO_CTRL_YUV2RGB_OPTION		BIT(23)
 #define W100_VIDEO_CTRL_VIDEO_INV_VER		BIT(25)
+
+/*
+ * mmDISP_DEBUG bits 8:4 hold the format of an RGB overlay source: bit 4
+ * marks direct colour and bits 8:5 the 16-bit layout. The stock vendor
+ * drivers write the same codes and clear the field for a YUV source. No
+ * register map names the field.
+ */
+#define W100_DISP_DEBUG_VIDEO_DIRECT		BIT(4)
+#define W100_DISP_DEBUG_VIDEO_FORMAT		GENMASK(8, 5)
+#define W100_DISP_DEBUG_VIDEO_RGB		GENMASK(8, 4)
+#define W100_VIDEO_FORMAT_XRGB4444		5
+#define W100_VIDEO_FORMAT_XRGB1555		6
+#define W100_VIDEO_FORMAT_RGB565		0xe
+
+/*
+ * mmDISP_DEBUG2 bit 30, the first of the two bits w100fb set as its "Hack
+ * for overlay in ext memory". The stock WinCE driver sets it for a planar
+ * YUV overlay source and clears it for an RGB one.
+ */
+#define W100_DISP_DEBUG2_VIDEO_YUV		BIT(30)
 
 /* graphic_key_t (lib/w100regs.h:1492-1495) -- one 16-bit key value plus one
  * 16-bit compare mask, matching libw100's own ac_ovlkey_t
@@ -3681,10 +3702,12 @@ static const struct drm_plane_funcs w100_primary_plane_funcs = {
  *    RGB565 through the primary plane. A zero-copy VRAM-backed GEM object
  *    would need a driver-private allocation ioctl, i.e. new UAPI, which
  *    this plane does not add.
- *  - Only planar YUV. The RGB source path (video_ch_sel = 1) additionally
- *    needs the mmDISP_DEBUG format bits libw100 pokes
- *    (lib/overlay.c:93-132) whose meaning is undocumented magic in that
- *    source too, and no known consumer ever used it.
+ *  - Planar YUV, or 16-bit RGB through the RGB source path (video_ch_sel),
+ *    which the stock WinCE driver of the W3220 and Sharp's W100 library
+ *    program the same way: the format code in mmDISP_DEBUG, no colour
+ *    conversion, one plane at the luma offset and pitch. Their 4 and 8
+ *    bits per pixel RGB sources are palette formats whose palette no
+ *    source locates, so they are not offered.
  *  - Only integer scaling. Continuous scaling on this chip was never an
  *    overlay capability: vo_imageon.c gets it from the E2 2D engine
  *    (mmE2_ARITHMETIC_CNTL's E2_OPC_SCALE_SRC2) into a second,
@@ -3692,16 +3715,46 @@ static const struct drm_plane_funcs w100_primary_plane_funcs = {
  *    not brought up by this driver.
  */
 
-/* Both formats are three separate planes with independent offset and pitch
- * registers, matching libw100's FMT_YUV420 (8-bit Y, 2x2-subsampled U and
- * V) and FMT_YUV422 (8-bit Y, 2x1-subsampled U and V) surface specs
+/* Both YUV formats are three separate planes with independent offset and
+ * pitch registers, matching libw100's FMT_YUV420 (8-bit Y, 2x2-subsampled U
+ * and V) and FMT_YUV422 (8-bit Y, 2x1-subsampled U and V) surface specs
  * (lib/surfspec.c:146-203). Note there is no interleaved-chroma mode with
- * uv_combine off, so NV12 is not a thing here.
+ * uv_combine off, so NV12 is not a thing here. The RGB formats are the
+ * three 16-bit layouts of the RGB source path.
  */
 static const u32 w100_overlay_plane_formats[] = {
 	DRM_FORMAT_YUV420,
 	DRM_FORMAT_YUV422,
+	DRM_FORMAT_RGB565,
+	DRM_FORMAT_XRGB1555,
+	DRM_FORMAT_XRGB4444,
 };
+
+/*
+ * The mmDISP_DEBUG field value for an RGB source, 0 for YUV. The channel
+ * order of the 555 and 444 layouts is taken to be the primary plane's,
+ * red in the top bits; no source states it.
+ */
+static u32 w100_overlay_rgb_format(u32 fourcc)
+{
+	u32 code;
+
+	switch (fourcc) {
+	case DRM_FORMAT_RGB565:
+		code = W100_VIDEO_FORMAT_RGB565;
+		break;
+	case DRM_FORMAT_XRGB1555:
+		code = W100_VIDEO_FORMAT_XRGB1555;
+		break;
+	case DRM_FORMAT_XRGB4444:
+		code = W100_VIDEO_FORMAT_XRGB4444;
+		break;
+	default:
+		return 0;
+	}
+
+	return W100_DISP_DEBUG_VIDEO_DIRECT | FIELD_PREP(W100_DISP_DEBUG_VIDEO_FORMAT, code);
+}
 
 static const u64 w100_overlay_plane_format_modifiers[] = {
 	DRM_FORMAT_MOD_LINEAR,
@@ -3751,45 +3804,54 @@ static void w100_overlay_park(struct w100_device *w100)
 	w100_update_enable(w100);
 }
 
-/* Every plane of both supported formats carries one 8-bit sample per
- * (subsampled) pixel, so a plane's size in bytes is just its subsampled
- * pixel count and the whole surface is the sum over its planes.
+/*
+ * The VRAM pitch of one plane of a @width pixels wide source. YUV planes
+ * are packed tightly, which is what makes the budget in
+ * W100_OVERLAY_VRAM_SIZE add up. An RGB line is padded to 8 bytes, the
+ * pitch granularity Sharp's library requires of an overlay source; a
+ * full-width 16-bit source needs no padding, so it still fits.
  */
+static unsigned int w100_overlay_pitch(const struct drm_format_info *format,
+				       unsigned int index, unsigned int width)
+{
+	unsigned int bytes = width / (index ? format->hsub : 1) * format->cpp[index];
+
+	return format->is_yuv ? bytes : ALIGN(bytes, 8);
+}
+
 static unsigned int w100_overlay_src_size(const struct drm_format_info *format,
 					  unsigned int width, unsigned int height)
 {
 	unsigned int i, size = 0;
 
 	for (i = 0; i < format->num_planes; i++)
-		size += (width / (i ? format->hsub : 1)) *
+		size += w100_overlay_pitch(format, i, width) *
 			(height / (i ? format->vsub : 1));
 
 	return size;
 }
 
-/* Copy one already-subsampled source plane into the VRAM reservation.
- * Destination pitch is the copied width -- the reservation holds nothing
- * else, so packing the planes tightly is what makes the budget in
- * W100_OVERLAY_VRAM_SIZE add up.
- */
+/* Copy one already-subsampled source plane into the VRAM reservation. */
 static void w100_overlay_copy_plane(struct w100_device *w100,
 				    const struct drm_shadow_plane_state *shadow,
 				    const struct drm_framebuffer *fb,
 				    unsigned int index, unsigned int vram_offset,
-				    unsigned int src_x, unsigned int src_y,
-				    unsigned int width, unsigned int height)
+				    unsigned int pitch, unsigned int src_x,
+				    unsigned int src_y, unsigned int width,
+				    unsigned int height)
 {
 	struct iosys_map dst = IOSYS_MAP_INIT_VADDR_IOMEM(w100->vram);
 	struct iosys_map src = shadow->data[index];
+	unsigned int cpp = fb->format->cpp[index];
 	unsigned int y;
 
 	iosys_map_incr(&dst, vram_offset);
-	iosys_map_incr(&src, src_y * fb->pitches[index] + src_x);
+	iosys_map_incr(&src, src_y * fb->pitches[index] + src_x * cpp);
 
 	for (y = 0; y < height; y++) {
-		iosys_map_memcpy_to(&dst, 0, src.vaddr, width);
+		iosys_map_memcpy_to(&dst, 0, src.vaddr, width * cpp);
 		iosys_map_incr(&src, fb->pitches[index]);
-		iosys_map_incr(&dst, width);
+		iosys_map_incr(&dst, pitch);
 	}
 }
 
@@ -3872,6 +3934,14 @@ static int w100_overlay_plane_helper_atomic_check(struct drm_plane *plane,
 	if (w100_overlay_src_size(fb->format, src_w, src_h) > W100_OVERLAY_VRAM_SIZE)
 		return -EINVAL;
 
+	/*
+	 * Neither source that drives the RGB path sets video_inv_ver with
+	 * it, and the stock WinCE driver turns an RGB source with
+	 * video_portrait instead, so an RGB source is only shown upright.
+	 */
+	if (!fb->format->is_yuv && new_plane_state->rotation != DRM_MODE_ROTATE_0)
+		return -EINVAL;
+
 	return 0;
 }
 
@@ -3895,7 +3965,7 @@ static void w100_overlay_program(struct w100_device *w100,
 	unsigned int offset[DRM_FORMAT_MAX_PLANES], pitch[DRM_FORMAT_MAX_PLANES];
 	unsigned int src_x, src_y, src_w, src_h, dst_w, dst_h;
 	unsigned int i, vram_offset;
-	u32 ctrl;
+	u32 ctrl, rgb_format, val;
 
 	/* A plane still attached to the CRTC but entirely clipped away has no
 	 * register programming that makes sense; park the front-end instead of
@@ -3926,13 +3996,13 @@ static void w100_overlay_program(struct w100_device *w100,
 		unsigned int vsub = i ? fb->format->vsub : 1;
 		unsigned int lines = src_h / vsub;
 
-		pitch[i] = src_w / hsub;
+		pitch[i] = w100_overlay_pitch(fb->format, i, src_w);
 		offset[i] = W100_FB_BASE + vram_offset;
 
 		if (copy)
 			w100_overlay_copy_plane(w100, shadow, fb, i, vram_offset,
-						src_x / hsub, src_y / vsub,
-						pitch[i], lines);
+						pitch[i], src_x / hsub, src_y / vsub,
+						src_w / hsub, lines);
 
 		/* Vertical flip: the front-end walks the source backwards from
 		 * the address it is handed, so each plane points at its own
@@ -3945,29 +4015,37 @@ static void w100_overlay_program(struct w100_device *w100,
 	}
 
 	ctrl = W100_VIDEO_CTRL_EN_VIDEO_REQ | W100_VIDEO_CTRL_EN_VIDEO_CRTC |
-	       W100_VIDEO_CTRL_YUV2RGB_EN |
 	       FIELD_PREP(W100_VIDEO_CTRL_HOR_EXP, dst_w / src_w - 1) |
 	       FIELD_PREP(W100_VIDEO_CTRL_VER_EXP, dst_h / src_h - 1) |
-	       /* total_req_video, the per-line fetch request count, for the
-		* YUV path: (destination width + 3) / 4, from
-		* ac_overlay_setup()/ac_overlay_setpos() (lib/overlay.c:181,
-		* 337) -- both compute it from the *expanded* width.
+	       /* total_req_video, the per-line fetch request count, in 32-bit
+		* words of the *expanded* width: (width + 3) / 4 for the
+		* 8-bit luma of the YUV path, and (16 * width + 31) / 32 for
+		* a 16-bit RGB source, which also puts the field at bit 10.
 		*/
-	       FIELD_PREP(W100_VIDEO_CTRL_TOTAL_REQ_VIDEO, (dst_w + 3) / 4);
+	       FIELD_PREP(W100_VIDEO_CTRL_TOTAL_REQ_VIDEO,
+			  DIV_ROUND_UP(dst_w * fb->format->cpp[0], 4));
 
-	/* video_mode: 0 = YUV422, 1 = YUV420 */
-	if (fb->format->format == DRM_FORMAT_YUV420)
-		ctrl |= W100_VIDEO_CTRL_VIDEO_MODE;
+	rgb_format = w100_overlay_rgb_format(fb->format->format);
+	if (rgb_format) {
+		ctrl |= W100_VIDEO_CTRL_VIDEO_CH_SEL;
+	} else {
+		ctrl |= W100_VIDEO_CTRL_YUV2RGB_EN;
 
-	/*
-	 * On the hx4700 panel, BT.601- and BT.709-encoded test patches both
-	 * decoded as BT.601 with yuv2rgb_option set, so this is the one
-	 * setting known to give the only encoding the plane advertises.
-	 */
-	ctrl |= W100_VIDEO_CTRL_YUV2RGB_OPTION;
+		/* video_mode: 0 = YUV422, 1 = YUV420 */
+		if (fb->format->format == DRM_FORMAT_YUV420)
+			ctrl |= W100_VIDEO_CTRL_VIDEO_MODE;
 
-	if (plane_state->rotation & DRM_MODE_REFLECT_Y)
-		ctrl |= W100_VIDEO_CTRL_VIDEO_INV_VER;
+		/*
+		 * On the hx4700 panel, BT.601- and BT.709-encoded test patches
+		 * both decoded as BT.601 with yuv2rgb_option set, so this is
+		 * the one setting known to give the only encoding the plane
+		 * advertises.
+		 */
+		ctrl |= W100_VIDEO_CTRL_YUV2RGB_OPTION;
+
+		if (plane_state->rotation & DRM_MODE_REFLECT_Y)
+			ctrl |= W100_VIDEO_CTRL_VIDEO_INV_VER;
+	}
 
 	/* en_graphic_req_video must track keyer_en. libw100 does this in both
 	 * ac_overlay_enable() and ac_overlay_disable() (lib/overlay.c:29-31,
@@ -3990,21 +4068,36 @@ static void w100_overlay_program(struct w100_device *w100,
 	 */
 	w100_update_disable(w100);
 
+	/* The stock WinCE driver's order: format, key, control, offsets. */
+	val = readl(w100->regs + W100_REG_DISP_DEBUG);
+	val &= ~W100_DISP_DEBUG_VIDEO_RGB;
+	writel(val | rgb_format, w100->regs + W100_REG_DISP_DEBUG);
+
 	if (w100_state->colorkey_mode != W100_COLORKEY_DISABLED)
 		writel(FIELD_PREP(W100_GRAPHIC_KEY_COLOR, w100_state->colorkey) |
 		       FIELD_PREP(W100_GRAPHIC_KEY_MASK, w100_state->colorkey_mask),
 		       w100->regs + W100_REG_GRAPHIC_KEY);
 
-	/* Y, U and V are all unconditionally programmed: both advertised
-	 * formats are three-plane, so the loop above filled all three slots.
-	 */
 	writel(ctrl, w100->regs + W100_REG_VIDEO_CTRL);
 	writel(FIELD_PREP(W100_VIDEO_OFFSET, offset[0]), w100->regs + W100_REG_VIDEO_Y_OFFSET);
 	writel(FIELD_PREP(W100_VIDEO_PITCH, pitch[0]), w100->regs + W100_REG_VIDEO_Y_PITCH);
-	writel(FIELD_PREP(W100_VIDEO_OFFSET, offset[1]), w100->regs + W100_REG_VIDEO_U_OFFSET);
-	writel(FIELD_PREP(W100_VIDEO_PITCH, pitch[1]), w100->regs + W100_REG_VIDEO_U_PITCH);
-	writel(FIELD_PREP(W100_VIDEO_OFFSET, offset[2]), w100->regs + W100_REG_VIDEO_V_OFFSET);
-	writel(FIELD_PREP(W100_VIDEO_PITCH, pitch[2]), w100->regs + W100_REG_VIDEO_V_PITCH);
+
+	/* Every YUV format offered is three-plane; an RGB source has one. */
+	val = readl(w100->regs + W100_REG_DISP_DEBUG2);
+	if (fb->format->num_planes == 3) {
+		writel(FIELD_PREP(W100_VIDEO_OFFSET, offset[1]),
+		       w100->regs + W100_REG_VIDEO_U_OFFSET);
+		writel(FIELD_PREP(W100_VIDEO_PITCH, pitch[1]),
+		       w100->regs + W100_REG_VIDEO_U_PITCH);
+		writel(FIELD_PREP(W100_VIDEO_OFFSET, offset[2]),
+		       w100->regs + W100_REG_VIDEO_V_OFFSET);
+		writel(FIELD_PREP(W100_VIDEO_PITCH, pitch[2]),
+		       w100->regs + W100_REG_VIDEO_V_PITCH);
+		val |= W100_DISP_DEBUG2_VIDEO_YUV;
+	} else {
+		val &= ~W100_DISP_DEBUG2_VIDEO_YUV;
+	}
+	writel(val, w100->regs + W100_REG_DISP_DEBUG2);
 
 	writel(W100_DISP_RANGE(hw->left_margin + plane_state->dst.x1,
 			       hw->left_margin + plane_state->dst.x1 + dst_w),
