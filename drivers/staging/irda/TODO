@@ -1,0 +1,12 @@
+The IrDA stack and the drivers for the on-chip infrared ports of the
+PXA25x/PXA27x and SA-1100/SA-1110, the SIR device layer, the IrTTY line
+discipline and the serial dongle drivers.
+
+Before this can move out of staging:
+
+- bring the code in line with the kernel coding style;
+- replace the private debug and assertion macros, the hashbin and the
+  IrDA task machinery with the standard kernel facilities;
+- support network namespaces (AF_IRDA only works in the initial one);
+- describe transceivers with a mode-select line or power levels in the
+  devicetree, which the PXA and SA-1100 drivers cannot drive yet.
