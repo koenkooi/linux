@@ -27,6 +27,9 @@
 #include <linux/regulator/consumer.h>
 #include <linux/soc/pxa/cpu.h>
 #include <linux/io.h>
+#include <linux/cpu.h>
+#include <linux/of.h>
+#include <linux/pm_opp.h>
 
 #ifdef DEBUG
 static unsigned int freq_debug;
@@ -126,25 +129,32 @@ static struct pxa_freqs pxa27x_freqs[] = {
 static struct cpufreq_frequency_table
 	pxa27x_freq_table[NUM_PXA27x_FREQS+1];
 
-#ifdef CONFIG_REGULATOR
-
+/*
+ * Table setup never keeps a row that asks for a voltage without a regulator,
+ * nor a row without a voltage next to one: the first would run at whatever
+ * supply the boot loader left, the second would keep the voltage of the
+ * previous, possibly slower, row.
+ */
 static int pxa_cpufreq_change_voltage(const struct pxa_freqs *pxa_freq)
 {
-	int ret = 0;
-	int vmin, vmax;
+	int ret;
 
 	if (!cpu_is_pxa27x())
 		return 0;
 
-	vmin = pxa_freq->vmin;
-	vmax = pxa_freq->vmax;
-	if ((vmin == -1) || (vmax == -1))
+	if (pxa_freq->vmin < 0 || pxa_freq->vmax < 0) {
+		if (WARN_ON_ONCE(vcc_core))
+			return -EINVAL;
 		return 0;
+	}
 
-	ret = regulator_set_voltage(vcc_core, vmin, vmax);
+	if (WARN_ON_ONCE(!vcc_core))
+		return -EINVAL;
+
+	ret = regulator_set_voltage(vcc_core, pxa_freq->vmin, pxa_freq->vmax);
 	if (ret)
 		pr_err("Failed to set vcc_core to %d..%d uV: %d\n",
-		       vmin, vmax, ret);
+		       pxa_freq->vmin, pxa_freq->vmax, ret);
 	return ret;
 }
 
@@ -163,14 +173,6 @@ static void pxa_cpufreq_init_voltages(void)
 		pr_info("Found vcc_core regulator\n");
 	}
 }
-#else
-static int pxa_cpufreq_change_voltage(const struct pxa_freqs *pxa_freq)
-{
-	return 0;
-}
-
-static void pxa_cpufreq_init_voltages(void) { }
-#endif
 
 static void find_freq_tables(struct cpufreq_frequency_table **freq_table,
 			     const struct pxa_freqs **pxa_freqs)
@@ -191,15 +193,107 @@ static void find_freq_tables(struct cpufreq_frequency_table **freq_table,
 	}
 }
 
-static void pxa27x_guess_max_freq(void)
+static unsigned int pxa27x_nr_freqs = NUM_PXA27x_FREQS;
+static struct device *pxa27x_opp_dev;
+
+/*
+ * Narrow pxa27x_freqs[] down to the rows the board's operating-points-v2
+ * table lists. With a vcc_core regulator only rows carrying opp-microvolt are
+ * kept, and the voltage range comes from the table; without one only rows
+ * without it are kept, which the board runs at its boot voltage.
+ *
+ * Returns false when the cpu node has no table or it leaves nothing usable,
+ * which keeps the legacy table and the 416 MHz default in charge.
+ */
+static bool __init pxa27x_apply_opp_table(void)
 {
-	if (!pxa27x_maxfreq) {
-		pxa27x_maxfreq = 416000;
-		pr_info("PXA CPU 27x max frequency not defined (pxa27x_maxfreq), assuming pxa271 with %dkHz maxfreq\n",
-			pxa27x_maxfreq);
-	} else {
-		pxa27x_maxfreq *= 1000;
+	struct device *dev = get_cpu_device(0);
+	unsigned int i, n = 0;
+
+	if (!dev || dev_pm_opp_of_add_table(dev))
+		return false;
+
+	for (i = 0; i < NUM_PXA27x_FREQS; i++) {
+		struct pxa_freqs row = pxa27x_freqs[i];
+		struct dev_pm_opp *opp;
+		struct device_node *np;
+		bool has_supply, bad_supply;
+		u32 vmin = 0, vmax = 0;
+
+		opp = dev_pm_opp_find_freq_exact(dev, row.khz * 1000UL, true);
+		if (IS_ERR(opp))
+			continue;
+
+		/*
+		 * The OPP core drops the voltages unless it was given the
+		 * regulator names, so read the property itself.
+		 */
+		np = dev_pm_opp_get_of_node(opp);
+		has_supply = np && of_property_present(np, "opp-microvolt");
+		bad_supply = has_supply &&
+			(of_property_read_u32_index(np, "opp-microvolt", 1, &vmin) ||
+			 of_property_read_u32_index(np, "opp-microvolt", 2, &vmax) ||
+			 vmin > INT_MAX || vmax > INT_MAX || vmin > vmax);
+		of_node_put(np);
+		dev_pm_opp_put(opp);
+
+		if (has_supply != !!vcc_core || bad_supply) {
+			pr_info("skipping %u kHz: %s\n", row.khz,
+				bad_supply ? "bad opp-microvolt" :
+				vcc_core ? "no opp-microvolt" : "no vcc_core");
+			continue;
+		}
+
+		if (has_supply) {
+			row.vmin = vmin;
+			row.vmax = vmax;
+		} else {
+			row.vmin = -1;
+			row.vmax = -1;
+		}
+		pxa27x_freqs[n++] = row;
 	}
+
+	if (!n) {
+		dev_pm_opp_of_remove_table(dev);
+		return false;
+	}
+
+	pxa27x_nr_freqs = n;
+	pxa27x_opp_dev = dev;
+	return true;
+}
+
+/*
+ * Returns the highest frequency the table may hold, in kHz. pxa27x_maxfreq
+ * only ever caps the set of rows; it cannot bring back a row the OPP table
+ * or the voltage rules removed.
+ */
+static unsigned int __init pxa27x_setup_freqs(void)
+{
+	unsigned int i, cap = pxa27x_maxfreq ? pxa27x_maxfreq * 1000 : UINT_MAX;
+
+	if (pxa27x_apply_opp_table())
+		return cap;
+
+	if (!pxa27x_maxfreq) {
+		cap = 416000;
+		pr_info("PXA CPU 27x max frequency not defined (pxa27x_maxfreq), assuming pxa271 with %ukHz maxfreq\n",
+			cap);
+	} else if (cap > 416000 && !vcc_core) {
+		pr_warn("pxa27x_maxfreq=%u without vcc_core: running above 416 MHz at the boot voltage\n",
+			pxa27x_maxfreq);
+	}
+
+	/* without a regulator the legacy rows have always run unvolted */
+	if (!vcc_core) {
+		for (i = 0; i < NUM_PXA27x_FREQS; i++) {
+			pxa27x_freqs[i].vmin = -1;
+			pxa27x_freqs[i].vmax = -1;
+		}
+	}
+
+	return cap;
 }
 
 static unsigned int pxa_cpufreq_get(unsigned int cpu)
@@ -236,7 +330,7 @@ static int pxa_set_target(struct cpufreq_policy *policy, unsigned int idx)
 		pr_debug("Changing CPU frequency from %d Mhz to %d Mhz\n",
 			 old_khz / 1000, new->khz / 1000);
 
-	if (vcc_core && new->khz > old_khz) {
+	if (new->khz > old_khz) {
 		ret = pxa_cpufreq_change_voltage(new);
 		if (ret)
 			return ret;
@@ -264,8 +358,7 @@ static int pxa_set_target(struct cpufreq_policy *policy, unsigned int idx)
 		return -EIO;
 	}
 
-	if (vcc_core && new->khz < old_khz &&
-	    pxa_cpufreq_change_voltage(new))
+	if (new->khz < old_khz && pxa_cpufreq_change_voltage(new))
 		pr_warn("vcc_core left at the %u kHz level\n", old_khz);
 
 	return 0;
@@ -273,19 +366,26 @@ static int pxa_set_target(struct cpufreq_policy *policy, unsigned int idx)
 
 static int pxa_cpufreq_init(struct cpufreq_policy *policy)
 {
-	int i;
-	unsigned int freq;
-	struct cpufreq_frequency_table *pxa255_freq_table;
-	const struct pxa_freqs *pxa255_freqs;
-
-	/* try to guess pxa27x cpu */
-	if (cpu_is_pxa27x())
-		pxa27x_guess_max_freq();
-
-	pxa_cpufreq_init_voltages();
+	struct cpufreq_frequency_table *freq_table;
+	const struct pxa_freqs *freqs;
 
 	/* set default policy and cpuinfo */
-	policy->cpuinfo.transition_latency = 1000; /* FIXME: 1 ms, assumed */
+	policy->cpuinfo.transition_latency = 1000; /* FIXME: 1 us, assumed */
+
+	find_freq_tables(&freq_table, &freqs);
+	if (cpu_is_pxa25x())
+		pr_info("using %s frequency table\n",
+			pxa255_turbo_table ? "turbo" : "run");
+	policy->freq_table = freq_table;
+
+	pr_info("frequency change support initialized\n");
+
+	return 0;
+}
+
+static void __init pxa_cpufreq_setup_tables(void)
+{
+	unsigned int i, n = 0, cap;
 
 	/* Generate pxa25x the run cpufreq_frequency_table struct */
 	for (i = 0; i < NUM_PXA25x_RUN_FREQS; i++) {
@@ -304,35 +404,23 @@ static int pxa_cpufreq_init(struct cpufreq_policy *policy)
 
 	pxa255_turbo_table = !!pxa255_turbo_table;
 
+	if (!cpu_is_pxa27x())
+		return;
+
+	/* vcc_core decides which table entries the board can use */
+	pxa_cpufreq_init_voltages();
+	cap = pxa27x_setup_freqs();
+
 	/* Generate the pxa27x cpufreq_frequency_table struct */
-	for (i = 0; i < NUM_PXA27x_FREQS; i++) {
-		freq = pxa27x_freqs[i].khz;
-		if (freq > pxa27x_maxfreq)
+	for (i = 0; i < pxa27x_nr_freqs; i++) {
+		if (pxa27x_freqs[i].khz > cap)
 			break;
-		pxa27x_freq_table[i].frequency = freq;
-		pxa27x_freq_table[i].driver_data = i;
+		pxa27x_freq_table[n].frequency = pxa27x_freqs[i].khz;
+		pxa27x_freq_table[n].driver_data = i;
+		n++;
 	}
-	pxa27x_freq_table[i].driver_data = i;
-	pxa27x_freq_table[i].frequency = CPUFREQ_TABLE_END;
-
-	/*
-	 * Set the policy's minimum and maximum frequencies from the tables
-	 * just constructed.  This sets cpuinfo.mxx_freq, min and max.
-	 */
-	if (cpu_is_pxa25x()) {
-		find_freq_tables(&pxa255_freq_table, &pxa255_freqs);
-		pr_info("using %s frequency table\n",
-			pxa255_turbo_table ? "turbo" : "run");
-
-		policy->freq_table = pxa255_freq_table;
-	}
-	else if (cpu_is_pxa27x()) {
-		policy->freq_table = pxa27x_freq_table;
-	}
-
-	pr_info("frequency change support initialized\n");
-
-	return 0;
+	pxa27x_freq_table[n].driver_data = n;
+	pxa27x_freq_table[n].frequency = CPUFREQ_TABLE_END;
 }
 
 static struct cpufreq_driver pxa_cpufreq_driver = {
@@ -345,6 +433,16 @@ static struct cpufreq_driver pxa_cpufreq_driver = {
 	.driver_data = &pxa_cpufreq_data,
 };
 
+static void pxa_cpufreq_release(void)
+{
+	if (pxa27x_opp_dev)
+		dev_pm_opp_of_remove_table(pxa27x_opp_dev);
+	pxa27x_opp_dev = NULL;
+	if (vcc_core)
+		regulator_put(vcc_core);
+	vcc_core = NULL;
+}
+
 static int __init pxa_cpu_init(void)
 {
 	int ret = -ENODEV;
@@ -353,14 +451,19 @@ static int __init pxa_cpu_init(void)
 	if (IS_ERR(pxa_cpufreq_data.clk_core))
 		return PTR_ERR(pxa_cpufreq_data.clk_core);
 
-	if (cpu_is_pxa25x() || cpu_is_pxa27x())
+	if (cpu_is_pxa25x() || cpu_is_pxa27x()) {
+		pxa_cpufreq_setup_tables();
 		ret = cpufreq_register_driver(&pxa_cpufreq_driver);
+		if (ret)
+			pxa_cpufreq_release();
+	}
 	return ret;
 }
 
 static void __exit pxa_cpu_exit(void)
 {
 	cpufreq_unregister_driver(&pxa_cpufreq_driver);
+	pxa_cpufreq_release();
 }
 
 
