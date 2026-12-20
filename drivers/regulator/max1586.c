@@ -240,6 +240,7 @@ static int max1586_pmic_probe(struct i2c_client *client)
 	max1586->v6_curr_sel = 0;
 
 	for (i = 0; i < pdata->num_subdevs && i <= MAX1586_V6; i++) {
+		struct device_node *regulators_np;
 		struct regulator_dev *rdev;
 
 		id = pdata->subdevs[i].id;
@@ -261,8 +262,19 @@ static int max1586_pmic_probe(struct i2c_client *client)
 		config.init_data = pdata->subdevs[i].platform_data;
 		config.driver_data = max1586;
 
+		/*
+		 * A consumer that names its supply with a phandle finds the
+		 * regulator through its node, so the output must carry it.
+		 */
+		regulators_np = of_get_child_by_name(client->dev.of_node,
+						     "regulators");
+		config.of_node = of_get_child_by_name(regulators_np,
+						      pdata->subdevs[i].name);
+		of_node_put(regulators_np);
+
 		rdev = devm_regulator_register(&client->dev,
 						  &max1586_reg[id], &config);
+		of_node_put(config.of_node);
 		if (IS_ERR(rdev)) {
 			dev_err(&client->dev, "failed to register %s\n",
 				max1586_reg[id].name);
