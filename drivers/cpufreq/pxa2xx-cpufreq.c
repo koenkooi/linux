@@ -51,11 +51,13 @@ struct pxa_cpufreq_data {
 	struct clk *clk_core;
 };
 static struct pxa_cpufreq_data  pxa_cpufreq_data;
+static struct cpufreq_driver pxa_cpufreq_driver;
 
 struct pxa_freqs {
 	unsigned int khz;
 	int vmin;
 	int vmax;
+	bool turbo;
 };
 
 /*
@@ -217,7 +219,8 @@ static struct device *pxa27x_opp_dev;
  * Narrow pxa27x_freqs[] down to the rows the board's operating-points-v2
  * table lists. With a vcc_core regulator only rows carrying opp-microvolt are
  * kept, and the voltage range comes from the table; without one only rows
- * without it are kept, which the board runs at its boot voltage.
+ * without it are kept, which the board runs at its boot voltage. Rows marked
+ * turbo-mode become boost frequencies.
  *
  * Returns false when the cpu node has no table or it leaves nothing usable,
  * which keeps the legacy table and the 416 MHz default in charge.
@@ -225,7 +228,7 @@ static struct device *pxa27x_opp_dev;
 static bool pxa27x_apply_opp_table(void)
 {
 	struct device *dev = get_cpu_device(0);
-	unsigned int i, n = 0;
+	unsigned int i, n = 0, n_base = 0;
 
 	if (!dev || dev_pm_opp_of_add_table(dev))
 		return false;
@@ -252,6 +255,7 @@ static bool pxa27x_apply_opp_table(void)
 			 of_property_read_u32_index(np, "opp-microvolt", 2, &vmax) ||
 			 vmin > INT_MAX || vmax > INT_MAX || vmin > vmax);
 		of_node_put(np);
+		row.turbo = dev_pm_opp_is_turbo(opp);
 		dev_pm_opp_put(opp);
 
 		if (has_supply != !!vcc_core || bad_supply) {
@@ -268,10 +272,13 @@ static bool pxa27x_apply_opp_table(void)
 			row.vmin = -1;
 			row.vmax = -1;
 		}
+		if (!row.turbo)
+			n_base++;
 		pxa27x_freqs[n++] = row;
 	}
 
-	if (!n) {
+	/* boost frequencies are left out of cpuinfo, so one row must remain */
+	if (!n_base) {
 		dev_pm_opp_of_remove_table(dev);
 		return false;
 	}
@@ -381,6 +388,8 @@ static int pxa_set_target(struct cpufreq_policy *policy, unsigned int idx)
 	return 0;
 }
 
+static unsigned int pxa27x_base_max_khz;
+
 static int pxa_cpufreq_init(struct cpufreq_policy *policy)
 {
 	struct cpufreq_frequency_table *freq_table;
@@ -395,14 +404,29 @@ static int pxa_cpufreq_init(struct cpufreq_policy *policy)
 			pxa255_turbo_table ? "turbo" : "run");
 	policy->freq_table = freq_table;
 
+	/*
+	 * Seed the scaling_max_freq request below the boost frequencies, so
+	 * that enabling boost only makes them selectable.
+	 */
+	if (cpu_is_pxa27x() && pxa_cpufreq_driver.set_boost)
+		policy->max = pxa27x_base_max_khz;
+
 	pr_info("frequency change support initialized\n");
 
 	return 0;
 }
 
+/* cpufreq_frequency_table_cpuinfo() only ever raises cpuinfo.max_freq */
+static int pxa_cpufreq_set_boost(struct cpufreq_policy *policy, int state)
+{
+	policy->cpuinfo.max_freq = 0;
+	return cpufreq_boost_set_sw(policy, state);
+}
+
 static void pxa_cpufreq_setup_tables(void)
 {
 	unsigned int i, n = 0, cap;
+	bool boost = false;
 
 	/* Generate pxa25x the run cpufreq_frequency_table struct */
 	for (i = 0; i < NUM_PXA25x_RUN_FREQS; i++) {
@@ -433,10 +457,19 @@ static void pxa_cpufreq_setup_tables(void)
 			break;
 		pxa27x_freq_table[n].frequency = pxa27x_freqs[i].khz;
 		pxa27x_freq_table[n].driver_data = i;
+		if (pxa27x_freqs[i].turbo) {
+			pxa27x_freq_table[n].flags = CPUFREQ_BOOST_FREQ;
+			boost = true;
+		} else {
+			pxa27x_base_max_khz = pxa27x_freqs[i].khz;
+		}
 		n++;
 	}
 	pxa27x_freq_table[n].driver_data = n;
 	pxa27x_freq_table[n].frequency = CPUFREQ_TABLE_END;
+
+	if (boost && pxa27x_base_max_khz)
+		pxa_cpufreq_driver.set_boost = pxa_cpufreq_set_boost;
 }
 
 static struct cpufreq_driver pxa_cpufreq_driver = {
