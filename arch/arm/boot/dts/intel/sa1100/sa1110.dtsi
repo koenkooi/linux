@@ -170,6 +170,23 @@
 		};
 
 		/*
+		 * Serial port 2 as the infrared port: the UART for SIR, the
+		 * HSSP for FIR. HSCR2 is the HSSP control register 2; it sits
+		 * in the PPC register page, outside the range the "ppc" node
+		 * covers, so it is listed as a third register range here.
+		 */
+		irda: irda@80030000 {
+			compatible = "intel,sa1110-irda", "intel,sa1100-irda";
+			reg = <0x80030000 0x24>, <0x80040060 0x1c>,
+			      <0x90060028 0x4>;
+			reg-names = "uart", "hssp", "hscr2";
+			interrupts = <16>;
+			dmas = <&dma 7>, <&dma 6>;
+			dma-names = "rx", "tx";
+			status = "disabled";
+		};
+
+		/*
 		 * The SA-1110 SSP, Ser4SSCR0/1, Ser4SSDR and Ser4SSSR, used as
 		 * the audio CPU DAI of the h38xx. A board that uses the external
 		 * serial clock selects the SSP_CLK function of GPIO19 with a
