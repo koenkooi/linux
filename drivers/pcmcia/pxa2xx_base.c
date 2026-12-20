@@ -189,23 +189,101 @@ module_param(honour_negotiated, bool, 0444);
 MODULE_PARM_DESC(honour_negotiated,
 		 "Program a negotiated I/O access time as-is instead of flooring it at io_access_ns (default Y)");
 
-static int pxa2xx_pcmcia_set_timing(struct soc_pcmcia_socket *skt)
+/*
+ * Carry one SET, ASST or HOLD field from the memory clock it was chosen at
+ * to the current one without shortening the time it stands for. That time
+ * is taken as proportional to the field plus a fixed offset of -1 to 2;
+ * the result is the larger of the two extremes, so it holds for any offset
+ * in that range. Both extremes give the field itself at the same clock.
+ */
+static u32 pxa2xx_mcxx_scale(u32 field, unsigned long clk_hz,
+			     unsigned long ref_hz)
 {
-	unsigned long clk = clk_get_rate(skt->clk) / 10000;
+	u64 lo = 0, hi;
+
+	/* A zero field still stands for up to two cycles on the high side. */
+	if (field)
+		lo = DIV_ROUND_UP_ULL((u64)(field - 1) * clk_hz, ref_hz) + 1;
+	hi = DIV_ROUND_UP_ULL((u64)(field + 2) * clk_hz, ref_hz);
+	hi = hi > 2 ? hi - 2 : 0;
+
+	return max(lo, hi);
+}
+
+static u32 pxa2xx_mcxx_raise(u32 val, u32 min, unsigned long clk_hz,
+			     unsigned long ref_hz)
+{
+	static const struct {
+		u32 shift;
+		u32 mask;
+	} fields[] = {
+		{ MCXX_SETUP_SHIFT, MCXX_SETUP_MASK },
+		{ MCXX_ASST_SHIFT, MCXX_ASST_MASK },
+		{ MCXX_HOLD_SHIFT, MCXX_HOLD_MASK },
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(fields); i++) {
+		u32 shift = fields[i].shift, mask = fields[i].mask;
+		u32 cur = (val >> shift) & mask;
+		u32 floor = pxa2xx_mcxx_scale((min >> shift) & mask,
+					      clk_hz, ref_hz);
+
+		floor = min(floor, mask);
+		if (cur < floor)
+			val = (val & ~(mask << shift)) | (floor << shift);
+	}
+
+	return val;
+}
+
+/**
+ * pxa2xx_pcmcia_set_timing_min - program a socket's timing with a floor
+ * @skt: the socket
+ * @floor: register values no field may end up below, or NULL for none
+ * @floor_clk_hz: the memory clock @floor was chosen at
+ *
+ * Some boards ship firmware whose PC Card timing is the only one known to
+ * work with their sockets and the cards sold for them. The timing computed
+ * from the card's access speeds can be shorter, so each field is raised to
+ * the time @floor gives it at @floor_clk_hz, re-derived for the current clock.
+ */
+int pxa2xx_pcmcia_set_timing_min(struct soc_pcmcia_socket *skt,
+				 const struct pxa2xx_mcxx_timing *floor,
+				 unsigned long floor_clk_hz)
+{
+	unsigned long rate = clk_get_rate(skt->clk);
+	unsigned long clk = rate / 10000;
 	struct soc_pcmcia_timing timing;
 	int sock = skt->nr;
+	u32 mcmem, mcatt, mcio;
 
 	soc_common_pcmcia_get_timing(skt, &timing);
 
 	if (!honour_negotiated || !soc_pcmcia_io_negotiated(skt))
 		timing.io = max(timing.io, io_access_ns);
 
-	pxa_smemc_set_pcmcia_timing(sock,
-		pxa2xx_pcmcia_mcmem(sock, timing.mem, clk),
-		pxa2xx_pcmcia_mcatt(sock, timing.attr, clk),
-		pxa2xx_pcmcia_mcio(sock, timing.io, clk));
+	mcmem = pxa2xx_pcmcia_mcmem(sock, timing.mem, clk);
+	mcatt = pxa2xx_pcmcia_mcatt(sock, timing.attr, clk);
+	mcio = pxa2xx_pcmcia_mcio(sock, timing.io, clk);
+
+	if (floor && floor_clk_hz && rate) {
+		mcmem = pxa2xx_mcxx_raise(mcmem, floor->mcmem, rate,
+					  floor_clk_hz);
+		mcatt = pxa2xx_mcxx_raise(mcatt, floor->mcatt, rate,
+					  floor_clk_hz);
+		mcio = pxa2xx_mcxx_raise(mcio, floor->mcio, rate, floor_clk_hz);
+	}
+
+	pxa_smemc_set_pcmcia_timing(sock, mcmem, mcatt, mcio);
 
 	return 0;
+}
+EXPORT_SYMBOL(pxa2xx_pcmcia_set_timing_min);
+
+static int pxa2xx_pcmcia_set_timing(struct soc_pcmcia_socket *skt)
+{
+	return pxa2xx_pcmcia_set_timing_min(skt, NULL, 0);
 }
 
 #ifdef CONFIG_CPU_FREQ
@@ -224,7 +302,7 @@ pxa2xx_pcmcia_frequency_change(struct soc_pcmcia_socket *skt,
 	if (val == CPUFREQ_POSTCHANGE) {
 		debug(skt, 2, "new frequency %u.%uMHz, post-updating\n",
 		      freqs->new / 1000, (freqs->new / 100) % 10);
-		pxa2xx_pcmcia_set_timing(skt);
+		skt->ops->set_timing(skt);
 	}
 	return 0;
 }
