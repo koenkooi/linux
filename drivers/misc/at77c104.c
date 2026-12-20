@@ -92,9 +92,11 @@ struct at77c104 {
 	char name[24];
 	u8 dbg_reg;
 	u8 dbg_len;
+	u8 start_mode;
 	bool heater;
 	u32 frames;
 	u32 bad_headers;
+	u32 last_header;
 	u32 *frame_buf;
 	u8 xfer_buf[1 + AT77C104_MAX_BURST] __aligned(ARCH_DMA_MINALIGN);
 };
@@ -203,7 +205,12 @@ static int at77c104_flush(struct at77c104 *fc)
 	return spi_sync_transfer(fc->pixel, xfers, ARRAY_SIZE(xfers));
 }
 
-static int at77c104_read_frame(struct at77c104 *fc, u32 *buf)
+/*
+ * A frame without the header returns -EBADMSG, so a silent sensor can be
+ * told apart from a failed transfer. With @check false the frame is
+ * returned whatever its header, for inspection through debugfs.
+ */
+static int at77c104_read_frame(struct at77c104 *fc, u32 *buf, bool check)
 {
 	struct spi_transfer xfer = {
 		.rx_buf = buf,
@@ -218,9 +225,14 @@ static int at77c104_read_frame(struct at77c104 *fc, u32 *buf)
 		return ret;
 
 	fc->frames++;
-	if (FIELD_GET(AT77C104_HEADER_MASK, buf[0]) != AT77C104_HEADER_SYNC) {
+	fc->last_header = buf[0];
+	dev_dbg(&fc->ctrl->dev, "frame %u: %08x %08x %08x %08x\n", fc->frames,
+		buf[0], buf[1], buf[2], buf[3]);
+
+	if (check &&
+	    FIELD_GET(AT77C104_HEADER_MASK, buf[0]) != AT77C104_HEADER_SYNC) {
 		fc->bad_headers++;
-		return -EIO;
+		return -EBADMSG;
 	}
 
 	/* User space gets the words little-endian whatever the CPU order. */
@@ -232,23 +244,24 @@ static int at77c104_read_frame(struct at77c104 *fc, u32 *buf)
 static int at77c104_read_frame_retry(struct at77c104 *fc, u32 *buf)
 {
 	unsigned int i;
-	int ret = -EIO;
+	int ret = -EBADMSG;
 
 	for (i = 0; i < AT77C104_FRAME_TRIES; i++) {
-		ret = at77c104_read_frame(fc, buf);
-		if (ret != -EIO)
+		ret = at77c104_read_frame(fc, buf, true);
+		if (ret != -EBADMSG)
 			break;
 	}
 
 	return ret;
 }
 
-static int at77c104_power_on(struct at77c104 *fc)
+/* The vendor start sequence, up to but not including the first frame. */
+static int at77c104_start(struct at77c104 *fc)
 {
 	struct device *dev = &fc->ctrl->dev;
-	u8 mode;
 	int ret;
 
+	fc->powered = false;
 	fc->heater = false;
 	at77c104_reset(fc);
 
@@ -256,16 +269,23 @@ static int at77c104_power_on(struct at77c104 *fc)
 	if (ret)
 		return ret;
 
-	ret = at77c104_read_reg(fc, AT77C104_REG_MODE, &mode);
+	ret = at77c104_read_reg(fc, AT77C104_REG_MODE, &fc->start_mode);
 	if (ret)
 		return ret;
 
-	if (mode != AT77C104_MODE_ACQUIRE)
-		dev_dbg(dev, "mode register reads 0x%02x\n", mode);
+	if (fc->start_mode != AT77C104_MODE_ACQUIRE)
+		dev_dbg(dev, "mode register reads 0x%02x\n", fc->start_mode);
 
-	ret = at77c104_flush(fc);
+	return at77c104_flush(fc);
+}
+
+static int at77c104_power_on(struct at77c104 *fc)
+{
+	int ret;
+
+	ret = at77c104_start(fc);
 	if (ret)
-		return ret;
+		goto err_reset;
 
 	/*
 	 * The vendor driver drops the first frame after the mode write. The
@@ -274,10 +294,15 @@ static int at77c104_power_on(struct at77c104 *fc)
 	 */
 	ret = at77c104_read_frame_retry(fc, fc->frame_buf);
 	if (ret)
-		return ret;
+		goto err_reset;
 
 	fc->powered = true;
 	return 0;
+
+err_reset:
+	/* Leave a half-started sensor out of acquisition mode. */
+	at77c104_reset(fc);
+	return ret;
 }
 
 static void at77c104_power_off(struct at77c104 *fc)
@@ -311,7 +336,7 @@ static int at77c104_open(struct inode *inode, struct file *file)
 	if (ret) {
 		dev_err(&fc->ctrl->dev, "failed to start the sensor: %d\n", ret);
 		clear_bit(0, &fc->busy);
-		return ret;
+		return ret == -EBADMSG ? -ENODEV : ret;
 	}
 
 	file->private_data = fc;
@@ -550,8 +575,14 @@ static int at77c104_probe(struct spi_device *spi)
 	if (!ret)
 		at77c104_power_off(fc);
 	mutex_unlock(&fc->lock);
+	if (ret == -EBADMSG)
+		return dev_err_probe(dev, -ENODEV,
+				     "no frame header: mode reads 0x%02x, frame starts %08x %08x %08x %08x\n",
+				     fc->start_mode, fc->frame_buf[0],
+				     fc->frame_buf[1], fc->frame_buf[2],
+				     fc->frame_buf[3]);
 	if (ret)
-		return dev_err_probe(dev, ret, "no frame header from the sensor\n");
+		return dev_err_probe(dev, ret, "failed to start the sensor\n");
 
 	fc->id = ida_alloc(&at77c104_ida, GFP_KERNEL);
 	if (fc->id < 0)
