@@ -298,6 +298,14 @@ static int pxa2xx_drv_pcmcia_probe(struct platform_device *dev)
 		goto err0;
 	}
 
+	if (ops->first + ops->nr > ARRAY_SIZE(skt_names)) {
+		dev_err(&dev->dev, "sockets %u to %u do not exist, the controller has %zu\n",
+			ops->first, ops->first + ops->nr - 1,
+			ARRAY_SIZE(skt_names));
+		ret = -EINVAL;
+		goto err0;
+	}
+
 	if (cpu_is_pxa320() && ops->nr > 1) {
 		dev_err(&dev->dev, "pxa320 supports only one pcmcia slot");
 		ret = -EINVAL;
