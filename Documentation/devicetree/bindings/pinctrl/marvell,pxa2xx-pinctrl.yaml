@@ -21,7 +21,9 @@ description: >
   while the SoC is in sleep mode. The GAFR and GPDR registers lie inside the
   register block of the GPIO controller and are shared with it. The pin
   controller also reads the GPIO pin level registers (GPLR) of that block,
-  to keep an output pad at its run-time level in sleep mode.
+  to keep an output pad at its run-time level in sleep mode, and writes the
+  GPIO pin output set and clear registers (GPSR, GPCR) of that block, to set
+  the level of an output pad before any GPIO consumer is bound.
 
   The pads are named after their GPIO number, "P" followed by the number. The
   PXA25x controller manages P0 to P84, the PXA27x controller manages P0, P1
@@ -50,6 +52,13 @@ properties:
       - description:
           GPIO pin level register GPLR3, which holds the levels of the pads
           above P95; unused on the PXA25x
+      - description:
+          GPIO pin output set registers GPSR0 to GPSR2 followed by the GPIO
+          pin output clear registers GPCR0 to GPCR2
+      - description:
+          GPIO pin output set register GPSR3 followed by the GPIO pin output
+          clear register GPCR3, which hold the bits of the pads above P95;
+          unused on the PXA25x
 
 patternProperties:
   "-pins$":
@@ -85,6 +94,22 @@ $defs:
           properties:
             low-power-enable: false
             low-power-disable: false
+      - if:
+          anyOf:
+            - required:
+                - output-high
+            - required:
+                - output-low
+        then:
+          properties:
+            function:
+              const: gpio_out
+          required:
+            - function
+          not:
+            required:
+              - output-high
+              - output-low
     additionalProperties: false
 
     properties:
@@ -114,6 +139,19 @@ $defs:
         description:
           Drive the pads low while the SoC is in sleep mode, if they are
           outputs.
+
+      output-high:
+        description:
+          Drive the pads high while the SoC is running. Only for pads muxed as
+          gpio_out. Holds the level from the moment the state is applied, so
+          a pad that a GPIO consumer requests later, such as the enable of a
+          peripheral, stays at a defined level until that consumer is bound.
+          Needs the GPIO pin output set and clear registers in reg.
+
+      output-low:
+        description:
+          Drive the pads low while the SoC is running. Only for pads muxed as
+          gpio_out. Needs the GPIO pin output set and clear registers in reg.
 
       marvell,low-power-keep-level:
         type: boolean
@@ -250,7 +288,8 @@ examples:
     pinctrl@40e00054 {
         compatible = "marvell,pxa25x-pinctrl";
         reg = <0x40e00054 0x20>, <0x40e0000c 0xc>, <0x40e0010c 0x4>,
-              <0x40f00020 0x10>, <0x40e00000 0xc>, <0x40e00100 0x4>;
+              <0x40f00020 0x10>, <0x40e00000 0xc>, <0x40e00100 0x4>,
+              <0x40e00018 0x18>, <0x40e00118 0x10>;
 
         backlight-pwm-pins {
             groups = "P16";
@@ -281,6 +320,13 @@ examples:
                 function = "gpio_out";
                 low-power-enable;
             };
+        };
+
+        irda-shutdown-pins {
+            groups = "P22";
+            function = "gpio_out";
+            output-high;
+            marvell,low-power-keep-level;
         };
     };
 
