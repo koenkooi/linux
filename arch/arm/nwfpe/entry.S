@@ -144,6 +144,9 @@ ARM_BE8(rev	r0, r0)				@ little endian instruction
 	rsbs	r7, r8, #(1 << 8)		@ CP 0 or 1 only
 	movscs	r7, r5, lsr #(TIF_USING_IWMMXT + 1)
 	movcs	r0, sp				@ pass struct pt_regs
+	ldrcs	r7, [sp, #S_PC]			@ back to the faulting
+	subcs	r7, r7, #4			@ instruction, which is
+	strcs	r7, [sp, #S_PC]			@ run again
 	bcs	iwmmxt_task_enable
 #endif
 	add	pc, pc, r8, lsr #6

@@ -78,10 +78,7 @@ ENTRY(iwmmxt_task_enable)
 	mcr	p15, 0, r2, c15, c1, 0
 
 	ldr	r3, =concan_owner
-	ldr	r2, [r0, #S_PC]			@ current task pc value
 	ldr	r1, [r3]			@ get current Concan owner
-	sub	r2, r2, #4			@ adjust pc back
-	str	r2, [r0, #S_PC]
 	add	r0, r10, #TI_IWMMXT_STATE	@ get task Concan save area
 	str	r0, [r3]			@ this task now owns Concan regs
 
