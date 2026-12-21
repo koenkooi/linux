@@ -159,8 +159,10 @@ static int pxa2xx_i2s_hw_params(struct snd_pcm_substream *substream,
 
 	if (WARN_ON(IS_ERR(clk_i2s)))
 		return -EINVAL;
-	clk_prepare_enable(clk_i2s);
-	clk_ena = 1;
+	if (!clk_ena) {
+		clk_prepare_enable(clk_i2s);
+		clk_ena = 1;
+	}
 	pxa_i2s_wait();
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
@@ -248,8 +250,18 @@ static void pxa2xx_i2s_shutdown(struct snd_pcm_substream *substream,
 		writel(readl(i2s_reg_base + SAIMR) & (~SAIMR_RFS), i2s_reg_base + SAIMR);
 	}
 
-	if ((readl(i2s_reg_base + SACR1) & (SACR1_DREC | SACR1_DRPL)) == (SACR1_DREC | SACR1_DRPL)) {
+	/*
+	 * The link has to be switched off when the last stream closes. Going
+	 * by the two disable bits instead leaves it running after a playback
+	 * only session whenever the recording bit is not set, and the next
+	 * open, which stops the link without a reset, then finds a controller
+	 * that ignores its setup and never raises a DMA request.
+	 */
+	if (!snd_soc_dai_active(dai)) {
 		writel(readl(i2s_reg_base + SACR0) & (~SACR0_ENB), i2s_reg_base + SACR0);
+		writel(SACR0_RST, i2s_reg_base + SACR0);
+		writel(0, i2s_reg_base + SACR0);
+		writel(SACR1_DRPL | SACR1_DREC, i2s_reg_base + SACR1);
 		pxa_i2s_wait();
 		if (clk_ena) {
 			clk_disable_unprepare(clk_i2s);
