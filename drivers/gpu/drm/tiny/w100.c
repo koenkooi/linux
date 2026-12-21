@@ -1645,7 +1645,11 @@ static unsigned int w100_pll_test_count(struct w100_device *w100)
 	val |= W100_CLK_TEST_CNTL_START_CHECK_FREQ;
 	writel(val, w100->regs + W100_REG_CLK_TEST_CNTL);
 
-	usleep_range(20, 40);
+	/*
+	 * The counter runs until it is read, so the delay is the measurement
+	 * window: sleeping for longer than asked raises the count.
+	 */
+	udelay(20);
 
 	val = readl(w100->regs + W100_REG_CLK_TEST_CNTL);
 	writel(val & ~W100_CLK_TEST_CNTL_START_CHECK_FREQ,
