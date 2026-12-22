@@ -63,6 +63,12 @@ properties:
   max-speed:
     default: 3000000
 
+  local-bd-address:
+    description:
+      The address assigned to the unit, least significant byte first. This is
+      the reverse of the bd-address nvmem cell and of local-mac-address in a
+      network controller node.
+
   nvmem-cells:
     maxItems: 1
     description:
@@ -77,6 +83,7 @@ required:
   - compatible
 
 allOf:
+  - $ref: bluetooth-controller.yaml#
   - $ref: /schemas/serial/serial-peripheral-props.yaml#
 
 additionalProperties: false
