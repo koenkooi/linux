@@ -171,7 +171,8 @@
 	 * erase and program operation and keep low otherwise.
 	 *
 	 * The partition layout is the one the boot loader and the stock
-	 * kernel use.
+	 * kernel use. The asset partition holds the unit's factory data
+	 * (serial number, radio addresses), which cannot be recreated.
 	 */
 	flash@0 {
 		compatible = "cfi-flash";
@@ -211,6 +212,7 @@
 			partition@7fc0000 {
 				label = "asset";
 				reg = <0x07fc0000 0x00040000>;
+				read-only;
 			};
 		};
 	};
