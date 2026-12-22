@@ -9,6 +9,9 @@ title: Texas Instruments ACX100/TNETW1100B Wireless MAC
 maintainers:
   - Koen Kooi <koen@dominion.thruhere.net>
 
+allOf:
+  - $ref: /schemas/net/network-class.yaml#
+
 description:
   The ACX100 (marketed by TI as the TNETW1100B) is an 802.11b MAC/BBP
   found attached to host CPUs over PCI, USB, VLYNQ or, as on the HP iPAQ
@@ -82,6 +85,8 @@ properties:
       that ship a different image.
     maxItems: 1
 
+  local-mac-address: true
+
 required:
   - compatible
   - reg
@@ -109,5 +114,8 @@ examples:
         vreg-supply = <&wlan_vreg>;
         vdd-aux-supply = <&wlan_vdd_aux>;
         vdd18-supply = <&wlan_vdd18>;
+
+        /* Filled in by the boot loader */
+        local-mac-address = [00 00 00 00 00 00];
     };
 ...
