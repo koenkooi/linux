@@ -153,7 +153,7 @@ extern int clk_pxa_cken_init(const struct desc_clk_cken *clks,
 			     int nb_clks, void __iomem *clk_regs);
 void clk_pxa_dt_common_init(struct device_node *np);
 
-void pxa2xx_core_turbo_switch(bool on);
+void pxa2xx_core_turbo_switch(bool on, bool fcs);
 void pxa2xx_cpll_change(struct pxa2xx_freq *freq,
 			u32 (*mdrefr_dri)(unsigned int),
 			void __iomem *cccr);

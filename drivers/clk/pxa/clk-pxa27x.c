@@ -320,7 +320,12 @@ static int clk_pxa27x_core_set_parent(struct clk_hw *hw, u8 index)
 	if (index > PXA_CORE_TURBO)
 		return -EINVAL;
 
-	pxa2xx_core_turbo_switch(index == PXA_CORE_TURBO);
+	/*
+	 * A turbo mode change leaves the PLLs, the system bus and DMA alone.
+	 * Setting CLKCFG[F] would turn it into a frequency change, which stops
+	 * the bus for up to 150 us and underruns the LCD controller.
+	 */
+	pxa2xx_core_turbo_switch(index == PXA_CORE_TURBO, false);
 
 	return 0;
 }

@@ -206,7 +206,7 @@ static int clk_pxa25x_core_set_parent(struct clk_hw *hw, u8 index)
 	if (index > PXA_CORE_TURBO)
 		return -EINVAL;
 
-	pxa2xx_core_turbo_switch(index == PXA_CORE_TURBO);
+	pxa2xx_core_turbo_switch(index == PXA_CORE_TURBO, true);
 
 	return 0;
 }

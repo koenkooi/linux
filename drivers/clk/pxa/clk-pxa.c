@@ -144,7 +144,7 @@ void __init clk_pxa_dt_common_init(struct device_node *np)
 	of_clk_add_provider(np, of_clk_src_onecell_get, &onecell_data);
 }
 
-void pxa2xx_core_turbo_switch(bool on)
+void pxa2xx_core_turbo_switch(bool on, bool fcs)
 {
 	unsigned long flags;
 	unsigned int unused, clkcfg;
@@ -152,10 +152,11 @@ void pxa2xx_core_turbo_switch(bool on)
 	local_irq_save(flags);
 
 	asm("mrc p14, 0, %0, c6, c0, 0" : "=r" (clkcfg));
-	clkcfg &= ~CLKCFG_TURBO & ~CLKCFG_HALFTURBO;
+	clkcfg &= ~CLKCFG_TURBO & ~CLKCFG_HALFTURBO & ~CLKCFG_FCS;
 	if (on)
 		clkcfg |= CLKCFG_TURBO;
-	clkcfg |= CLKCFG_FCS;
+	if (fcs)
+		clkcfg |= CLKCFG_FCS;
 
 	asm volatile(
 	"	b	2f\n"
