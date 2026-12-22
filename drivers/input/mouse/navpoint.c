@@ -354,7 +354,7 @@ static int navpoint_start(struct navpoint *navpoint)
 		atomic_inc(&navpoint->in_flight);
 		error = navpoint_submit(navpoint, &navpoint->rx[i]);
 		if (error) {
-			atomic_dec(&navpoint->in_flight);
+			navpoint_put(navpoint);
 			dev_err(&navpoint->spi->dev,
 				"cannot queue receive: %d\n", error);
 			goto err_stop;
