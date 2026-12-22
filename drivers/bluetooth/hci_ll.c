@@ -33,6 +33,7 @@
 #include <linux/ioctl.h>
 #include <linux/of.h>
 #include <linux/property.h>
+#include <linux/regulator/consumer.h>
 #include <linux/serdev.h>
 #include <linux/skbuff.h>
 #include <linux/ti_wilink_st.h>
@@ -74,8 +75,9 @@ struct ll_init_cmd {
  * struct ll_device_data - per-chip power-up parameters
  * @cts_timeout_ms: how long to wait for the chip to raise CTS after the
  *	100 ms settle that follows enabling it
- * @power_off_when_down: drop the enable line while the HCI device is down
- *	and redo setup, firmware download included, on every power-up
+ * @power_off_when_down: drop the enable line and the supplies while the HCI
+ *	device is down and redo setup, firmware download included, on every
+ *	power-up
  * @broken_enhanced_setup: the controller advertises Enhanced Setup
  *	Synchronous Connection but fails SCO setup through it
  * @init_cmds: vendor commands sent, without waiting for any reply, once
@@ -99,6 +101,8 @@ struct ll_device {
 	struct serdev_device *serdev;
 	const struct ll_device_data *data;
 	struct gpio_desc *enable_gpio;
+	struct regulator_bulk_data supplies[2];
+	bool supplies_on;
 	struct clk *ext_clk;
 	bdaddr_t bdaddr;
 	bool bdaddr_property;
@@ -189,6 +193,37 @@ static int ll_flush(struct hci_uart *hu)
 	return 0;
 }
 
+/*
+ * The enable line is the controller's reset, so it stays low until the
+ * supplies are up and goes low again before they are dropped.
+ */
+static void ll_power_off(struct ll_device *lldev)
+{
+	gpiod_set_value_cansleep(lldev->enable_gpio, 0);
+
+	if (lldev->supplies_on) {
+		regulator_bulk_disable(ARRAY_SIZE(lldev->supplies),
+				       lldev->supplies);
+		lldev->supplies_on = false;
+	}
+}
+
+static int ll_power_on(struct ll_device *lldev)
+{
+	int err;
+
+	err = regulator_bulk_enable(ARRAY_SIZE(lldev->supplies),
+				    lldev->supplies);
+	if (err)
+		return err;
+	lldev->supplies_on = true;
+
+	msleep(5);
+	gpiod_set_value_cansleep(lldev->enable_gpio, 1);
+
+	return 0;
+}
+
 /* Close protocol */
 static int ll_close(struct hci_uart *hu)
 {
@@ -204,7 +239,7 @@ static int ll_close(struct hci_uart *hu)
 	if (hu->serdev) {
 		struct ll_device *lldev = serdev_device_get_drvdata(hu->serdev);
 
-		gpiod_set_value_cansleep(lldev->enable_gpio, 0);
+		ll_power_off(lldev);
 
 		clk_disable_unprepare(lldev->ext_clk);
 	}
@@ -764,7 +799,7 @@ static int ll_shutdown(struct hci_dev *hdev)
 	struct hci_uart *hu = hci_get_drvdata(hdev);
 	struct ll_device *lldev = serdev_device_get_drvdata(hu->serdev);
 
-	gpiod_set_value_cansleep(lldev->enable_gpio, 0);
+	ll_power_off(lldev);
 
 	return 0;
 }
@@ -799,9 +834,13 @@ static int ll_setup(struct hci_uart *hu)
 
 	do {
 		/* Reset the Bluetooth device */
-		gpiod_set_value_cansleep(lldev->enable_gpio, 0);
-		msleep(5);
-		gpiod_set_value_cansleep(lldev->enable_gpio, 1);
+		ll_power_off(lldev);
+		err = ll_power_on(lldev);
+		if (err) {
+			bt_dev_err(hu->hdev, "Failed to enable supplies (%d)",
+				   err);
+			goto err_power_off;
+		}
 		msleep(100);
 		err = serdev_device_wait_for_cts(serdev, true,
 						 lldev->data->cts_timeout_ms);
@@ -877,7 +916,7 @@ static int ll_setup(struct hci_uart *hu)
 err_power_off:
 	/* A failed setup never reaches the shutdown hook */
 	if (lldev->data->power_off_when_down)
-		gpiod_set_value_cansleep(lldev->enable_gpio, 0);
+		ll_power_off(lldev);
 	return err;
 }
 
@@ -905,6 +944,7 @@ static int hci_ti_probe(struct serdev_device *serdev)
 	struct ll_device *lldev;
 	struct nvmem_cell *bdaddr_cell;
 	u32 max_speed = 3000000;
+	int ret;
 
 	lldev = devm_kzalloc_obj(&serdev->dev, struct ll_device);
 	if (!lldev)
@@ -923,6 +963,13 @@ static int hci_ti_probe(struct serdev_device *serdev)
 						     GPIOD_OUT_LOW);
 	if (IS_ERR(lldev->enable_gpio))
 		return PTR_ERR(lldev->enable_gpio);
+
+	lldev->supplies[0].supply = "vbat";
+	lldev->supplies[1].supply = "vio";
+	ret = devm_regulator_bulk_get(&serdev->dev, ARRAY_SIZE(lldev->supplies),
+				      lldev->supplies);
+	if (ret)
+		return ret;
 
 	lldev->ext_clk = devm_clk_get(&serdev->dev, "ext_clock");
 	if (IS_ERR(lldev->ext_clk) && PTR_ERR(lldev->ext_clk) != -ENOENT)
