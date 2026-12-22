@@ -176,6 +176,9 @@ static int ll_open(struct hci_uart *hu)
 	if (hu->serdev) {
 		struct ll_device *lldev = serdev_device_get_drvdata(hu->serdev);
 
+		/* The controller is off until setup starts it */
+		set_bit(LL_RX_OFF, &ll->rx_flags);
+
 		if (!IS_ERR(lldev->ext_clk))
 			clk_prepare_enable(lldev->ext_clk);
 	}
