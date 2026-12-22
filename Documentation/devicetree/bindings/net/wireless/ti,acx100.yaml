@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/wireless/ti,acx100.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Texas Instruments ACX100/TNETW1100B Wireless MAC
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description:
+  The ACX100 (marketed by TI as the TNETW1100B) is an 802.11b MAC/BBP
+  found attached to host CPUs over PCI, USB, VLYNQ or, as on the HP iPAQ
+  hx4700, a static-memory chip select. This binding covers the
+  memory-mapped ("slave memory") attachment only; the PCI and USB
+  variants are discoverable and need no binding.
+
+  The hx4700's instance needs five power rails brought up in a fixed
+  order with the chip held in reset, a GPIO reset line, and a ready line
+  that goes high once the chip has come out of reset. vddio comes up
+  first, then after 100 ms vreg, vdd, vdd-aux and vdd18 back to back.
+  After a further 450 ms the chip is held in reset for 100 ms and
+  released, and the host then waits up to about 3 s for the ready line. Power-down removes vreg,
+  vdd, vdd-aux, vdd18 and vddio in that order and then asserts reset.
+
+  The chip runs two volatile firmware images, loaded on every power-up,
+  the main image (WLANGEN.BIN) and then a radio image chosen by the
+  radio type the chip reports (RADIO0d.BIN for a Maxim MAX2820,
+  RADIO11.BIN for RFMD).
+
+properties:
+  compatible:
+    const: ti,acx100
+
+  reg:
+    maxItems: 1
+    description:
+      The chip's register window, which includes the slave-memory
+      indirect access registers. 0x400 bytes on the hx4700, the window
+      its stock driver maps; the highest register in use is at 0x2d8.
+
+  interrupts:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+    description:
+      Active-low chip reset line (WLAN_nRESET on the hx4700).
+
+  ready-gpios:
+    maxItems: 1
+    description:
+      Input that reads high once the chip has come out of reset (on the
+      hx4700 the same pin as the interrupt). Without it the host waits
+      a fixed 50 ms after releasing reset.
+
+  vddio-supply:
+    description:
+      Support-chip logic supply (VCC_3V3_EN on the hx4700). Enabled
+      first and alone.
+
+  vdd-supply:
+    description:
+      Main 3.3 V RF supply (VCC_3V3_WL_EN on the hx4700).
+
+  vreg-supply:
+    description:
+      On-chip regulator enable (WL_VREG_EN on the hx4700).
+
+  vdd-aux-supply:
+    description:
+      Auxiliary 2.1 V rail (VCC_2V1_WL_EN on the hx4700).
+
+  vdd18-supply:
+    description:
+      1.8 V digital rail (WL1V8_EN on the hx4700).
+
+  firmware-name:
+    description:
+      Override for the WLANGEN.BIN main firmware file name, for boards
+      that ship a different image.
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    wlan@15000000 {
+        compatible = "ti,acx100";
+        reg = <0x15000000 0x400>;
+
+        interrupt-parent = <&gpio>;
+        interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
+
+        reset-gpios = <&gpio 83 GPIO_ACTIVE_LOW>;
+        ready-gpios = <&gpio 14 GPIO_ACTIVE_HIGH>;
+
+        vddio-supply = <&wlan_vddio>;
+        vdd-supply = <&wlan_vdd>;
+        vreg-supply = <&wlan_vreg>;
+        vdd-aux-supply = <&wlan_vdd_aux>;
+        vdd18-supply = <&wlan_vdd18>;
+    };
+...
