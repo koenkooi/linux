@@ -162,6 +162,14 @@ static int ipaq_h3900_panel_get_modes(struct drm_panel *panel,
 	connector->display_info.bus_flags = DRM_BUS_FLAG_DE_HIGH |
 					    DRM_BUS_FLAG_PIXDATA_DRIVE_POSEDGE;
 
+	/*
+	 * Held upright, the red stripe of each pixel is on top and blue at
+	 * the bottom. The glass is mounted with its right side at the top of
+	 * the casing, so along the scan direction the stripes run blue,
+	 * green, red.
+	 */
+	connector->display_info.subpixel_order = SubPixelHorizontalBGR;
+
 	ret = drm_display_info_set_bus_formats(&connector->display_info,
 					       &bus_format, 1);
 	if (ret)
