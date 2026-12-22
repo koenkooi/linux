@@ -111,6 +111,7 @@ struct ll_device {
 };
 
 #define LL_RX_DISCARD	0
+#define LL_RX_OFF	1	/* controller is off or still starting */
 
 struct ll_struct {
 	struct sk_buff *rx_skb;
@@ -175,6 +176,9 @@ static int ll_open(struct hci_uart *hu)
 	if (hu->serdev) {
 		struct ll_device *lldev = serdev_device_get_drvdata(hu->serdev);
 
+		/* The controller is off until setup starts it */
+		set_bit(LL_RX_OFF, &ll->rx_flags);
+
 		if (!IS_ERR(lldev->ext_clk))
 			clk_prepare_enable(lldev->ext_clk);
 	}
@@ -201,6 +205,11 @@ static int ll_flush(struct hci_uart *hu)
  */
 static void ll_power_off(struct ll_device *lldev)
 {
+	struct ll_struct *ll = lldev->hu.priv;
+
+	/* A line that is not driven reads as data */
+	set_bit(LL_RX_OFF, &ll->rx_flags);
+
 	gpiod_set_value_cansleep(lldev->enable_gpio, 0);
 
 	if (lldev->supplies_on) {
@@ -526,6 +535,9 @@ static int ll_recv(struct hci_uart *hu, const void *data, int count)
 
 	if (!test_bit(HCI_UART_REGISTERED, &hu->flags))
 		return -EUNATCH;
+
+	if (test_bit_acquire(LL_RX_OFF, &ll->rx_flags))
+		return count;
 
 	if (test_and_clear_bit(LL_RX_DISCARD, &ll->rx_flags)) {
 		kfree_skb(ll->rx_skb);
@@ -864,6 +876,7 @@ static int ll_setup(struct hci_uart *hu)
 		 * let it drop the remains.
 		 */
 		set_bit(LL_RX_DISCARD, &ll->rx_flags);
+		clear_bit_unlock(LL_RX_OFF, &ll->rx_flags);
 
 		err = download_firmware(lldev);
 		if (!err)
