@@ -9,11 +9,12 @@
  * SA-1100). Unlike the PXA2xx/IXP4xx generation (pxa25x_udc.c, the
  * structural template for this file), this silicon implements exactly
  * three endpoints: ep0 control (an 8-byte FIFO shared between OUT and IN),
- * ep1 bulk-OUT and ep2 bulk-IN. There is no interrupt endpoint, no
- * software D+ pull-up (the 1.5 kohm D+ resistor is external and fixed, so
- * the host sees an attach whenever VBUS is present; UDCCR_UDD only
- * tristates UDC+/UDC-), and no DMA support in this driver yet (the
- * silicon has it: Ser0UDCTr/Ser0UDCRc in drivers/dma/sa11x0-dma.c).
+ * ep1 bulk-OUT and ep2 bulk-IN. There is no interrupt endpoint and no
+ * on-chip D+ pull-up: the 1.5 kohm D+ resistor is external, either fixed,
+ * so that the host sees an attach whenever VBUS is present (UDCCR_UDD only
+ * tristates UDC+/UDC-), or switched by a GPIO of the board ("pullup").
+ * There is no DMA support in this driver yet (the silicon has it:
+ * Ser0UDCTr/Ser0UDCRc in drivers/dma/sa11x0-dma.c).
  *
  * Reference material, cited by function below: the SA-1110 Developer's
  * Manual (278240-002) ss11.8 ("DM"), the handhelds.org SA-1100 USB stack
@@ -60,6 +61,7 @@
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/errno.h>
+#include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/ioport.h>
@@ -205,6 +207,7 @@ struct sa1100_udc {
 	spinlock_t		lock;	/* protects the state below and the registers */
 
 	struct usb_phy		*transceiver;
+	struct gpio_desc	*pullup_gpio;	/* switches the D+ resistor */
 
 	struct sa1100_ep	ep[3];		/* 0 = ep0, 1 = ep1out, 2 = ep2in */
 	enum ep0_state		ep0state;
@@ -1169,8 +1172,10 @@ static void udc_bus_reset(struct sa1100_udc *dev)
 /*
  * Toggle the UDC on/off based on vbus presence, pullup request, and
  * whether a gadget driver is bound. UDCCR_UDD is not a pull-up: the D+
- * resistor is external and fixed, so with the UDC disabled the host still
- * sees an attach but gets no answer (DM ss11.8.3.1).
+ * resistor is external, so unless the board switches it, the host still
+ * sees an attach with the UDC disabled but gets no answer (DM ss11.8.3.1).
+ * A switched resistor is connected after the UDC is enabled and
+ * disconnected before it is disabled.
  *
  * The gadget core tells the gadget driver about a pullup-initiated
  * disconnect itself, but not about loss of VBUS, so @notify is set only
@@ -1185,9 +1190,11 @@ static void udc_reconfigure(struct sa1100_udc *dev, bool notify)
 	spin_lock_irqsave(&dev->lock, flags);
 	if (want_active && !dev->active) {
 		udc_hw_enable(dev);
+		gpiod_set_value(dev->pullup_gpio, 1);
 	} else if (!want_active && dev->active) {
 		bool was_connected = dev->gadget.speed != USB_SPEED_UNKNOWN;
 
+		gpiod_set_value(dev->pullup_gpio, 0);
 		if (was_connected)
 			stop_activity(dev);
 		udc_hw_disable(dev);
@@ -1465,6 +1472,13 @@ static int sa1100_udc_probe(struct platform_device *pdev)
 
 	sa1100_udc_init_eps(dev);
 
+	/* keep the host from seeing us until a gadget driver is bound */
+	dev->pullup_gpio = devm_gpiod_get_optional(&pdev->dev, "pullup",
+						   GPIOD_OUT_LOW);
+	if (IS_ERR(dev->pullup_gpio))
+		return dev_err_probe(&pdev->dev, PTR_ERR(dev->pullup_gpio),
+				     "can't get the pull-up GPIO\n");
+
 	sa1100_udc_find_transceiver(dev);
 
 	platform_set_drvdata(pdev, dev);
@@ -1491,6 +1505,7 @@ static void sa1100_udc_remove(struct platform_device *pdev)
 	struct sa1100_udc *dev = platform_get_drvdata(pdev);
 
 	usb_del_gadget_udc(&dev->gadget);
+	gpiod_set_value(dev->pullup_gpio, 0);
 	udc_hw_disable(dev);
 }
 
@@ -1498,8 +1513,10 @@ static void sa1100_udc_shutdown(struct platform_device *pdev)
 {
 	struct sa1100_udc *dev = platform_get_drvdata(pdev);
 
-	if (dev)
+	if (dev) {
+		gpiod_set_value(dev->pullup_gpio, 0);
 		udc_hw_disable(dev);
+	}
 }
 
 static const struct of_device_id sa1100_udc_of_match[] = {
