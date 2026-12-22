@@ -31,6 +31,12 @@ properties:
   interrupts:
     maxItems: 1
 
+  pullup-gpios:
+    maxItems: 1
+    description:
+      Connects the external D+ pull-up resistor when asserted. Without
+      this property the resistor is taken to be connected all the time.
+
 required:
   - compatible
   - reg
