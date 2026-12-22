@@ -754,8 +754,9 @@ static int download_firmware(struct ll_device *lldev)
 	if (err || !fw->data || !fw->size) {
 		bt_dev_err(lldev->hu.hdev, "request_firmware failed(errno %d) for %s",
 			   err, bts_scr_name);
-		if (!err)
-			release_firmware(fw);
+		if (err)
+			return err;
+		release_firmware(fw);
 		return -EINVAL;
 	}
 
@@ -895,6 +896,10 @@ static int ll_setup(struct hci_uart *hu)
 		err = download_firmware(lldev);
 		if (!err)
 			break;
+
+		/* A reset brings back neither a missing file nor the caller */
+		if (err == -ENOENT || err == -EINTR)
+			goto err_power_off;
 
 		/* Toggle BT_EN and retry */
 		bt_dev_err(hu->hdev, "download firmware failed, retrying...");
