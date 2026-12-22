@@ -117,7 +117,15 @@
 #define TMIO_MASK_WRITEOP (TMIO_STAT_TXRQ | TMIO_STAT_DATAEND)
 #define TMIO_MASK_CMD     (TMIO_STAT_CMDRESPEND | TMIO_STAT_CMDTIMEOUT | \
 		TMIO_STAT_CARD_REMOVE | TMIO_STAT_CARD_INSERT)
-#define TMIO_MASK_IRQ     (TMIO_MASK_READOP | TMIO_MASK_WRITEOP | TMIO_MASK_CMD)
+/*
+ * Card detect in the "_A" status bits (TMIO_MMC_CD_IN_ALT_BITS). Part of
+ * TMIO_MASK_IRQ so that they can be unmasked and dispatched at all, but not
+ * of TMIO_MASK_CMD, which is unmasked and masked again around every command.
+ * Hosts that do not use them keep them masked through sdcard_irq_mask_all.
+ */
+#define TMIO_MASK_CD_A    (TMIO_STAT_CARD_REMOVE_A | TMIO_STAT_CARD_INSERT_A)
+#define TMIO_MASK_IRQ     (TMIO_MASK_READOP | TMIO_MASK_WRITEOP | TMIO_MASK_CMD | \
+		TMIO_MASK_CD_A)
 
 #define TMIO_MAX_BLK_SIZE 512
 
