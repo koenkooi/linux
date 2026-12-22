@@ -495,9 +495,52 @@ static enum dma_status sa11x0_dma_tx_status(struct dma_chan *chan,
 }
 
 /*
+ * Give the vchan a free pchan right away, so that the first transfer does not
+ * wait for the tasklet, which a busy CPU can delay for hundreds of ms.
+ * Channels already queued for a pchan keep their turn.  The tasklet claims a
+ * pchan before it sets c->phy, so also leave a vchan alone which holds one.
+ * Called with c->vc.lock held and interrupts off.
+ */
+static bool sa11x0_dma_start_now(struct sa11x0_dma_dev *d,
+	struct sa11x0_dma_chan *c)
+{
+	struct sa11x0_dma_phy *p, *free = NULL;
+	unsigned int pch;
+
+	if (c->status != DMA_IN_PROGRESS)
+		return false;
+
+	spin_lock(&d->lock);
+	if (list_empty(&d->chan_pending)) {
+		for (pch = 0; pch < NR_PHY_CHAN; pch++) {
+			p = &d->phy[pch];
+
+			if (p->vchan == c) {
+				free = NULL;
+				break;
+			}
+			if (!p->vchan && !free)
+				free = p;
+		}
+	}
+	if (free) {
+		free->vchan = c;
+		c->phy = free;
+	}
+	spin_unlock(&d->lock);
+
+	if (!free)
+		return false;
+
+	sa11x0_dma_start_txd(c);
+
+	return true;
+}
+
+/*
  * Move pending txds to the issued list, and re-init pending list.
- * If not already pending, add this channel to the list of pending
- * channels and trigger the tasklet to run.
+ * Start at once if a pchan is free.  Else, if not already pending, add this
+ * channel to the list of pending channels and trigger the tasklet to run.
  */
 static void sa11x0_dma_issue_pending(struct dma_chan *chan)
 {
@@ -507,7 +550,7 @@ static void sa11x0_dma_issue_pending(struct dma_chan *chan)
 
 	spin_lock_irqsave(&c->vc.lock, flags);
 	if (vchan_issue_pending(&c->vc)) {
-		if (!c->phy) {
+		if (!c->phy && !sa11x0_dma_start_now(d, c)) {
 			spin_lock(&d->lock);
 			if (list_empty(&c->node)) {
 				list_add_tail(&c->node, &d->chan_pending);
