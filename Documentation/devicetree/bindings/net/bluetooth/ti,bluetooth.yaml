@@ -63,6 +63,8 @@ properties:
   max-speed:
     default: 3000000
 
+  local-bd-address: true
+
   nvmem-cells:
     maxItems: 1
     description:
@@ -77,6 +79,7 @@ required:
   - compatible
 
 allOf:
+  - $ref: bluetooth-controller.yaml#
   - $ref: /schemas/serial/serial-peripheral-props.yaml#
 
 additionalProperties: false
