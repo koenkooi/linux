@@ -195,6 +195,14 @@ static int ipaq_h3800_panel_get_modes(struct drm_panel *panel,
 	 */
 	connector->display_info.width_mm = mode->width_mm;
 	connector->display_info.height_mm = mode->height_mm;
+
+	/*
+	 * Held upright, the red stripe of each pixel is on top and blue at
+	 * the bottom. The glass is mounted with its left side at the top of
+	 * the casing, so along the scan direction the stripes run red,
+	 * green, blue.
+	 */
+	connector->display_info.subpixel_order = SubPixelHorizontalRGB;
 	connector->display_info.bus_flags = DRM_BUS_FLAG_DE_HIGH |
 					    DRM_BUS_FLAG_PIXDATA_DRIVE_POSEDGE;
 
