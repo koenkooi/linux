@@ -85,10 +85,10 @@ struct ipaq_h3800_audio {
 	int jack_irq;
 
 	/*
-	 * Jack-detect debounce, in work context rather than a timer:
+	 * Output routing, for jack-detect debounce and for .trigger():
 	 * fix_jack() calls the gpiod_*_cansleep() variants that this driver
-	 * uses for all ASIC1/ASIC2 GPIO access, which a timer callback
-	 * (softirq context) must not do.
+	 * uses for all ASIC1/ASIC2 GPIO access, which neither a timer nor
+	 * the atomic PCM trigger may do.
 	 */
 	struct delayed_work jack_work;
 
@@ -305,6 +305,11 @@ static int ipaq_h3800_hw_params(struct snd_pcm_substream *substream,
  * the machine driver already owns for jack routing, not a codec-internal
  * DAPM path, so folding it into the fix_jack() that the jack interrupt
  * already calls keeps exactly one function owning the whole truth table.
+ *
+ * The trigger is atomic, so it only records the state and leaves the GPIOs
+ * to the work item. Declaring the link nonatomic instead is not an option:
+ * the DMA driver reports periods from a tasklet, and the stream lock would
+ * then be a mutex taken in softirq context.
  */
 static int ipaq_h3800_trigger(struct snd_pcm_substream *substream, int cmd)
 {
@@ -326,7 +331,7 @@ static int ipaq_h3800_trigger(struct snd_pcm_substream *substream, int cmd)
 		return 0;
 	}
 
-	ipaq_h3800_fix_jack(priv);
+	mod_delayed_work(system_wq, &priv->jack_work, 0);
 
 	return 0;
 }
@@ -345,6 +350,9 @@ static void ipaq_h3800_shutdown(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct ipaq_h3800_audio *priv = snd_soc_card_get_drvdata(rtd->card);
+
+	/* The amplifiers are off before the codec loses power. */
+	flush_delayed_work(&priv->jack_work);
 
 	if (!priv->powered)
 		return;
@@ -403,11 +411,6 @@ static struct snd_soc_dai_link ipaq_h3800_dai_link = {
 	 * .shutdown(), keeps the DAPM teardown inside the powered window.
 	 */
 	.ignore_pmdown_time = 1,
-	/*
-	 * .trigger() routes the outputs through ASIC1/ASIC2 GPIOs with the
-	 * sleeping gpiod accessors, which atomic PCM trigger context forbids.
-	 */
-	.nonatomic = 1,
 };
 
 static struct snd_soc_card ipaq_h3800_card = {
@@ -424,20 +427,20 @@ static struct snd_soc_card ipaq_h3800_card = {
 };
 
 /*
- * Suspend cancels the jack work and disables the interrupt, and touches no
- * ASIC register: the mute-on-suspend effect comes from AUD_PWR_ON having
- * been dropped by the generic suspend path of ASIC1, which this driver
- * depends on. Resume re-arms the edge type, forces the muted state through
- * fix_jack(), and only then enables the interrupt. Routing before muting
- * risks driving speaker output from a stale pre-suspend jack state for one
- * interrupt latency.
+ * Suspend disables the interrupt and runs any pending routing work, so the
+ * mute queued by .trigger() is not lost. The codec goes quiet because
+ * AUD_PWR_ON has been dropped by the generic suspend path of ASIC1, which
+ * this driver depends on. Resume re-arms the edge type, forces the muted
+ * state through fix_jack(), and only then enables the interrupt. Routing
+ * before muting risks driving speaker output from a stale pre-suspend jack
+ * state for one interrupt latency.
  */
 static int ipaq_h3800_suspend_pre(struct snd_soc_card *card)
 {
 	struct ipaq_h3800_audio *priv = snd_soc_card_get_drvdata(card);
 
 	disable_irq(priv->jack_irq);
-	cancel_delayed_work_sync(&priv->jack_work);
+	flush_delayed_work(&priv->jack_work);
 
 	return 0;
 }
