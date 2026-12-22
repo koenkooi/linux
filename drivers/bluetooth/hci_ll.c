@@ -101,6 +101,7 @@ struct ll_device {
 	struct gpio_desc *enable_gpio;
 	struct clk *ext_clk;
 	bdaddr_t bdaddr;
+	bool bdaddr_property;
 };
 
 #define LL_RX_DISCARD	0
@@ -832,7 +833,10 @@ static int ll_setup(struct hci_uart *hu)
 		goto err_power_off;
 
 	/* Set BD address if one was specified at probe */
-	if (!bacmp(&lldev->bdaddr, BDADDR_NONE)) {
+	if (lldev->bdaddr_property) {
+		/* The core reads the property and calls set_bdaddr */
+		hci_set_quirk(hu->hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
+	} else if (!bacmp(&lldev->bdaddr, BDADDR_NONE)) {
 		/* This means that there was an error getting the BD address
 		 * during probe, so mark the device as having a bad address.
 		 */
@@ -879,6 +883,22 @@ err_power_off:
 
 static const struct hci_uart_proto llp;
 
+/*
+ * HCI_QUIRK_USE_BDADDR_PROPERTY leaves a controller without a usable property
+ * unconfigured, and an all-zero one is a placeholder that the boot loader did
+ * not fill in. In both cases the controller's own address is the right one.
+ */
+static bool ll_has_bdaddr_property(struct device *dev)
+{
+	bdaddr_t bdaddr;
+
+	if (device_property_read_u8_array(dev, "local-bd-address",
+					  (u8 *)&bdaddr, sizeof(bdaddr)))
+		return false;
+
+	return bacmp(&bdaddr, BDADDR_ANY);
+}
+
 static int hci_ti_probe(struct serdev_device *serdev)
 {
 	struct hci_uart *hu;
@@ -910,6 +930,8 @@ static int hci_ti_probe(struct serdev_device *serdev)
 
 	of_property_read_u32(serdev->dev.of_node, "max-speed", &max_speed);
 	hci_uart_set_speeds(hu, 115200, max_speed);
+
+	lldev->bdaddr_property = ll_has_bdaddr_property(&serdev->dev);
 
 	/* optional BD address from nvram */
 	bdaddr_cell = nvmem_cell_get(&serdev->dev, "bd-address");
