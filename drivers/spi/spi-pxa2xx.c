@@ -488,9 +488,8 @@ int pxa2xx_spi_flush(struct driver_data *drv_data)
 }
 
 /*
- * Unlike pxa2xx_spi_flush(), do not wait for SSSR_BSY: it need not drop
- * while the remote of a receive-only target clocks, and the data is
- * discarded anyway.
+ * Unlike pxa2xx_spi_flush(), do not wait for SSSR_BSY. On PXA27x it stays
+ * set for as long as RWOT is set, so waiting for it always times out.
  */
 static void pxa2xx_spi_rx_drain(struct driver_data *drv_data)
 {
@@ -735,8 +734,8 @@ static irqreturn_t interrupt_transfer(struct driver_data *drv_data)
 	}
 
 	/*
-	 * A burst that is a multiple of the Rx threshold leaves the FIFO
-	 * empty here, and the receive timeout never fires on an empty FIFO.
+	 * The length of the remote's burst is unknown, so the transfer of a
+	 * receive-only target ends here with what has arrived.
 	 */
 	if (pxa2xx_spi_rx_only_done(drv_data))
 		return IRQ_HANDLED;
@@ -1126,11 +1125,14 @@ static int pxa2xx_spi_transfer_one(struct spi_controller *controller,
 		/* Clear status  */
 		cr1 = chip->cr1 | chip->threshold | drv_data->int_cr1;
 		/*
-		 * PXA25x keeps TIE: its first Tx interrupt is what sets the Rx
-		 * threshold for the remaining words.
+		 * With an Rx threshold of one word there are no trailing
+		 * bytes, so the receive timeout has nothing to deliver and
+		 * could only interrupt on an idle link. PXA25x keeps TIE:
+		 * its first Tx interrupt is what sets the Rx threshold for
+		 * the remaining words.
 		 */
 		if (rx_only && !pxa25x_ssp_comp(drv_data))
-			cr1 &= ~SSCR1_TIE;
+			cr1 &= ~(SSCR1_TIE | SSCR1_TINTE);
 		write_SSSR_CS(drv_data, drv_data->clear_sr);
 	}
 
