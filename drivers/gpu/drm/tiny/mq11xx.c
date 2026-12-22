@@ -566,6 +566,8 @@ struct mq11xx_variant {
 	 */
 	u16 tolerate_device_id;
 	const struct drm_display_mode *mode;
+	/* How the panel's colour stripes run, as built (before any rotation). */
+	enum subpixel_order subpixel_order;
 	const struct mq11xx_reg *init_regs;
 	size_t n_init_regs;
 	/*
@@ -966,6 +968,7 @@ static const struct mq11xx_variant mq11xx_variant_h2200 = {
 	.expect_device_id = MQ11XX_PCI_DEVICE_1178,
 	.tolerate_device_id = MQ11XX_PCI_DEVICE_1188,
 	.mode = &mq11xx_mode_h2200,
+	.subpixel_order = SubPixelHorizontalRGB,
 	.init_regs = mq11xx_h2200_init_regs,
 	.n_init_regs = ARRAY_SIZE(mq11xx_h2200_init_regs),
 	/* The dc01 entry of mq11xx_h2200_init_regs[]. */
@@ -1194,6 +1197,7 @@ static const struct mq11xx_variant mq11xx_variant_h5xxx = {
 	.expect_device_id = MQ11XX_PCI_DEVICE_1132,
 	.tolerate_device_id = MQ11XX_PCI_DEVICE_1100,
 	.mode = &mq11xx_mode_h5xxx_sharp,
+	.subpixel_order = SubPixelHorizontalRGB,
 	.init_regs = mq11xx_h5xxx_init_regs,
 	.n_init_regs = ARRAY_SIZE(mq11xx_h5xxx_init_regs),
 	/* The dc01 entry of mq11xx_h5xxx_init_regs[]. The low two bits select
@@ -3826,6 +3830,8 @@ static const struct drm_encoder_funcs mq11xx_encoder_funcs = {
 static int mq11xx_connector_helper_get_modes(struct drm_connector *connector)
 {
 	struct mq11xx_device *mq = to_mq11xx(connector->dev);
+
+	connector->display_info.subpixel_order = mq->variant->subpixel_order;
 
 	return drm_connector_helper_get_modes_fixed(connector, mq->mode);
 }
