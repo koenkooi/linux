@@ -473,6 +473,17 @@
 		output-high;
 		line-name = "CPU_HW_nRESET";
 	};
+
+	/*
+	 * nIR_ON, high to shut the IrDA transceiver on the STUART down.
+	 * Nothing drives the transceiver, so it stays shut down.
+	 */
+	ir-shutdown-hog {
+		gpio-hog;
+		gpios = <105 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "nIR_ON";
+	};
 };
 
 /*
@@ -520,11 +531,11 @@
 		};
 
 		/*
-		 * W3220_nRESET, ASIC3_nRESET, CPU_GP_nRESET, TSC2046_CS and
-		 * CPU_HW_nRESET
+		 * W3220_nRESET, ASIC3_nRESET, CPU_GP_nRESET, TSC2046_CS, nIR_ON
+		 * and CPU_HW_nRESET
 		 */
 		gpio-sleep-high-pins {
-			groups = "P61", "P71", "P81", "P88", "P116";
+			groups = "P61", "P71", "P81", "P88", "P105", "P116";
 			function = "gpio_in";
 			low-power-enable;
 		};
