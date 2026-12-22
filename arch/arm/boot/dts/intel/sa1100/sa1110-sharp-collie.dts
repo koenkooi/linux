@@ -802,6 +802,8 @@
  * as a gadget driver binds.
  */
 &udc {
+	/* SCOOP PA19, LB_VOL_CHG on the schematic, switches the D+ resistor */
+	pullup-gpios = <&scoop 8 GPIO_ACTIVE_HIGH>;
 	status = "okay";
 };
 
