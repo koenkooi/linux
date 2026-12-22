@@ -164,6 +164,16 @@
 		enable-active-high;
 	};
 
+	/* The Bluetooth module's supply, off while the radio is off */
+	bt_3v3: regulator-bt-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "BT_3V3_ON";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpios = <&egpio0 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
 	/*
 	 * Two Intel StrataFlash banks of 64 MiB, on nCS0 and nCS1, 32 bits
 	 * wide. The program and erase supply is switched by FLASH_VPEN, GPIO91,
@@ -416,14 +426,6 @@
 		ready-gpios = <&gpio 60 GPIO_ACTIVE_HIGH>;
 		reset-gpios = <&gpio 114 GPIO_ACTIVE_HIGH>;
 		power-gpios = <&egpio0 4 GPIO_ACTIVE_HIGH>;
-	};
-
-	bluetooth {
-		compatible = "hp,ipaq-hx4700-bt";
-		reset-gpios = <&gpio 106 GPIO_ACTIVE_LOW>;
-		power-gpios = <&egpio0 5 GPIO_ACTIVE_HIGH>;
-		pinctrl-0 = <&bt_reset_pins>;
-		pinctrl-names = "default";
 	};
 
 	/*
@@ -941,16 +943,32 @@
 	status = "okay";
 };
 
-/*
- * The BTUART is the transport of the BRF6150 Bluetooth module, attached
- * from userspace with hciattach. The node only switches the module's
- * power: BT_3V3_ON is EGPIO line 5 and the active-low reset is GPIO106.
- */
 &btuart {
 	pinctrl-0 = <&btuart_pins>;
 	pinctrl-names = "default";
+	uart-has-rtscts;
 
 	status = "okay";
+
+	/*
+	 * The enable line is CPU_BT_nRESET. The stock firmware turns the
+	 * supply on, holds the module in reset for 1 ms and releases it, and
+	 * on power-off asserts reset before it drops the supply.
+	 *
+	 * BT_3V3_ON is taken to be the battery input: 3.3 V is in its range
+	 * and too high for the 1.8 V I/O supply.
+	 *
+	 * On some boots the module stays at 115200 baud when told to change
+	 * to 921600, which loses the link.
+	 */
+	bluetooth {
+		compatible = "ti,brf6150";
+		pinctrl-0 = <&bt_reset_pins>;
+		pinctrl-names = "default";
+		enable-gpios = <&gpio 106 GPIO_ACTIVE_HIGH>;
+		vbat-supply = <&bt_3v3>;
+		max-speed = <115200>;
+	};
 };
 
 /*
