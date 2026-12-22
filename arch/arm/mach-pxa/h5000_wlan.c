@@ -34,6 +34,11 @@ module_param_named(powerup_delay_ms, h5000_wlan_settle_ms, uint, 0644);
 MODULE_PARM_DESC(powerup_delay_ms,
 		 "settle delay in ms after raising the RF/WLAN power rails, transcribed from the 2.4 driver with no register backing (default 250). Takes effect on the next unblock/resume.");
 
+static unsigned int h5000_wlan_off_ms = 500;
+module_param_named(probe_off_ms, h5000_wlan_off_ms, uint, 0644);
+MODULE_PARM_DESC(probe_off_ms,
+		 "how long both rails are held low at probe before rfkill may raise them, so a radio left powered by the boot loader is really power-cycled (default 500)");
+
 struct h5000_wlan {
 	struct gpio_desc *rf_power;
 	struct gpio_desc *wlan_power;
@@ -96,6 +101,13 @@ static int h5000_wlan_probe(struct platform_device *pdev)
 	if (IS_ERR(wlan->wlan_power))
 		return dev_err_probe(dev, PTR_ERR(wlan->wlan_power),
 				     "failed to get wlan-power gpio\n");
+
+	/*
+	 * Requesting the lines low only pulses them for microseconds before
+	 * rfkill_register() raises them again, which does not reset a radio
+	 * the boot loader left powered. Hold them low for a real power cycle.
+	 */
+	msleep(h5000_wlan_off_ms);
 
 	wlan->rfkill = rfkill_alloc("h5000-wlan", dev, RFKILL_TYPE_WLAN,
 				    &h5000_wlan_rfkill_ops, wlan);
