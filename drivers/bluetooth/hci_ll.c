@@ -80,9 +80,10 @@ struct ll_init_cmd {
  *	power-up
  * @broken_enhanced_setup: the controller advertises Enhanced Setup
  *	Synchronous Connection but fails SCO setup through it
- * @init_cmds: vendor commands sent, without waiting for any reply, once
- *	the controller raises CTS and before the init script
+ * @init_cmds: vendor commands sent, without waiting for any reply, before
+ *	the init script
  * @num_init_cmds: number of entries in @init_cmds
+ * @init_cmds_maj_ver: the ROM major version that takes @init_cmds
  */
 struct ll_device_data {
 	unsigned int cts_timeout_ms;
@@ -90,6 +91,7 @@ struct ll_device_data {
 	bool broken_enhanced_setup;
 	const struct ll_init_cmd *init_cmds;
 	unsigned int num_init_cmds;
+	unsigned int init_cmds_maj_ver;
 };
 
 static const struct ll_device_data ll_default_data = {
@@ -698,6 +700,23 @@ static int send_command_from_firmware(struct ll_device *lldev,
 	return 0;
 }
 
+static int ll_send_init_cmds(struct hci_dev *hdev,
+			     const struct ll_device_data *data)
+{
+	unsigned int i;
+	int err;
+
+	for (i = 0; i < data->num_init_cmds; i++) {
+		const struct ll_init_cmd *cmd = &data->init_cmds[i];
+
+		err = __hci_cmd_send(hdev, cmd->opcode, cmd->plen, cmd->param);
+		if (err)
+			return err;
+	}
+
+	return 0;
+}
+
 /*
  * download_firmware -
  *	internal function which parses through the .bts firmware
@@ -737,6 +756,13 @@ static int download_firmware(struct ll_device *lldev)
 		release_firmware(fw);
 		return -EINVAL;
 	}
+
+	if (maj_ver == lldev->data->init_cmds_maj_ver) {
+		err = ll_send_init_cmds(lldev->hu.hdev, lldev->data);
+		if (err)
+			goto out_rel_fw;
+	}
+
 	ptr = (void *)fw->data;
 	len = fw->size;
 	/* bts_header to remove out magic number and
@@ -801,23 +827,6 @@ static int ll_set_bdaddr(struct hci_dev *hdev, const bdaddr_t *bdaddr)
 	return PTR_ERR_OR_ZERO(skb);
 }
 
-static int ll_send_init_cmds(struct hci_dev *hdev,
-			     const struct ll_device_data *data)
-{
-	unsigned int i;
-	int err;
-
-	for (i = 0; i < data->num_init_cmds; i++) {
-		const struct ll_init_cmd *cmd = &data->init_cmds[i];
-
-		err = __hci_cmd_send(hdev, cmd->opcode, cmd->plen, cmd->param);
-		if (err)
-			return err;
-	}
-
-	return 0;
-}
-
 static int ll_shutdown(struct hci_dev *hdev)
 {
 	struct hci_uart *hu = hci_get_drvdata(hdev);
@@ -880,10 +889,6 @@ static int ll_setup(struct hci_uart *hu)
 		 */
 		set_bit(LL_RX_DISCARD, &ll->rx_flags);
 		clear_bit_unlock(LL_RX_OFF, &ll->rx_flags);
-
-		err = ll_send_init_cmds(hu->hdev, lldev->data);
-		if (err)
-			goto err_power_off;
 
 		err = download_firmware(lldev);
 		if (!err)
@@ -1074,9 +1079,10 @@ static const u8 brf6150_ff1a[] = { 0x0e, 0x00 };
 static const u8 brf6150_ff1b[] = { 0x0e, 0x01 };
 
 /*
- * The vendor's Windows Mobile power driver writes these after every
- * power-on, before its stack runs the init script, and reads no reply.
- * The init script does not carry them.
+ * The Windows Mobile power driver of the hx2000 series, whose controller has
+ * ROM version 3.3, writes these after every power-on, before its stack runs
+ * the init script, and reads no reply. The init script does not carry them.
+ * The hx4700, with ROM version 3.2, never sends them.
  */
 static const struct ll_init_cmd brf6150_init_cmds[] = {
 	{ 0xfe16, sizeof(brf6150_fe16), brf6150_fe16 },
@@ -1094,6 +1100,7 @@ static const struct ll_device_data brf6150_data = {
 	.power_off_when_down = true,
 	.init_cmds = brf6150_init_cmds,
 	.num_init_cmds = ARRAY_SIZE(brf6150_init_cmds),
+	.init_cmds_maj_ver = 3,
 };
 
 static const struct ll_device_data wl183x_data = {
