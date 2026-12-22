@@ -19,6 +19,7 @@
 
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/sched.h>
 #include <linux/init.h>
 #include <linux/clk/pxa.h>
@@ -467,6 +468,89 @@ static int pxa_set_target(struct cpufreq_policy *policy, unsigned int idx)
 
 static unsigned int pxa27x_base_max_khz;
 
+/*
+ * With the PLL at a multiple of 208 MHz, switching between that rate and
+ * 208 MHz only changes the turbo bit and does not stop the system bus. Every
+ * other change is a frequency change, which does. A non-zero value of this
+ * parameter leaves the governor only those two rows.
+ */
+#define PXA27x_RUN_KHZ	208000
+
+static unsigned int pxa27x_turbo_only_khz;
+static DEFINE_MUTEX(pxa27x_turbo_only_lock);
+static bool pxa27x_registered;
+
+/* Called with the policy locked for writing, or before there is a policy. */
+static int pxa27x_limit_table(struct cpufreq_policy *policy, unsigned int khz)
+{
+	unsigned int i;
+	bool found = false;
+
+	for (i = 0; i < pxa27x_nr_freqs; i++) {
+		if (pxa27x_freq_table[i].frequency == CPUFREQ_TABLE_END)
+			break;
+		if (pxa27x_freqs[i].khz == khz && khz > PXA27x_RUN_KHZ &&
+		    khz <= policy->max)
+			found = true;
+	}
+	if (khz && !found)
+		return -EINVAL;
+
+	/* The table length is that of the loop above: ends stay in place. */
+	for (i = 0; pxa27x_freq_table[i].frequency != CPUFREQ_TABLE_END; i++) {
+		unsigned int row = pxa27x_freqs[pxa27x_freq_table[i].driver_data].khz;
+
+		pxa27x_freq_table[i].frequency =
+			!khz || row == PXA27x_RUN_KHZ || row == khz ?
+			row : CPUFREQ_ENTRY_INVALID;
+	}
+
+	return 0;
+}
+
+static int pxa27x_turbo_only_set(const char *val, const struct kernel_param *kp)
+{
+	struct cpufreq_policy *policy;
+	unsigned int khz;
+	int ret;
+
+	ret = kstrtouint(val, 0, &khz);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&pxa27x_turbo_only_lock);
+
+	/* On the command line the value is applied once the table exists. */
+	if (!pxa27x_registered) {
+		pxa27x_turbo_only_khz = khz;
+		return 0;
+	}
+
+	policy = cpufreq_cpu_get(0);
+	if (!policy)
+		return -ENODEV;
+
+	scoped_guard(cpufreq_policy_write, policy) {
+		ret = pxa27x_limit_table(policy, khz);
+		if (!ret)
+			pxa27x_turbo_only_khz = khz;
+	}
+	cpufreq_cpu_put(policy);
+	if (!ret)
+		cpufreq_update_policy(0);
+
+	return ret;
+}
+
+static const struct kernel_param_ops pxa27x_turbo_only_ops = {
+	.set = pxa27x_turbo_only_set,
+	.get = param_get_uint,
+};
+module_param_cb(pxa27x_turbo_only_khz, &pxa27x_turbo_only_ops,
+		&pxa27x_turbo_only_khz, 0644);
+MODULE_PARM_DESC(pxa27x_turbo_only_khz,
+		 "Switch only between 208000 and this rate in kHz, without stopping the system bus (0 = all rates)");
+
 static int pxa_cpufreq_init(struct cpufreq_policy *policy)
 {
 	struct cpufreq_frequency_table *freq_table;
@@ -594,9 +678,28 @@ static int pxa_cpufreq_probe(struct platform_device *pdev)
 
 	pxa_cpufreq_setup_tables();
 	ret = cpufreq_register_driver(&pxa_cpufreq_driver);
-	if (ret)
+	if (ret) {
 		pxa_cpufreq_release();
-	return ret;
+		return ret;
+	}
+
+	if (cpu_is_pxa27x()) {
+		unsigned int khz;
+
+		scoped_guard(mutex, &pxa27x_turbo_only_lock) {
+			pxa27x_registered = true;
+			khz = pxa27x_turbo_only_khz;
+			pxa27x_turbo_only_khz = 0;
+		}
+		if (khz) {
+			char val[16];
+
+			snprintf(val, sizeof(val), "%u", khz);
+			if (pxa27x_turbo_only_set(val, NULL))
+				pr_warn("cannot switch only to %u kHz\n", khz);
+		}
+	}
+	return 0;
 }
 
 static void pxa_cpufreq_remove(struct platform_device *pdev)
