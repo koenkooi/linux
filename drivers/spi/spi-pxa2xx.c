@@ -625,7 +625,13 @@ static void reset_sccr1(struct driver_data *drv_data)
 		break;
 	}
 
-	pxa2xx_spi_update(drv_data, SSCR1, mask, threshold);
+	/*
+	 * Keep the mode bits. The SSP is still enabled here, and a target
+	 * that loses SCLKDIR and SFRMDIR starts to drive the bus.
+	 */
+	pxa2xx_spi_write(drv_data, SSCR1,
+			 (pxa2xx_spi_read(drv_data, SSCR1) & ~mask) |
+			 (threshold & mask));
 }
 
 static void int_stop_and_reset(struct driver_data *drv_data)
