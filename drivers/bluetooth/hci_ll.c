@@ -504,8 +504,22 @@ static int ll_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
 	struct hci_event_hdr *hdr = (void *)skb->data;
 	u8 evt = READ_ONCE(ll->script_evt);
 
-	if (!evt || hdr->evt != evt)
+	if (!evt || hdr->evt != evt) {
+		/*
+		 * The core answers Hardware Error by closing and reopening the
+		 * device. While the device is not up that reruns a power-up
+		 * that is still in progress or has just failed, without end
+		 * if the event comes back each time.
+		 */
+		if (hdr->evt == HCI_EV_HARDWARE_ERROR &&
+		    !test_bit(HCI_UP, &hdev->flags)) {
+			bt_dev_warn(hdev, "hardware error during power-up");
+			kfree_skb(skb);
+			return 0;
+		}
+
 		return hci_recv_frame(hdev, skb);
+	}
 
 	WRITE_ONCE(ll->script_evt, 0);
 	complete(&ll->script_evt_done);
