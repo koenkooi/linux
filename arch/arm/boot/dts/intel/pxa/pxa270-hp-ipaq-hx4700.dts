@@ -1042,8 +1042,7 @@
  * (its normal operating point). Each minimum is the exact output of that
  * code with the 3.32 kOhm gain (735768 + 26277 * code uV), so the regulator
  * selects the same code. 156, 312 and 520 MHz are left out: the stock kernel
- * uses no voltage of its own for them. 624 MHz is a boost frequency, off
- * until enabled through cpufreq.
+ * uses no voltage of its own for them.
  */
 &{/cpus/cpu@0} {
 	operating-points-v2 = <&hx4700_opp_table>;
@@ -1073,7 +1072,6 @@
 			opp-hz = /bits/ 64 <624000000>;
 			opp-microvolt = <1550355 1550355 1550355>;
 			clock-latency-ns = <20>;
-			turbo-mode;
 		};
 	};
 };

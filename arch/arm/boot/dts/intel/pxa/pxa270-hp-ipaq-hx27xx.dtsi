@@ -719,14 +719,12 @@
 			opp-supported-hw = <0xc>;
 			opp-microvolt = <1445247 1445247 1705000>;
 			clock-latency-ns = <20>;
-			turbo-mode;
 		};
 		opp-624000000 {
 			opp-hz = /bits/ 64 <624000000>;
 			opp-supported-hw = <0x8>;
 			opp-microvolt = <1550355 1550355 1705000>;
 			clock-latency-ns = <20>;
-			turbo-mode;
 		};
 	};
 };
