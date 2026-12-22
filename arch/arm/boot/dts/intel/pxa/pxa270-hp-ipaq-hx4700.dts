@@ -238,12 +238,15 @@
 		};
 
 		/*
-		 * Card detect is the register bit of the host, so the node
-		 * has no properties. It exists so that the host cell finds
-		 * a firmware node.
+		 * The host reports card presence in the "_A" status bits,
+		 * whose interrupts the TMIO core neither unmasks nor
+		 * dispatches, so a card inserted or removed after boot would
+		 * go unnoticed. nSDIO_DETECT, ASIC3_GPIO(D, 7), 16 * 3 + 7,
+		 * reads low with a card in.
 		 */
 		mmc {
 			compatible = "htc,asic3-sd";
+			cd-gpios = <&asic3 55 GPIO_ACTIVE_LOW>;
 		};
 
 		/*
