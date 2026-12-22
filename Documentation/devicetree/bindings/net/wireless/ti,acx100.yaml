@@ -85,7 +85,11 @@ properties:
       that ship a different image.
     maxItems: 1
 
-  local-mac-address: true
+  local-mac-address:
+    description:
+      The address assigned to the unit, most significant byte first, in the
+      order in which it is written. This is the reverse of local-bd-address
+      in a Bluetooth controller node.
 
 required:
   - compatible
