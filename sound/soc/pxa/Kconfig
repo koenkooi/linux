@@ -20,8 +20,13 @@ config SND_PXA2XX_SOC_AC97
 	select SND_PXA2XX_LIB_AC97
 
 config SND_PXA2XX_SOC_I2S
+	tristate "SoC I2S support for PXA2xx"
+	depends on SND_PXA2XX_SOC
 	select SND_PXA2XX_LIB
-	tristate
+	help
+	  Say Y or M to support the PXA2xx I2S controller, for example as
+	  the CPU DAI of a simple-audio-card or audio-graph-card described
+	  in devicetree.
 
 config SND_PXA_SOC_SSP
 	tristate "Soc Audio via PXA2xx/PXA3xx SSP ports"
