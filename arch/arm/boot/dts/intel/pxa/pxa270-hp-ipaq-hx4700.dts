@@ -52,6 +52,80 @@
 	};
 
 	/*
+	 * CODEC_ON. The stock wave driver waits 10 ms before its first
+	 * register write.
+	 */
+	codec_power: regulator-codec {
+		compatible = "regulator-fixed";
+		regulator-name = "codec-power";
+		gpios = <&gpio 27 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+		pinctrl-0 = <&codec_power_pins>;
+		pinctrl-names = "default";
+	};
+
+	/* HP_DRIVER, the enable of the headphone driver */
+	hp_amp: audio-amplifier-headphone {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&gpio 92 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "HP Amp";
+		pinctrl-0 = <&hp_amp_pins>;
+		pinctrl-names = "default";
+	};
+
+	/* SPK_nSD, the shutdown input of the speaker amplifier */
+	spk_amp: audio-amplifier-speaker {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&gpio 107 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Speaker Amp";
+		pinctrl-0 = <&spk_amp_pins>;
+		pinctrl-names = "default";
+	};
+
+	/*
+	 * The PXA drives BITCLK and SYNC, and its SYSCLK output at 256 fs is
+	 * the codec's MCLK. The speaker is on the codec's second mono output,
+	 * the headphones on its line output, and the built-in microphone
+	 * goes through the codec's microphone amplifier, whose output is
+	 * wired back to its AIN input. EARPHONE_nDET reads low with a plug
+	 * in. The card cannot mute the speaker on insertion, so the speaker
+	 * has a switch for userspace to do it.
+	 */
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "hx4700";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,bitclock-master = <&sound_cpu>;
+		simple-audio-card,frame-master = <&sound_cpu>;
+		simple-audio-card,mclk-fs = <256>;
+		simple-audio-card,hp-det-gpios = <&gpio 75 GPIO_ACTIVE_LOW>;
+		simple-audio-card,widgets =
+			"Headphone", "Headphones",
+			"Speaker", "Speaker",
+			"Microphone", "Built-in Microphone";
+		simple-audio-card,routing =
+			"HP Amp INL", "LOUT",
+			"HP Amp INR", "ROUT",
+			"Headphones", "HP Amp OUTL",
+			"Headphones", "HP Amp OUTR",
+			"Speaker Amp INL", "MOUT2",
+			"Speaker", "Speaker Amp OUTL",
+			"MICIN", "Built-in Microphone",
+			"AIN", "MICOUT";
+		simple-audio-card,pin-switches = "Speaker";
+		simple-audio-card,aux-devs = <&hp_amp>, <&spk_amp>;
+
+		sound_cpu: simple-audio-card,cpu {
+			sound-dai = <&i2s>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&ak4641 0>;
+		};
+	};
+
+	/*
 	 * The five Wi-Fi supplies, lines of the EGPIO latch. The ACX100
 	 * driver sequences them itself, so none has a start-up delay.
 	 */
@@ -510,10 +584,10 @@
 	board_pins: board-pins {
 		/*
 		 * GSM_IRQ, ASIC3_IRQ, W3220_IRQ, nWLAN_IRQ, TSC2046_nPENIRQ,
-		 * nSDIO_IRQ, DS1WM_IRQ and GSM_READY
+		 * nSDIO_IRQ, EARPHONE_nDET and GSM_READY
 		 */
 		gpio-in-pins {
-			groups = "P10", "P12", "P13", "P14", "P58", "P66", "P107",
+			groups = "P10", "P12", "P13", "P14", "P58", "P66", "P75",
 				 "P108";
 			function = "gpio_in";
 		};
@@ -806,6 +880,34 @@
 		low-power-disable;
 	};
 
+	/* CODEC_ON; the stock sleep configuration keeps it high */
+	codec_power_pins: codec-power-pins {
+		groups = "P27";
+		function = "gpio_in";
+		low-power-enable;
+	};
+
+	/* CODEC_nPDN */
+	codec_powerdown_pins: codec-powerdown-pins {
+		groups = "P109";
+		function = "gpio_in";
+		low-power-disable;
+	};
+
+	/* HP_DRIVER */
+	hp_amp_pins: hp-amp-pins {
+		groups = "P92";
+		function = "gpio_in";
+		low-power-disable;
+	};
+
+	/* SPK_nSD */
+	spk_amp_pins: spk-amp-pins {
+		groups = "P107";
+		function = "gpio_in";
+		low-power-disable;
+	};
+
 	ssp1_pins: ssp1-pins {
 		ssp1-sclk-pins {
 			groups = "P23";
@@ -973,6 +1075,26 @@
 			clock-latency-ns = <20>;
 			turbo-mode;
 		};
+	};
+};
+
+&i2s {
+	status = "okay";
+};
+
+/* The AK4641 audio codec on the standard I2C bus */
+&pxai2c1 {
+	status = "okay";
+
+	ak4641: audio-codec@12 {
+		compatible = "asahi-kasei,ak4641";
+		reg = <0x12>;
+		#sound-dai-cells = <1>;
+		avdd-supply = <&codec_power>;
+		dvdd-supply = <&codec_power>;
+		powerdown-gpios = <&gpio 109 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&codec_powerdown_pins>;
+		pinctrl-names = "default";
 	};
 };
 
