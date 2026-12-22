@@ -52,6 +52,45 @@
 	};
 
 	/*
+	 * The five Wi-Fi supplies, lines of the EGPIO latch. The ACX100
+	 * driver sequences them itself, so none has a start-up delay.
+	 */
+	wlan_vddio: regulator-wlan-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "VCC_3V3_EN";
+		gpios = <&egpio0 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	wlan_vreg: regulator-wlan-vreg {
+		compatible = "regulator-fixed";
+		regulator-name = "WL_VREG_EN";
+		gpios = <&egpio0 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	wlan_vdd_aux: regulator-wlan-vdd-aux {
+		compatible = "regulator-fixed";
+		regulator-name = "VCC_2V1_WL_EN";
+		gpios = <&egpio0 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	wlan_vdd18: regulator-wlan-vdd18 {
+		compatible = "regulator-fixed";
+		regulator-name = "WL1V8_EN";
+		gpios = <&egpio0 6 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	wlan_vdd: regulator-wlan-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "VCC_3V3_WL_EN";
+		gpios = <&egpio0 7 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/*
 	 * Two Intel StrataFlash banks of 64 MiB, on nCS0 and nCS1, 32 bits
 	 * wide. The program and erase supply is switched by FLASH_VPEN, GPIO91,
 	 * which the boot loader and the stock flash code assert around every
@@ -234,9 +273,10 @@
 	/*
 	 * Write-only CPLD on nCS5 that switches the supplies of the CF
 	 * socket, the Bluetooth and Wi-Fi modules: eight output lines, all
-	 * off until a consumer turns its supply on. Line 4 is CF_3V3_ON and
-	 * line 5 is BT_3V3_ON. No input line exists, so the chip has no
-	 * interrupt.
+	 * off until a consumer turns its supply on. Lines 0, 1, 2, 6 and 7
+	 * are the Wi-Fi supplies, line 3 is the smart slot's SS_PWR_ON, line
+	 * 4 is CF_3V3_ON and line 5 is BT_3V3_ON. No input line exists, so
+	 * the chip has no interrupt.
 	 */
 	egpio: gpio-expander@14000000 {
 		compatible = "htc,egpio";
@@ -256,6 +296,28 @@
 			htc,direction = <0xff>;
 			htc,initial-values = <0x00>;
 		};
+	};
+
+	/*
+	 * TI ACX100 (TNETW1100B) on nCS5, 16 MiB above the EGPIO latch,
+	 * so it runs at the nCS5 timing the boot loader programs into the
+	 * high half of MSC2 and the latch's node already claims the nCS5
+	 * pad. The window is the 0x400 bytes the stock driver maps; the
+	 * highest register the driver uses is at 0x2d8. nWLAN_IRQ, GPIO14,
+	 * is also the line the chip raises once it is out of reset.
+	 */
+	wlan@15000000 {
+		compatible = "ti,acx100";
+		reg = <0x15000000 0x400>;
+		interrupt-parent = <&gpio>;
+		interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&gpio 83 GPIO_ACTIVE_LOW>;
+		ready-gpios = <&gpio 14 GPIO_ACTIVE_HIGH>;
+		vddio-supply = <&wlan_vddio>;
+		vdd-supply = <&wlan_vdd>;
+		vreg-supply = <&wlan_vreg>;
+		vdd-aux-supply = <&wlan_vdd_aux>;
+		vdd18-supply = <&wlan_vdd18>;
 	};
 
 	/*
@@ -466,11 +528,12 @@
 
 		/*
 		 * USBC_PUEN, the D+ pullup, which the device controller drops
-		 * before suspend; FLASH_VPEN, high only around a program or
-		 * erase operation; SYNAPTICS_POWER_ON; the NavPoint ready strobe
+		 * before suspend; WLAN_nRESET; FLASH_VPEN, high only around a
+		 * program or erase operation; SYNAPTICS_POWER_ON; the NavPoint
+		 * ready strobe
 		 */
 		gpio-sleep-low-pins {
-			groups = "P76", "P91", "P102", "P103";
+			groups = "P76", "P83", "P91", "P102", "P103";
 			function = "gpio_in";
 			low-power-disable;
 		};
