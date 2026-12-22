@@ -1022,10 +1022,10 @@ static int hci_ti_probe(struct serdev_device *serdev)
 		if (err == -EPROBE_DEFER)
 			return err;
 
-		/* ENOENT means there is no matching nvmem cell and ENOSYS
+		/* ENOENT means there is no matching nvmem cell and EOPNOTSUPP
 		 * means that nvmem is not enabled in the kernel configuration.
 		 */
-		if (err != -ENOENT && err != -ENOSYS) {
+		if (err != -ENOENT && err != -EOPNOTSUPP) {
 			/* If there was some other error, give userspace a
 			 * chance to fix the problem instead of failing to load
 			 * the driver. Using BDADDR_NONE as a flag that is
