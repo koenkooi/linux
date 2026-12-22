@@ -46,6 +46,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_AK4554
 	imply SND_SOC_AK4613
 	imply SND_SOC_AK4619
+	imply SND_SOC_AK4641
 	imply SND_SOC_AK4642
 	imply SND_SOC_AK4671
 	imply SND_SOC_AK5386
@@ -625,6 +626,16 @@ config SND_SOC_AK4613
 config SND_SOC_AK4619
 	tristate "AKM AK4619 CODEC"
 	depends on I2C
+
+config SND_SOC_AK4641
+	tristate "AKM AK4641 CODEC"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Enable support for the Asahi Kasei AK4641, a low-power stereo
+	  audio CODEC controlled over I2C, as used on the HP iPAQ hx4700.
+	  It has a stereo DAC and ADC on an I2S interface, a microphone
+	  amplifier, line and mono outputs, and a PCM voice interface.
 
 config SND_SOC_AK4642
 	tristate "AKM AK4642 CODEC"
