@@ -27,6 +27,11 @@ description: |
   the hw6510 and hw6515 (HTC Beetles); hp,ipaq-hx4700 the hx4700.
   sharp,tosa is the Sharp Zaurus SL-6000 in all its variants.
 
+  The hx2700 models share one board design as well, but differ in the
+  panel, the speed grade of the CPU and in whether a DiskOnChip and a
+  fingerprint sensor are fitted, so hp,ipaq-hx2750, hp,ipaq-hx2755,
+  hp,ipaq-hx2790 and hp,ipaq-hx2790b are separate compatibles.
+
   The Sharp Zaurus SL-C7x0 models each have their own compatible, since
   they differ in memory, flash and the charger signals: sharp,corgi is
   the SL-C700, sharp,shepherd the SL-C750 and sharp,husky the SL-C760.
@@ -56,6 +61,10 @@ properties:
         items:
           - enum:
               - hp,ipaq-hw6515
+              - hp,ipaq-hx2750
+              - hp,ipaq-hx2755
+              - hp,ipaq-hx2790
+              - hp,ipaq-hx2790b
               - hp,ipaq-hx4700
           - const: marvell,pxa270
 
