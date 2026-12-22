@@ -1267,6 +1267,8 @@ struct w100_chip_info {
 	bool has_overlay;
 	bool has_rotation;
 	bool has_cursor;
+	/* Left at SubPixelUnknown for panels whose stripes are not measured. */
+	enum subpixel_order subpixel_order;
 };
 
 /* w100fb.c:1486-1497, the W3200/W3220 arm. */
@@ -1335,6 +1337,7 @@ static const struct w100_chip_info w100_w3220_info = {
 	.graphic_ctrl	= w100_w3220_graphic_ctrl,
 	.has_overlay	= true,
 	.has_cursor	= true,
+	.subpixel_order	= SubPixelHorizontalRGB,
 };
 
 /* Cursor 1 as last programmed, for the replay after a mode set. */
@@ -5177,6 +5180,8 @@ static int w100_connector_helper_get_modes(struct drm_connector *connector)
 		connector->display_info.width_mm = mode->width_mm;
 		connector->display_info.height_mm = mode->height_mm;
 	}
+
+	connector->display_info.subpixel_order = info->subpixel_order;
 
 	return info->num_hw_modes;
 }
