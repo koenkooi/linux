@@ -2512,6 +2512,7 @@ static void w100_cp_ring_init_locked(struct w100_device *w100)
 {
 	u32 ring_addr = W100_FB_BASE + W100_CP_RING_VRAM_OFFSET;
 	const struct firmware *fw;
+	unsigned int i;
 
 	w100_cp_ring_fini_locked(w100);
 
@@ -2525,11 +2526,7 @@ static void w100_cp_ring_init_locked(struct w100_device *w100)
 	w100_cp_upload_microcode(w100, fw);
 	w100_2d_engine_reset(w100);
 
-	w100->ring_wptr = 0;
-	w100->ring_free = W100_CP_RING_DWORDS;
-
 	writel(ring_addr, w100->regs + W100_REG_CP_RB_BASE);
-	writel(0, w100->regs + W100_REG_CP_RB_WPTR);
 	writel(0, w100->regs + W100_REG_CP_RB_RPTR);
 	writel(0, w100->regs + W100_REG_CP_RB_RPTR_ADDR);
 
@@ -2540,6 +2537,24 @@ static void w100_cp_ring_init_locked(struct w100_device *w100)
 	writel(W100_CP_RB_CNTL_NO_UPDATE |
 	       FIELD_PREP(W100_CP_RB_CNTL_BUFSZ, W100_CP_RB_BUFSZ),
 	       w100->regs + W100_REG_CP_RB_CNTL);
+
+	/*
+	 * Video memory holds whatever was there before, and read back as
+	 * packets it writes to arbitrary registers. Leave only no-ops for
+	 * the processor to find.
+	 */
+	for (i = 0; i < W100_CP_RING_DWORDS; i++)
+		writel(W100_CCE_PACKET2, w100->wrap + i * 4);
+
+	/*
+	 * The read pointer may ignore the write above (rb_rptr_wr_ena is
+	 * clear), so start writing where the processor says it is; a write
+	 * pointer behind it would make it run the whole ring.
+	 */
+	w100->ring_wptr = readl(w100->regs + W100_REG_CP_RB_RPTR) &
+			  W100_CP_RING_MASK;
+	w100->ring_free = W100_CP_RING_DWORDS;
+	writel(w100->ring_wptr, w100->regs + W100_REG_CP_RB_WPTR);
 
 	writel(FIELD_PREP(W100_CP_CSQ_CNTL_MODE, W100_CP_CSQ_MODE_FREERUN),
 	       w100->regs + W100_REG_CP_CSQ_CNTL);
