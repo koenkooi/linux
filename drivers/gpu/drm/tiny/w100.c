@@ -502,7 +502,10 @@
 
 /* GEN_INT_CNTL and GEN_INT_STATUS: the same bit enables a source in the
  * former and reports and acknowledges it in the latter. Only the vertical
- * line source is used.
+ * line source is used, and GEN_INT_CNTL is written whole: another enabled
+ * source that is left pending, such as the command processor's idle one,
+ * holds the level INTB output high and the edge-triggered host input then
+ * sees nothing more.
  */
 #define W100_GEN_INT_CRTC_VLINE				BIT(1)
 
@@ -4926,9 +4929,7 @@ static int w100_cursor_plane_init(struct w100_device *w100)
 /* Called with irq_lock held. */
 static void w100_vline_irq_arm(struct w100_device *w100, bool arm)
 {
-	u32 cntl, vdisp;
-
-	cntl = readl(w100->regs + W100_REG_GEN_INT_CNTL);
+	u32 vdisp;
 
 	if (arm) {
 		vdisp = readl(w100->regs + W100_REG_ACTIVE_V_DISP);
@@ -4936,9 +4937,9 @@ static void w100_vline_irq_arm(struct w100_device *w100, bool arm)
 				  FIELD_GET(W100_ACTIVE_V_DISP_END, vdisp)),
 		       w100->regs + W100_REG_DISP_INT_CNTL);
 		writel(W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_STATUS);
-		writel(cntl | W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_CNTL);
+		writel(W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_CNTL);
 	} else {
-		writel(cntl & ~W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_CNTL);
+		writel(0, w100->regs + W100_REG_GEN_INT_CNTL);
 		writel(W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_STATUS);
 	}
 }
@@ -4961,10 +4962,15 @@ static irqreturn_t w100_irq_handler(int irq, void *arg)
 	cntl = readl(w100->regs + W100_REG_GEN_INT_CNTL);
 	pending = readl(w100->regs + W100_REG_GEN_INT_STATUS) & cntl &
 		  W100_GEN_INT_CRTC_VLINE;
-	if (pending) {
+	/*
+	 * Drop INTB to acknowledge the line, and with it any enable that is
+	 * not ours, so the next event makes a new edge.
+	 */
+	if (pending || cntl & ~W100_GEN_INT_CRTC_VLINE) {
 		writel(0, w100->regs + W100_REG_GEN_INT_CNTL);
-		writel(pending, w100->regs + W100_REG_GEN_INT_STATUS);
-		writel(cntl, w100->regs + W100_REG_GEN_INT_CNTL);
+		if (pending)
+			writel(pending, w100->regs + W100_REG_GEN_INT_STATUS);
+		writel(W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_CNTL);
 	}
 
 	spin_unlock(&w100->irq_lock);
