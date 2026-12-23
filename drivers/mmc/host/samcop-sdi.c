@@ -487,6 +487,14 @@ static void samcop_sdi_enable_imsk(struct samcop_sdi_host *host, u32 imsk)
 	samcop_sdi_write(host, SAMCOP_SDI_IMSK, host->imsk);
 }
 
+static void samcop_sdi_disable_imsk(struct samcop_sdi_host *host, u32 imsk)
+{
+	lockdep_assert_held(&host->lock);
+
+	host->imsk &= ~imsk;
+	samcop_sdi_write(host, SAMCOP_SDI_IMSK, host->imsk);
+}
+
 static void samcop_sdi_clear_imsk(struct samcop_sdi_host *host)
 {
 	host->imsk = 0;
@@ -899,6 +907,12 @@ static void samcop_sdi_pio_write(struct samcop_sdi_host *host)
 	while ((fifo = samcop_sdi_fifo_free(host)) > 3) {
 		if (!host->pio_bytes &&
 		    samcop_sdi_get_data_buffer(host, &host->pio_bytes, &host->pio_ptr)) {
+			/*
+			 * TXFIFOHALF is an occupancy level with nothing to ack,
+			 * and it stays set while the card is busy after the
+			 * last block. XFERFINISH ends the write.
+			 */
+			samcop_sdi_disable_imsk(host, SAMCOP_SDIIMSK_TXFIFOHALF);
 			host->pio_active = XFER_NONE;
 			return;
 		}
