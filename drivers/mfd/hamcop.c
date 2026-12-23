@@ -73,12 +73,15 @@
 #include <linux/clk-provider.h>
 #include <linux/clkdev.h>
 #include <linux/device.h>
+#include <linux/devm-helpers.h>
 #include <linux/err.h>
 #include <linux/gpio/driver.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
+#include <linux/irqnr.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/limits.h>
 #include <linux/mfd/core.h>
@@ -93,6 +96,7 @@
 #include <linux/reboot.h>
 #include <linux/spinlock.h>
 #include <linux/syscore_ops.h>
+#include <linux/workqueue.h>
 
 /*
  * PllControl value "from wince via haret" (the old out-of-tree h2200.c) and
@@ -130,6 +134,9 @@
  * that keeps re-asserting is a storm and belongs to the guard above.
  */
 #define HAMCOP_MAX_IRQ_RECHECKS		3
+
+/* How long a source the demux masked stays masked. */
+#define HAMCOP_STORM_REARM_MS		100
 
 enum {
 	HAMCOP_GATE_KEYPAD,
@@ -186,6 +193,10 @@ struct hamcop {
 	 * drain path reads it without the lock and filters it out of INTPND.
 	 */
 	u32 storm_masked;
+
+	/* Unmasks what the demux masked; @late_masked is under @lock. */
+	struct delayed_work late_rearm;
+	u32 late_masked;
 };
 
 static inline u16 hamcop_read(struct hamcop *hamcop, u32 reg)
@@ -436,10 +447,53 @@ static void hamcop_irq_storm_mask(struct hamcop *hamcop, u32 bits)
 		hamcop_write(hamcop, intmsk, hamcop_read(hamcop, intmsk) | half_bits);
 		WRITE_ONCE(hamcop->storm_masked,
 			   hamcop->storm_masked | (u32)half_bits << (16 * half));
+		hamcop->late_masked |= (u32)half_bits << (16 * half);
 		raw_spin_unlock_irqrestore(&hamcop->lock, flags);
 
 		hamcop_write(hamcop, srcpnd, half_bits);
 		hamcop_write(hamcop, intpnd, half_bits);
+	}
+
+	schedule_delayed_work(&hamcop->late_rearm,
+			      msecs_to_jiffies(HAMCOP_STORM_REARM_MS));
+}
+
+/*
+ * A permanent mask of the SD source loses a root file system on the card. A
+ * source that is really stuck costs one storm per period. A source genirq has
+ * masked in the meantime is left to its own unmask.
+ */
+static void hamcop_late_rearm_work(struct work_struct *work)
+{
+	struct hamcop *hamcop = container_of(to_delayed_work(work),
+					     struct hamcop, late_rearm);
+	unsigned long flags;
+	unsigned int hwirq;
+	u32 late;
+
+	raw_spin_lock_irqsave(&hamcop->lock, flags);
+	late = hamcop->late_masked & hamcop->storm_masked;
+	hamcop->late_masked = 0;
+	raw_spin_unlock_irqrestore(&hamcop->lock, flags);
+
+	for (hwirq = 0; hwirq < 32; hwirq++) {
+		unsigned int virq;
+		struct irq_desc *desc;
+
+		if (!(late & BIT(hwirq)))
+			continue;
+
+		virq = irq_find_mapping(hamcop->domain, hwirq);
+		desc = virq ? irq_to_desc(virq) : NULL;
+		if (!desc)
+			continue;
+
+		scoped_guard(raw_spinlock_irqsave, &desc->lock) {
+			struct irq_data *d = irq_desc_get_irq_data(desc);
+
+			if (!irqd_irq_masked(d))
+				irq_data_get_irq_chip(d)->irq_unmask(d);
+		}
 	}
 }
 
@@ -588,6 +642,7 @@ static int hamcop_irq_init(struct hamcop *hamcop)
 		.ops		= &hamcop_irq_domain_ops,
 		.host_data	= hamcop,
 	};
+	int ret;
 
 	/* Mask everything and ack whatever the bootloader left pending
 	 * before the chained handler can ever fire.
@@ -606,6 +661,12 @@ static int hamcop_irq_init(struct hamcop *hamcop)
 	/* ASIC_INT_N is active low -- the old out-of-tree h2200.c programmed
 	 * IRQT_FALLING on this same PXA GPIO line.
 	 */
+	/* Before the handler, so that it is cancelled after it is removed. */
+	ret = devm_delayed_work_autocancel(hamcop->dev, &hamcop->late_rearm,
+					   hamcop_late_rearm_work);
+	if (ret)
+		return ret;
+
 	irq_set_irq_type(hamcop->irq, IRQ_TYPE_EDGE_FALLING);
 	irq_set_chained_handler_and_data(hamcop->irq, hamcop_irq_handler, hamcop);
 
