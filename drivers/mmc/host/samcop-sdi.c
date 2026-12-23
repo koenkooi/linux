@@ -461,6 +461,8 @@ struct samcop_sdi_host {
 	 * samcop_sdi_finalize_request().
 	 */
 	struct timer_list	req_timer;
+	unsigned long		req_budget;
+	unsigned int		req_pio_count;
 
 	struct tasklet_struct	pio_tasklet;
 };
@@ -1061,6 +1063,13 @@ static void samcop_sdi_req_timeout(struct timer_list *t)
 	    timer_pending(&host->req_timer))
 		goto out;
 
+	/* Interrupts are still moving data: slow, not wedged. */
+	if (host->pio_count != host->req_pio_count) {
+		host->req_pio_count = host->pio_count;
+		mod_timer(&host->req_timer, jiffies + host->req_budget);
+		goto out;
+	}
+
 	cmd = host->cmd_is_stop ? host->mrq->stop : host->mrq->cmd;
 
 	/* The block may have finished with only its interrupt lost. */
@@ -1486,8 +1495,9 @@ static void samcop_sdi_send_command(struct samcop_sdi_host *host, struct mmc_com
 	 * timed-out data phase is the one that hung an h5550 with the host
 	 * claimed. See host->req_timer.
 	 */
-	mod_timer(&host->req_timer,
-		  jiffies + msecs_to_jiffies(samcop_sdi_req_budget_ms(cmd)));
+	host->req_budget = msecs_to_jiffies(samcop_sdi_req_budget_ms(cmd));
+	host->req_pio_count = host->pio_count;
+	mod_timer(&host->req_timer, jiffies + host->req_budget);
 }
 
 static int samcop_sdi_setup_data(struct samcop_sdi_host *host, struct mmc_data *data)
