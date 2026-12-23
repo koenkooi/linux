@@ -970,16 +970,17 @@ static void hamcop_sdi_req_timeout(struct timer_list *t)
 	}
 
 	if (host->complete_what == COMPLETION_FINALIZE) {
-		dev_dbg(host->dev,
+		dev_warn_ratelimited(host->dev,
 			"CMD%u completed by polling, the completion interrupt was not delivered\n",
 			cmd->opcode);
 		goto out;
 	}
 
 	dev_err(host->dev,
-		"request timed out: CMD%u %s, pio_count:%u pio_bytes:%u DSTA %#06x FSTA %#06x DCON %#06x\n",
+		"request timed out: CMD%u %s, pio_count:%u pio_bytes:%u CMDSTAT %#06x DSTA %#06x FSTA %#06x DCON %#06x\n",
 		cmd->opcode, host->use_dma ? "DMA" : "PIO",
 		host->pio_count, host->pio_bytes,
+		hamcop_sdi_read(host, HAMCOP_SDI_CMDSTAT),
 		hamcop_sdi_read(host, HAMCOP_SDI_DSTA),
 		hamcop_sdi_read(host, HAMCOP_SDI_FSTA),
 		hamcop_sdi_read(host, HAMCOP_SDI_DCON));
