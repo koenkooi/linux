@@ -38,8 +38,9 @@ properties:
     minItems: 3
     items:
       - description:
-          The chip's 16-byte indirect CIF configuration window (chip
-          offset 0).
+          The chip's indirect CIF configuration window (chip offset 0):
+          16 bytes on the W100, 32 bytes on the W3220, whose registers
+          are four bytes apart.
       - description:
           The chip's 8 KiB memory-mapped register window (chip offset
           0x10000).
@@ -179,7 +180,7 @@ examples:
 
     display@8000000 {
         compatible = "amd,imageon-w3220";
-        reg = <0x08000000 0x10>, <0x08010000 0x2000>, <0x08800000 0x200000>,
+        reg = <0x08000000 0x20>, <0x08010000 0x2000>, <0x08800000 0x200000>,
               <0x08080000 0x40000>;
         reg-names = "cfg", "reg", "fb", "wrap";
         interrupt-parent = <&gpio>;
