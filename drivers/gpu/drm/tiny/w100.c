@@ -472,11 +472,12 @@
 #define W100_PCLK_CNTL_SRC_SEL		GENMASK(1, 0)
 #define W100_PCLK_CNTL_POST_DIV	GENMASK(7, 4)
 
-/* clk_test_cntl_t */
+/*
+ * clk_test_cntl_t. Where the start and reset bits and the count sit differs
+ * between the chips, see struct w100_clk_test. The select field is four bits
+ * on the W100 and five on the W3220, and the one source used fits both.
+ */
 #define W100_CLK_TEST_CNTL_TESTCLK_SEL		GENMASK(3, 0)
-#define W100_CLK_TEST_CNTL_START_CHECK_FREQ	BIT(7)
-#define W100_CLK_TEST_CNTL_TSTCOUNT_RST	BIT(8)
-#define W100_CLK_TEST_CNTL_TEST_COUNT		GENMASK(31, 24)
 
 /* pwrmgt_cntl_t -- fields this driver sets once in w100_pwm_setup() plus
  * the one field w100_pll_set_clk() mutates afterwards (MODE_REQ).
@@ -1253,6 +1254,27 @@ static const struct w100_hw_mode corgi_w100_hw_modes[] = {
  * Everything that differs between the chips and boards this driver
  * serves, selected by the device tree compatible.
  */
+/* The frequency counter in mmCLK_TEST_CNTL; the count runs up to bit 31. */
+struct w100_clk_test {
+	u32 start;
+	u32 reset;
+	unsigned int count_shift;
+};
+
+/* w100fb's layout. */
+static const struct w100_clk_test w100_w100_clk_test = {
+	.start		= BIT(7),
+	.reset		= BIT(8),
+	.count_shift	= 24,
+};
+
+/* The layout the stock Windows CE driver uses. */
+static const struct w100_clk_test w100_w3220_clk_test = {
+	.start		= BIT(8),
+	.reset		= BIT(9),
+	.count_shift	= 16,
+};
+
 struct w100_chip_info {
 	u32 chip_id;
 	const char *name;
@@ -1268,6 +1290,7 @@ struct w100_chip_info {
 	bool has_overlay;
 	bool has_rotation;
 	bool has_cursor;
+	const struct w100_clk_test *clk_test;
 	/* Bytes from one config space register to the next. */
 	unsigned int cfg_stride;
 	/* Left at SubPixelUnknown for panels whose stripes are not measured. */
@@ -1324,6 +1347,7 @@ static const struct w100_chip_info w100_w100_info = {
 	.num_hw_modes	= ARRAY_SIZE(corgi_w100_hw_modes),
 	.graphic_ctrl	= w100_w100_graphic_ctrl,
 	.has_rotation	= true,
+	.clk_test	= &w100_w100_clk_test,
 	.cfg_stride	= 1,
 };
 
@@ -1341,6 +1365,7 @@ static const struct w100_chip_info w100_w3220_info = {
 	.graphic_ctrl	= w100_w3220_graphic_ctrl,
 	.has_overlay	= true,
 	.has_cursor	= true,
+	.clk_test	= &w100_w3220_clk_test,
 	.cfg_stride	= 4,
 	.subpixel_order	= SubPixelHorizontalRGB,
 };
@@ -1658,17 +1683,18 @@ static void w100_chip_bringup(struct w100_device *w100)
 
 static unsigned int w100_pll_test_count(struct w100_device *w100)
 {
+	const struct w100_clk_test *test = w100->info->clk_test;
 	u32 val;
 
 	udelay(5);
 
 	val = FIELD_PREP(W100_CLK_TEST_CNTL_TESTCLK_SEL, W100_TESTCLK_SRC_PLL) |
-	      W100_CLK_TEST_CNTL_TSTCOUNT_RST;
+	      test->reset;
 	writel(val, w100->regs + W100_REG_CLK_TEST_CNTL);
-	val &= ~W100_CLK_TEST_CNTL_TSTCOUNT_RST;
+	val &= ~test->reset;
 	writel(val, w100->regs + W100_REG_CLK_TEST_CNTL);
 
-	val |= W100_CLK_TEST_CNTL_START_CHECK_FREQ;
+	val |= test->start;
 	writel(val, w100->regs + W100_REG_CLK_TEST_CNTL);
 
 	/*
@@ -1678,10 +1704,10 @@ static unsigned int w100_pll_test_count(struct w100_device *w100)
 	udelay(20);
 
 	val = readl(w100->regs + W100_REG_CLK_TEST_CNTL);
-	writel(val & ~W100_CLK_TEST_CNTL_START_CHECK_FREQ,
+	writel(val & ~test->start,
 	       w100->regs + W100_REG_CLK_TEST_CNTL);
 
-	return FIELD_GET(W100_CLK_TEST_CNTL_TEST_COUNT, val);
+	return val >> test->count_shift;
 }
 
 /* w100fb.c:1073-1125. Binary-search-like DAC sweep of the VCO input
