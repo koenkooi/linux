@@ -126,9 +126,8 @@
 #define HAMCOP_STORM_ROUNDS		2
 
 /*
- * Bound on re-draining after a source asserts while the parent GPIO edge is
- * being re-armed. Each retry is a full enter/drain/exit cycle; a source that
- * keeps re-asserting in this window is a storm and belongs to the guard above.
+ * Bound on re-draining when a source is found pending after a drain. A source
+ * that keeps re-asserting is a storm and belongs to the guard above.
  */
 #define HAMCOP_MAX_IRQ_RECHECKS		3
 
@@ -412,9 +411,9 @@ static u32 hamcop_irq_pending(struct hamcop *hamcop)
 }
 
 /*
- * Mask, then ack. ASIC_INT_N must be back high before chained_irq_exit()
- * re-enables edge detection on the parent, and it only goes high once the
- * source is masked and its pending bits are gone; acking first would let the
+ * Mask, then ack. ASIC_INT_N must go high again so that the next source can
+ * make an edge on the parent, and it only does once the source is masked and
+ * its pending bits are gone; acking first would let the
  * source set them again in between. INTMSK and storm_masked change together
  * under the lock, hardware first, so a reader that sees the bit set has a
  * source that is masked.
@@ -498,14 +497,23 @@ static bool hamcop_irq_storm(struct hamcop *hamcop, const u16 *cnt, u32 seen,
 static void hamcop_irq_handler(struct irq_desc *desc)
 {
 	struct hamcop *hamcop = irq_desc_get_handler_data(desc);
-	struct irq_chip *chip = irq_desc_get_chip(desc);
+	struct irq_data *parent = irq_desc_get_irq_data(desc);
+	struct irq_chip *chip = irq_data_get_irq_chip(parent);
 	unsigned int recheck;
 	u32 pending;
 
+	/*
+	 * Ack the parent but do not mask it, which chained_irq_enter() would.
+	 * Masking a PXA GPIO clears its edge detection, so an edge arriving
+	 * while the drain runs is lost and the line stays low. Left armed, the
+	 * edge is latched and pxa_gpio_demux_handler() runs this handler again.
+	 * Local interrupts stay off, so the drain is never re-entered.
+	 */
+	if (chip->irq_ack)
+		chip->irq_ack(parent);
+
 	for (recheck = 0; recheck < HAMCOP_MAX_IRQ_RECHECKS; recheck++) {
 		unsigned int round;
-
-		chained_irq_enter(chip, desc);
 
 		for (round = 0; round < HAMCOP_STORM_ROUNDS; round++) {
 			unsigned int dispatched = 0;
@@ -541,15 +549,9 @@ static void hamcop_irq_handler(struct irq_desc *desc)
 				break;
 		}
 
-		chained_irq_exit(chip, desc);
-
 		/*
-		 * chained_irq_exit() re-enables edge detection on the parent
-		 * GPIO, which chained_irq_enter() disabled. A source asserting
-		 * after the last INTPND == 0 read but before that re-enable
-		 * pulls INT low without a latched edge, and nothing would
-		 * trigger this handler again. Look once more now that edge
-		 * detection is back and drain again if something is pending.
+		 * Look once more: this does not depend on the line having risen
+		 * between the last empty read and a source asserting.
 		 */
 		if (!hamcop_irq_pending(hamcop))
 			return;
