@@ -104,6 +104,9 @@
  */
 #define SAMCOP_LATE_REARM_MS		10
 
+/* The same for a source the storm backstop masked. */
+#define SAMCOP_STORM_REARM_MS		100
+
 /* The three demux tiers, each with its own drain loop and storm backstop. */
 enum {
 	SAMCOP_TIER_IC,
@@ -642,8 +645,12 @@ static void samcop_storm_count(unsigned int tier, u16 *cnt, u32 pending)
  * one so that the nested tiers' own backstops get to isolate the
  * sub-source. Only when the second round still finds one stuck is it
  * masked with everything else seen, as the last resort that keeps
- * ASIC_INT_N from retiring the chip; no consumer ever unmasks a routing
- * bit, so it stays masked until the next probe.
+ * ASIC_INT_N from retiring the chip.
+ *
+ * What is masked here goes to late_rearm as well, which unmasks it after
+ * SAMCOP_STORM_REARM_MS. A permanent mask of the SD source loses a root
+ * file system on the card; a source that is really stuck costs one storm
+ * per period.
  *
  * The mask register is shared with the irq_chip callbacks, so it is
  * updated by a read-modify-write under s->lock, in the same hold that
@@ -694,6 +701,10 @@ static bool samcop_storm_overrun(struct samcop *s, unsigned int tier,
 		samcop_write(s, t->mask_reg,
 			     t->set_masks ? val | mask : val & ~mask);
 		WRITE_ONCE(s->storm_masked[tier], s->storm_masked[tier] | mask);
+		s->late_masked[tier] |= mask;
+		if (!s->late_rearm_blocked)
+			schedule_delayed_work(&s->late_rearm,
+					      msecs_to_jiffies(SAMCOP_STORM_REARM_MS));
 		raw_spin_unlock_irqrestore(&s->lock, flags);
 
 		for (i = 0; i < t->nr_ack; i++)
