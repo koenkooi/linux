@@ -1084,11 +1084,13 @@ static void samcop_sdi_req_timeout(struct timer_list *t)
 	}
 
 	dev_err(host->dev,
-		"request timed out: CMD%u, pio_count:%u pio_bytes:%u DSTA %#010x FSTA %#010x DCON %#010x\n",
+		"request timed out: CMD%u, pio_count:%u pio_bytes:%u CMDSTAT %#010x DSTA %#010x FSTA %#010x DCON %#010x IMSK %#010x\n",
 		cmd->opcode, host->pio_count, host->pio_bytes,
+		samcop_sdi_read(host, SAMCOP_SDI_CMDSTAT),
 		samcop_sdi_read(host, SAMCOP_SDI_DSTA),
 		samcop_sdi_read(host, SAMCOP_SDI_FSTA),
-		samcop_sdi_read(host, SAMCOP_SDI_DCON));
+		samcop_sdi_read(host, SAMCOP_SDI_DCON),
+		samcop_sdi_read(host, SAMCOP_SDI_IMSK));
 
 	samcop_sdi_reset_data(host);
 
