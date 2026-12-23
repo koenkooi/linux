@@ -2273,10 +2273,10 @@ static int hamcop_sdi_probe(struct platform_device *pdev)
 	 * Card detect comes from the optional "cd-gpios" property. Without
 	 * one, fall back to polling rather than fail probe.
 	 *
-	 * Debounce for 25 ms, as the vendor bootloader does before rescanning
-	 * after a card-detect edge. The argument is in microseconds.
+	 * Debounce for 200 ms, the MMC core's default: the WinCE driver waits
+	 * 250 ms and looks again. The argument is in microseconds.
 	 */
-	ret = mmc_gpiod_request_cd(mmc, "cd", 0, false, 25000);
+	ret = mmc_gpiod_request_cd(mmc, "cd", 0, false, 200000);
 	if (ret == -ENOENT)
 		mmc->caps |= MMC_CAP_NEEDS_POLL;
 	else if (ret)
