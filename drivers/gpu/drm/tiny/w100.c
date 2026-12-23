@@ -157,13 +157,14 @@
  * two sources stay diffable.
  */
 
-/* Indirect CIF config space -- 16 bytes at chip offset 0, 8-bit registers.
- * w100fb.h's cfg* offsets.
+/* Indirect CIF config space at chip offset 0, 8-bit registers. These are
+ * register numbers, w100fb.h's cfg* offsets: the W100 spaces the registers
+ * one byte apart, the W3220 four (struct w100_chip_info.cfg_stride).
  */
-#define W100_CFG_LEN			0x10
 #define W100_CFG_REG_BASE		0x04	/* cfgREG_BASE */
 #define W100_CFG_INTF_CNTL		0x05	/* cfgINTF_CNTL */
 #define W100_CFG_STATUS		0x06	/* cfgSTATUS */
+#define  W100_CFG_STATUS_SOFT_RESET	BIT(3)
 #define W100_CFG_CPU_DEFAULTS		0x07	/* cfgCPU_DEFAULTS */
 
 /* Memory-mapped register window -- 8 KiB at chip offset 0x10000.
@@ -1267,6 +1268,8 @@ struct w100_chip_info {
 	bool has_overlay;
 	bool has_rotation;
 	bool has_cursor;
+	/* Bytes from one config space register to the next. */
+	unsigned int cfg_stride;
 	/* Left at SubPixelUnknown for panels whose stripes are not measured. */
 	enum subpixel_order subpixel_order;
 };
@@ -1321,6 +1324,7 @@ static const struct w100_chip_info w100_w100_info = {
 	.num_hw_modes	= ARRAY_SIZE(corgi_w100_hw_modes),
 	.graphic_ctrl	= w100_w100_graphic_ctrl,
 	.has_rotation	= true,
+	.cfg_stride	= 1,
 };
 
 static const struct w100_chip_info w100_w3220_info = {
@@ -1337,6 +1341,7 @@ static const struct w100_chip_info w100_w3220_info = {
 	.graphic_ctrl	= w100_w3220_graphic_ctrl,
 	.has_overlay	= true,
 	.has_cursor	= true,
+	.cfg_stride	= 4,
 	.subpixel_order	= SubPixelHorizontalRGB,
 };
 
@@ -1509,14 +1514,32 @@ struct w100_device {
  * own single call site in the recovered driver (w100fb_probe()).
  */
 
+static void __iomem *w100_cfg_reg(struct w100_device *w100, unsigned int reg)
+{
+	return w100->cfg + reg * w100->info->cfg_stride;
+}
+
 static void w100_soft_reset(struct w100_device *w100)
 {
-	u16 val = readw(w100->cfg + W100_CFG_STATUS);
+	void __iomem *status = w100_cfg_reg(w100, W100_CFG_STATUS);
+	u16 val;
+	u8 st;
 
-	writew(val | 0x08, w100->cfg + W100_CFG_STATUS);
-	usleep_range(100, 200);
-	writew(0x00, w100->cfg + W100_CFG_STATUS);
-	usleep_range(100, 200);
+	if (w100->info->cfg_stride == 1) {
+		val = readw(status);
+		writew(val | W100_CFG_STATUS_SOFT_RESET, status);
+		usleep_range(100, 200);
+		writew(0x00, status);
+		usleep_range(100, 200);
+		return;
+	}
+
+	/* The stock Windows CE driver holds the W3220 reset for 10 ms. */
+	st = readb(status);
+	writeb(st | W100_CFG_STATUS_SOFT_RESET, status);
+	fsleep(10000);
+	writeb(st & ~W100_CFG_STATUS_SOFT_RESET, status);
+	fsleep(10000);
 }
 
 static void w100_chip_bringup(struct w100_device *w100)
@@ -1593,11 +1616,11 @@ static void w100_chip_bringup(struct w100_device *w100)
 	 * effect is a plain write of the pre-computed constant, matching
 	 * w100fb.c:921-934.
 	 */
-	writeb(W100_DEF_INTF_CNTL, w100->cfg + W100_CFG_INTF_CNTL);
-	writeb(W100_DEF_CPU_DEFAULTS, w100->cfg + W100_CFG_CPU_DEFAULTS);
+	writeb(W100_DEF_INTF_CNTL, w100_cfg_reg(w100, W100_CFG_INTF_CNTL));
+	writeb(W100_DEF_CPU_DEFAULTS, w100_cfg_reg(w100, W100_CFG_CPU_DEFAULTS));
 
 	/* cfgREG_BASE <- W100_REG_BASE >> 16 -- w100fb.c:937. */
-	writeb(W100_REG_BASE >> 16, w100->cfg + W100_CFG_REG_BASE);
+	writeb(W100_REG_BASE >> 16, w100_cfg_reg(w100, W100_CFG_REG_BASE));
 
 	/* mmCFGREG_BASE <- 0 (defCFGREG_BASE with cfgreg_base=W100_CFG_BASE,
 	 * i.e. 0) -- w100fb.c:939-941.
