@@ -287,7 +287,11 @@ static int sa11x0_ssp_probe(struct platform_device *pdev)
 
 	priv->dma_playback.addr = priv->phys_base + SSP_SSDR;
 	priv->dma_playback.addr_width = DMA_SLAVE_BUSWIDTH_2_BYTES;
-	priv->dma_playback.maxburst = 8;
+	/*
+	 * The transmit FIFO has eight entries and requests service when half
+	 * empty, so it has room for four.
+	 */
+	priv->dma_playback.maxburst = 4;
 	priv->dma_playback.chan_name = "tx";
 
 	dev_set_drvdata(dev, priv);
