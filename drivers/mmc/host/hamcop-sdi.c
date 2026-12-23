@@ -691,7 +691,10 @@ static void hamcop_sdi_idle_data(struct hamcop_sdi_host *host)
  */
 static void hamcop_sdi_stop_data(struct hamcop_sdi_host *host)
 {
-	hamcop_sdi_write(host, HAMCOP_SDI_DCON, HAMCOP_SDIDCON_STOP);
+	/* Keep the mode bits, as the factory driver's error path does. */
+	hamcop_sdi_write(host, HAMCOP_SDI_DCON,
+			 hamcop_sdi_read(host, HAMCOP_SDI_DCON) |
+			 HAMCOP_SDIDCON_STOP);
 	hamcop_sdi_wait_clear(host, HAMCOP_SDI_DCON, HAMCOP_SDIDCON_STOP,
 			      "SDIDCON.STOP");
 	hamcop_sdi_idle_data(host);
@@ -1315,6 +1318,9 @@ static void hamcop_sdi_send_command(struct hamcop_sdi_host *host, struct mmc_com
 		ccon |= HAMCOP_SDICMDCON_WAITRSP;
 	if (cmd->flags & MMC_RSP_136)
 		ccon |= HAMCOP_SDICMDCON_LONGRSP;
+	/* As both factory drivers do for every CMD12. */
+	if (cmd->opcode == MMC_STOP_TRANSMISSION)
+		ccon |= HAMCOP_SDICMDCON_ABORT;
 
 	hamcop_sdi_write(host, HAMCOP_SDI_CMDCON, ccon);
 
