@@ -982,6 +982,7 @@ static void samcop_sdi_pio_write(struct samcop_sdi_host *host)
 
 static void samcop_sdi_finalize_request(struct samcop_sdi_host *host);
 static void samcop_sdi_send_request(struct mmc_host *mmc);
+static void samcop_sdi_process_status(struct samcop_sdi_host *host);
 
 static void samcop_sdi_tasklet(struct tasklet_struct *t)
 {
@@ -1062,6 +1063,15 @@ static void samcop_sdi_req_timeout(struct timer_list *t)
 
 	cmd = host->cmd_is_stop ? host->mrq->stop : host->mrq->cmd;
 
+	/* The block may have finished with only its interrupt lost. */
+	samcop_sdi_process_status(host);
+	if (host->complete_what == COMPLETION_FINALIZE) {
+		dev_warn_ratelimited(host->dev,
+				     "CMD%u completed by polling, its interrupt was not delivered\n",
+				     cmd->opcode);
+		goto out;
+	}
+
 	dev_err(host->dev,
 		"request timed out: CMD%u, pio_count:%u pio_bytes:%u DSTA %#010x FSTA %#010x DCON %#010x\n",
 		cmd->opcode, host->pio_count, host->pio_bytes,
@@ -1095,15 +1105,12 @@ out:
  * ---------------------------------------------------------------------
  */
 
-static irqreturn_t samcop_sdi_irq(int irq, void *dev_id)
+/* Also run from host->req_timer. Caller holds host->lock. */
+static void samcop_sdi_process_status(struct samcop_sdi_host *host)
 {
-	struct samcop_sdi_host *host = dev_id;
 	struct mmc_command *cmd;
 	u32 csta, dsta, fsta;
 	u32 cclear = 0, dclear = 0;
-	unsigned long flags;
-
-	spin_lock_irqsave(&host->lock, flags);
 
 	csta = samcop_sdi_read(host, SAMCOP_SDI_CMDSTAT);
 	dsta = samcop_sdi_read(host, SAMCOP_SDI_DSTA);
@@ -1222,7 +1229,7 @@ static irqreturn_t samcop_sdi_irq(int irq, void *dev_id)
 clear_status:
 	samcop_sdi_write(host, SAMCOP_SDI_CMDSTAT, cclear);
 	samcop_sdi_write(host, SAMCOP_SDI_DSTA, dclear);
-	goto out;
+	return;
 
 fail_transfer:
 	host->pio_active = XFER_NONE;
@@ -1231,7 +1238,7 @@ close_transfer:
 	host->complete_what = COMPLETION_FINALIZE;
 	samcop_sdi_clear_imsk(host);
 	tasklet_schedule(&host->pio_tasklet);
-	goto out;
+	return;
 
 ack_and_out:
 	/*
@@ -1254,9 +1261,17 @@ ack_and_out:
 	samcop_sdi_write(host, SAMCOP_SDI_CMDSTAT, csta);
 	samcop_sdi_write(host, SAMCOP_SDI_DSTA, dsta);
 	samcop_sdi_clear_imsk(host);
+}
 
-out:
+static irqreturn_t samcop_sdi_irq(int irq, void *dev_id)
+{
+	struct samcop_sdi_host *host = dev_id;
+	unsigned long flags;
+
+	spin_lock_irqsave(&host->lock, flags);
+	samcop_sdi_process_status(host);
 	spin_unlock_irqrestore(&host->lock, flags);
+
 	return IRQ_HANDLED;
 }
 
