@@ -58,6 +58,7 @@
 #include <linux/mfd/samcop.h>
 #include <linux/minmax.h>
 #include <linux/mmc/host.h>
+#include <linux/mmc/mmc.h>
 #include <linux/mmc/slot-gpio.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
@@ -101,6 +102,7 @@
 #define SAMCOP_SDICON_FIFORESET	BIT(1)
 #define SAMCOP_SDICON_CLOCKTYPE	BIT(0)
 
+#define SAMCOP_SDICMDCON_ABORT		BIT(12)
 #define SAMCOP_SDICMDCON_LONGRSP	BIT(10)
 #define SAMCOP_SDICMDCON_WAITRSP	BIT(9)
 #define SAMCOP_SDICMDCON_CMDSTART	BIT(8)
@@ -1484,6 +1486,9 @@ static void samcop_sdi_send_command(struct samcop_sdi_host *host, struct mmc_com
 		ccon |= SAMCOP_SDICMDCON_LONGRSP;
 	if (cmd->data && READ_ONCE(samcop_sdi_cmdcon_withdata))
 		ccon |= SAMCOP_SDICMDCON_WITHDATA;
+	/* As both factory drivers do for every CMD12. */
+	if (cmd->opcode == MMC_STOP_TRANSMISSION)
+		ccon |= SAMCOP_SDICMDCON_ABORT;
 
 	samcop_sdi_write(host, SAMCOP_SDI_CMDCON, ccon);
 
