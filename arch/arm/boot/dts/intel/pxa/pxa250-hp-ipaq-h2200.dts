@@ -93,6 +93,7 @@
 		regulator-max-microvolt = <3300000>;
 		gpios = <&gpio 61 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		off-on-delay-us = <100000>;
 	};
 
 	/*

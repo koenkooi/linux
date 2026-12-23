@@ -126,6 +126,7 @@
 		gpio = <&gpio 60 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		startup-delay-us = <1000000>;
+		off-on-delay-us = <100000>;
 	};
 
 	/*
