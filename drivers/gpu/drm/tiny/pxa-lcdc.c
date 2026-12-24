@@ -1000,10 +1000,23 @@ static irqreturn_t pxa_lcdc_irq(int irq, void *data)
 	if (lcsr & LCSR_IU1 || lcsr1 & LCSR1_IU_ALL)
 		WRITE_ONCE(lcdc->ovl_underruns, lcdc->ovl_underruns + 1);
 
-	if (lcsr & LCSR_ERRORS || lcsr1 & LCSR1_IU_ALL)
+	/*
+	 * A FIFO underrun is a glitch on screen that the controller recovers
+	 * from by itself, and it repeats for as long as the memory bus stays
+	 * busy: say so once and count the rest.
+	 */
+	if (lcsr & LCSR_BER) {
 		drm_err_ratelimited(&lcdc->drm,
-				    "controller error, LCSR 0x%08x LCSR1 0x%08x\n",
+				    "bus error, LCSR 0x%08x LCSR1 0x%08x\n",
 				    lcsr, lcsr1);
+	} else if (lcsr & LCSR_ERRORS || lcsr1 & LCSR1_IU_ALL) {
+		drm_info_once(&lcdc->drm,
+			      "FIFO underrun, LCSR 0x%08x LCSR1 0x%08x; further ones are only counted\n",
+			      lcsr, lcsr1);
+		drm_dbg_kms_ratelimited(&lcdc->drm,
+					"FIFO underrun, LCSR 0x%08x LCSR1 0x%08x\n",
+					lcsr, lcsr1);
+	}
 
 	/* With the timer pacing vblank, a stray status bit must not count. */
 	pxa_lcdc_handle_status(lcdc, lcsr & LCSR_SOF && lcdc->sof_ok, lcsr1);
