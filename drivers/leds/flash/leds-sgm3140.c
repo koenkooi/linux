@@ -275,7 +275,7 @@ static int sgm3140_probe(struct platform_device *pdev)
 
 	led_cdev->brightness_set_blocking = sgm3140_brightness_set;
 	led_cdev->max_brightness = LED_ON;
-	led_cdev->flags |= LED_DEV_CAP_FLASH;
+	led_cdev->flags |= LED_DEV_CAP_FLASH | LED_CORE_SUSPENDRESUME;
 
 	sgm3140_init_flash_timeout(priv);
 
@@ -323,6 +323,11 @@ static void sgm3140_remove(struct platform_device *pdev)
 	v4l2_flash_release(priv->v4l2_flash);
 }
 
+static void sgm3140_shutdown(struct platform_device *pdev)
+{
+	sgm3140_off(platform_get_drvdata(pdev));
+}
+
 static const struct of_device_id sgm3140_dt_match[] = {
 	{ .compatible = "ocs,ocp8110" },
 	{ .compatible = "richtek,rt5033-led" },
@@ -334,6 +339,7 @@ MODULE_DEVICE_TABLE(of, sgm3140_dt_match);
 static struct platform_driver sgm3140_driver = {
 	.probe	= sgm3140_probe,
 	.remove	= sgm3140_remove,
+	.shutdown = sgm3140_shutdown,
 	.driver	= {
 		.name	= "sgm3140",
 		.of_match_table = sgm3140_dt_match,
