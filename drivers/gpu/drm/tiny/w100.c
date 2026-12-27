@@ -107,6 +107,7 @@
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/timer.h>
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
@@ -1532,6 +1533,7 @@ struct w100_device {
 	struct completion irq_seen;
 	bool vblank_irq_dead;
 	bool vblank_irq;
+	struct timer_list irq_rearm;
 };
 
 #define to_w100(_dev) container_of(_dev, struct w100_device, drm)
@@ -4940,6 +4942,8 @@ static int w100_cursor_plane_init(struct w100_device *w100)
 
 /* More than five frames of the VGA timing, which runs at about 57 Hz. */
 #define W100_VBLANK_CHECK_MS	100
+/* About three frames, and short of the 100 ms a commit waits for vblank. */
+#define W100_VBLANK_REARM_MS	50
 
 /* Called with irq_lock held. */
 static void w100_vline_irq_arm(struct w100_device *w100, bool arm)
@@ -4957,6 +4961,36 @@ static void w100_vline_irq_arm(struct w100_device *w100, bool arm)
 		writel(0, w100->regs + W100_REG_GEN_INT_CNTL);
 		writel(W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_STATUS);
 	}
+}
+
+/*
+ * A rising edge the host misses leaves the line high and the source
+ * pending for good. Dropping the line and unmasking again gives the next
+ * vertical line a new edge.
+ */
+static void w100_vblank_rearm(struct timer_list *t)
+{
+	struct w100_device *w100 = timer_container_of(w100, t, irq_rearm);
+	unsigned long flags;
+
+	spin_lock_irqsave(&w100->irq_lock, flags);
+	if (w100->irq_vblank) {
+		drm_warn_ratelimited(&w100->drm,
+				     "no vline interrupt, status %#010x, re-arming\n",
+				     readl(w100->regs + W100_REG_GEN_INT_STATUS));
+		w100_vline_irq_arm(w100, false);
+		w100_vline_irq_arm(w100, true);
+		mod_timer(&w100->irq_rearm,
+			  jiffies + msecs_to_jiffies(W100_VBLANK_REARM_MS));
+	}
+	spin_unlock_irqrestore(&w100->irq_lock, flags);
+}
+
+static void w100_vblank_rearm_shutdown(void *data)
+{
+	struct w100_device *w100 = data;
+
+	timer_shutdown_sync(&w100->irq_rearm);
 }
 
 static irqreturn_t w100_irq_handler(int irq, void *arg)
@@ -4987,6 +5021,10 @@ static irqreturn_t w100_irq_handler(int irq, void *arg)
 			writel(pending, w100->regs + W100_REG_GEN_INT_STATUS);
 		writel(W100_GEN_INT_CRTC_VLINE, w100->regs + W100_REG_GEN_INT_CNTL);
 	}
+
+	if (pending && vblank)
+		mod_timer(&w100->irq_rearm,
+			  jiffies + msecs_to_jiffies(W100_VBLANK_REARM_MS));
 
 	spin_unlock(&w100->irq_lock);
 
@@ -5058,6 +5096,8 @@ static int w100_crtc_enable_vblank(struct drm_crtc *crtc)
 	spin_lock_irqsave(&w100->irq_lock, flags);
 	w100->irq_vblank = true;
 	w100_vline_irq_arm(w100, true);
+	mod_timer(&w100->irq_rearm,
+		  jiffies + msecs_to_jiffies(W100_VBLANK_REARM_MS));
 	spin_unlock_irqrestore(&w100->irq_lock, flags);
 
 	return 0;
@@ -5076,6 +5116,7 @@ static void w100_crtc_disable_vblank(struct drm_crtc *crtc)
 	spin_lock_irqsave(&w100->irq_lock, flags);
 	w100->irq_vblank = false;
 	w100_vline_irq_arm(w100, false);
+	timer_delete(&w100->irq_rearm);
 	spin_unlock_irqrestore(&w100->irq_lock, flags);
 }
 
@@ -5585,6 +5626,7 @@ static int w100_probe(struct platform_device *pdev)
 
 	spin_lock_init(&w100->irq_lock);
 	init_completion(&w100->irq_seen);
+	timer_setup(&w100->irq_rearm, w100_vblank_rearm, 0);
 
 	/*
 	 * Registered unconditionally, before anything can load the
@@ -5684,6 +5726,11 @@ static int w100_probe(struct platform_device *pdev)
 				       dev_name(dev), w100);
 		if (ret)
 			return dev_err_probe(dev, ret, "failed to request the interrupt\n");
+
+		ret = devm_add_action_or_reset(dev, w100_vblank_rearm_shutdown,
+					       w100);
+		if (ret)
+			return ret;
 	}
 
 	/* The video front-end comes out of reset in an undefined state and
