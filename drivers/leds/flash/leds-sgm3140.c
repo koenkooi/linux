@@ -4,8 +4,10 @@
 #include <linux/gpio/consumer.h>
 #include <linux/led-class-flash.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
 #include <linux/platform_device.h>
+#include <linux/workqueue.h>
 
 #include <media/v4l2-flash-led-class.h>
 
@@ -16,13 +18,16 @@ struct sgm3140 {
 	struct led_classdev_flash fled_cdev;
 	struct v4l2_flash *v4l2_flash;
 
-	struct timer_list powerdown_timer;
+	struct delayed_work powerdown_work;
+	/* protects enabled, strobing and the lines they describe */
+	struct mutex lock;
 
 	struct gpio_desc *flash_gpio;
 	struct gpio_desc *enable_gpio;
 	struct regulator *vin_regulator;
 
 	bool enabled;
+	bool strobing;
 
 	/* current timeout in us */
 	u32 timeout;
@@ -35,38 +40,55 @@ static struct sgm3140 *flcdev_to_sgm3140(struct led_classdev_flash *flcdev)
 	return container_of(flcdev, struct sgm3140, fled_cdev);
 }
 
+static int sgm3140_power_off(struct sgm3140 *priv)
+{
+	int ret;
+
+	lockdep_assert_held(&priv->lock);
+
+	cancel_delayed_work(&priv->powerdown_work);
+
+	if (!priv->enabled)
+		return 0;
+
+	gpiod_set_value_cansleep(priv->enable_gpio, 0);
+	gpiod_set_value_cansleep(priv->flash_gpio, 0);
+	priv->enabled = false;
+	priv->strobing = false;
+
+	ret = regulator_disable(priv->vin_regulator);
+	if (ret)
+		dev_err(priv->fled_cdev.led_cdev.dev,
+			"failed to disable regulator: %d\n", ret);
+
+	return ret;
+}
+
 static int sgm3140_strobe_set(struct led_classdev_flash *fled_cdev, bool state)
 {
 	struct sgm3140 *priv = flcdev_to_sgm3140(fled_cdev);
 	int ret;
 
-	if (priv->enabled == state)
+	guard(mutex)(&priv->lock);
+
+	if (!state)
+		return sgm3140_power_off(priv);
+
+	if (priv->enabled)
 		return 0;
 
-	if (state) {
-		ret = regulator_enable(priv->vin_regulator);
-		if (ret) {
-			dev_err(fled_cdev->led_cdev.dev,
-				"failed to enable regulator: %d\n", ret);
-			return ret;
-		}
-		gpiod_set_value_cansleep(priv->flash_gpio, 1);
-		gpiod_set_value_cansleep(priv->enable_gpio, 1);
-		mod_timer(&priv->powerdown_timer,
-			  jiffies + usecs_to_jiffies(priv->timeout));
-	} else {
-		timer_delete_sync(&priv->powerdown_timer);
-		gpiod_set_value_cansleep(priv->enable_gpio, 0);
-		gpiod_set_value_cansleep(priv->flash_gpio, 0);
-		ret = regulator_disable(priv->vin_regulator);
-		if (ret) {
-			dev_err(fled_cdev->led_cdev.dev,
-				"failed to disable regulator: %d\n", ret);
-			return ret;
-		}
+	ret = regulator_enable(priv->vin_regulator);
+	if (ret) {
+		dev_err(fled_cdev->led_cdev.dev,
+			"failed to enable regulator: %d\n", ret);
+		return ret;
 	}
-
-	priv->enabled = state;
+	gpiod_set_value_cansleep(priv->flash_gpio, 1);
+	gpiod_set_value_cansleep(priv->enable_gpio, 1);
+	priv->enabled = true;
+	priv->strobing = true;
+	queue_delayed_work(system_highpri_wq, &priv->powerdown_work,
+			   usecs_to_jiffies(priv->timeout));
 
 	return 0;
 }
@@ -75,7 +97,7 @@ static int sgm3140_strobe_get(struct led_classdev_flash *fled_cdev, bool *state)
 {
 	struct sgm3140 *priv = flcdev_to_sgm3140(fled_cdev);
 
-	*state = timer_pending(&priv->powerdown_timer);
+	*state = delayed_work_pending(&priv->powerdown_work);
 
 	return 0;
 }
@@ -101,47 +123,52 @@ static int sgm3140_brightness_set(struct led_classdev *led_cdev,
 {
 	struct led_classdev_flash *fled_cdev = lcdev_to_flcdev(led_cdev);
 	struct sgm3140 *priv = flcdev_to_sgm3140(fled_cdev);
-	bool enable = brightness == LED_ON;
 	int ret;
 
-	if (priv->enabled == enable)
+	guard(mutex)(&priv->lock);
+
+	if (brightness != LED_ON)
+		return sgm3140_power_off(priv);
+
+	if (priv->enabled)
 		return 0;
 
-	if (enable) {
-		ret = regulator_enable(priv->vin_regulator);
-		if (ret) {
-			dev_err(led_cdev->dev,
-				"failed to enable regulator: %d\n", ret);
-			return ret;
-		}
-		gpiod_set_value_cansleep(priv->flash_gpio, 0);
-		gpiod_set_value_cansleep(priv->enable_gpio, 1);
-	} else {
-		timer_delete_sync(&priv->powerdown_timer);
-		gpiod_set_value_cansleep(priv->flash_gpio, 0);
-		gpiod_set_value_cansleep(priv->enable_gpio, 0);
-		ret = regulator_disable(priv->vin_regulator);
-		if (ret) {
-			dev_err(led_cdev->dev,
-				"failed to disable regulator: %d\n", ret);
-			return ret;
-		}
+	ret = regulator_enable(priv->vin_regulator);
+	if (ret) {
+		dev_err(led_cdev->dev,
+			"failed to enable regulator: %d\n", ret);
+		return ret;
 	}
-
-	priv->enabled = enable;
+	gpiod_set_value_cansleep(priv->flash_gpio, 0);
+	gpiod_set_value_cansleep(priv->enable_gpio, 1);
+	priv->enabled = true;
 
 	return 0;
 }
 
-static void sgm3140_powerdown_timer(struct timer_list *t)
+static void sgm3140_powerdown_work(struct work_struct *work)
 {
-	struct sgm3140 *priv = timer_container_of(priv, t, powerdown_timer);
+	struct sgm3140 *priv = container_of(to_delayed_work(work),
+					    struct sgm3140, powerdown_work);
 
-	gpiod_set_value(priv->enable_gpio, 0);
-	gpiod_set_value(priv->flash_gpio, 0);
-	regulator_disable(priv->vin_regulator);
+	guard(mutex)(&priv->lock);
 
-	priv->enabled = false;
+	/*
+	 * The strobe this run was queued for may have been stopped, and a
+	 * torch or a new strobe started, while waiting for the lock.
+	 */
+	if (priv->strobing && !delayed_work_pending(&priv->powerdown_work))
+		sgm3140_power_off(priv);
+}
+
+static void sgm3140_off(void *data)
+{
+	struct sgm3140 *priv = data;
+
+	cancel_delayed_work_sync(&priv->powerdown_work);
+
+	guard(mutex)(&priv->lock);
+	sgm3140_power_off(priv);
 }
 
 static void sgm3140_init_flash_timeout(struct sgm3140 *priv)
@@ -235,7 +262,11 @@ static int sgm3140_probe(struct platform_device *pdev)
 	 */
 	priv->timeout = min(priv->max_timeout, FLASH_TIMEOUT_DEFAULT);
 
-	timer_setup(&priv->powerdown_timer, sgm3140_powerdown_timer, 0);
+	ret = devm_mutex_init(&pdev->dev, &priv->lock);
+	if (ret)
+		goto err;
+
+	INIT_DELAYED_WORK(&priv->powerdown_work, sgm3140_powerdown_work);
 
 	fled_cdev = &priv->fled_cdev;
 	led_cdev = &fled_cdev->led_cdev;
@@ -247,6 +278,11 @@ static int sgm3140_probe(struct platform_device *pdev)
 	led_cdev->flags |= LED_DEV_CAP_FLASH;
 
 	sgm3140_init_flash_timeout(priv);
+
+	/* Runs after the LED is unregistered, so nothing can rearm the work */
+	ret = devm_add_action_or_reset(&pdev->dev, sgm3140_off, priv);
+	if (ret)
+		goto err;
 
 	init_data.fwnode = child_node;
 
@@ -283,8 +319,6 @@ err:
 static void sgm3140_remove(struct platform_device *pdev)
 {
 	struct sgm3140 *priv = platform_get_drvdata(pdev);
-
-	timer_delete_sync(&priv->powerdown_timer);
 
 	v4l2_flash_release(priv->v4l2_flash);
 }
