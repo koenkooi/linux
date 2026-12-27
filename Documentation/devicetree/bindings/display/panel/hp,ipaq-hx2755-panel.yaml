@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/hp,ipaq-hx2755-panel.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: HP iPAQ hx2700 series 240x320 TFT panel
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description:
+  The 3.5 inch 240x320 TFT fitted to the HP iPAQ hx2700 series, driven over
+  the parallel RGB (DPI) output of the PXA270. The maker and part number of
+  the panel are not known, so the compatible names the machine. The stock
+  firmware also knows a second panel with other porches and sync widths,
+  which this compatible does not cover.
+
+allOf:
+  - $ref: panel-dpi.yaml#
+
+properties:
+  compatible:
+    items:
+      - const: hp,ipaq-hx2755-panel
+      - {} # panel-dpi, but not listed here to avoid false select
+
+required:
+  - compatible
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    panel {
+        compatible = "hp,ipaq-hx2755-panel", "panel-dpi";
+        width-mm = <53>;
+        height-mm = <71>;
+        power-supply = <&reg_lcd>;
+        backlight = <&backlight>;
+
+        panel-timing {
+            clock-frequency = <6500000>;
+            hactive = <240>;
+            hfront-porch = <18>;
+            hback-porch = <42>;
+            hsync-len = <20>;
+            vactive = <320>;
+            vfront-porch = <4>;
+            vback-porch = <3>;
+            vsync-len = <4>;
+            hsync-active = <0>;
+            vsync-active = <0>;
+            de-active = <1>;
+            pixelclk-active = <0>;
+        };
+
+        port {
+            panel_in: endpoint {
+                remote-endpoint = <&lcdc_out>;
+            };
+        };
+    };
