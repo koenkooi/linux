@@ -18,10 +18,15 @@ description: |
 
 properties:
   compatible:
-    enum:
-      - ocs,ocp8110
-      - richtek,rt5033-led
-      - sgmicro,sgm3140
+    oneOf:
+      - items:
+          - enum:
+              - hp,ipaq-hw6515-camera-flash
+          - const: sgmicro,sgm3140
+      - enum:
+          - ocs,ocp8110
+          - richtek,rt5033-led
+          - sgmicro,sgm3140
 
   enable-gpios:
     maxItems: 1
