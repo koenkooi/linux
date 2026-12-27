@@ -4972,12 +4972,18 @@ static void w100_vblank_rearm(struct timer_list *t)
 {
 	struct w100_device *w100 = timer_container_of(w100, t, irq_rearm);
 	unsigned long flags;
+	u32 status;
 
 	spin_lock_irqsave(&w100->irq_lock, flags);
 	if (w100->irq_vblank) {
-		drm_warn_ratelimited(&w100->drm,
-				     "no vline interrupt, status %#010x, re-arming\n",
-				     readl(w100->regs + W100_REG_GEN_INT_STATUS));
+		status = readl(w100->regs + W100_REG_GEN_INT_STATUS);
+		if (status & W100_GEN_INT_CRTC_VLINE)
+			drm_warn_ratelimited(&w100->drm,
+					     "lost vline interrupt, status %#010x\n",
+					     status);
+		else
+			drm_dbg_kms(&w100->drm,
+				    "no vline event, status %#010x\n", status);
 		w100_vline_irq_arm(w100, false);
 		w100_vline_irq_arm(w100, true);
 		mod_timer(&w100->irq_rearm,
