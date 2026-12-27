@@ -447,17 +447,23 @@
 	};
 
 	/*
-	 * The camera's video light on A10, which WinCE also lights during a
-	 * flash (function probable). The flash strobe on A9 has no node: it
-	 * takes timed pulses, 300 ms for SXGA stills and 60 ms otherwise,
-	 * and the flash part behind it is not known.
+	 * The camera's light. WinCE holds A10 high for the video light and
+	 * during a flash, and pulses A9 for a flash, 300 ms for SXGA stills
+	 * and 60 ms otherwise. The part behind the two lines is not known.
+	 * It is described as an SGM3140-style enable and flash pair, with
+	 * A10 as the enable (probable); that A9 only takes effect with A10
+	 * high, and that A10 alone is the lower torch level, are assumed. Its
+	 * supply is not known either.
 	 */
-	camera-leds {
-		compatible = "gpio-leds";
+	led-controller {
+		compatible = "hp,ipaq-hw6515-camera-flash",
+			     "sgmicro,sgm3140";
+		enable-gpios = <&asic3 10 GPIO_ACTIVE_HIGH>;
+		flash-gpios = <&asic3 9 GPIO_ACTIVE_HIGH>;
 
-		led-torch {
+		led {
 			function = LED_FUNCTION_TORCH;
-			gpios = <&asic3 10 GPIO_ACTIVE_HIGH>;
+			flash-max-timeout-us = <300000>;
 		};
 	};
 
