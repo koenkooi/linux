@@ -23,7 +23,8 @@
  *
  *  - "headphone-detect": jack detect on a PXA GPIO. snd_soc_jack_add_gpiods()
  *    owns the interrupt and debouncing, and the two jack pins disable the
- *    speaker while a plug is in. The polarity is not confirmed.
+ *    speaker while a plug is in. The pin is high with a plug in, which is
+ *    how the factory driver picks the headphones.
  *
  * MOUT2 (a codec output) is wired back to MIN (a codec input) and MICOUT
  * (output) to AIN (input) on the board, which the audio map reproduces

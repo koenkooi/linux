@@ -726,10 +726,8 @@
 	 * audio-power-gpios GPB2 (SAMCOP_GPIO(B, n) = 32 + n): the first
 	 * supplies the codec, the second the output stage and microphone
 	 * bias behind it, and the machine driver sequences them separately.
-	 * headphone-detect-gpios is PXA GPIO76. Its polarity is not
-	 * confirmed: no recovered source wires the pin to a consumer, so
-	 * active high follows the h2200's ear-in line. If a plugged jack
-	 * reads as unplugged, flip that one flag.
+	 * headphone-detect-gpios is PXA GPIO76, high with a plug in the
+	 * jack: the factory driver routes to the headphones then.
 	 */
 	sound {
 		compatible = "hp,ipaq-h5000-audio";
