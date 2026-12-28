@@ -20,6 +20,7 @@
 #include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/property.h>
+#include <linux/regulator/consumer.h>
 #include <linux/workqueue.h>
 #include <sound/core.h>
 #include <sound/control.h>
@@ -41,6 +42,8 @@ struct uda1380_priv {
 	bool capturing;
 	struct i2c_client *i2c;
 	struct gpio_desc *power;
+	struct regulator *vdd;
+	bool vdd_enabled;
 	struct gpio_desc *reset;
 	u16 reg_cache[];
 };
@@ -671,6 +674,12 @@ static void uda1380_pcm_shutdown(struct snd_pcm_substream *substream,
 	uda1380_write(component, UDA1380_CLK, clk);
 }
 
+/* whether the codec is switched off at SND_SOC_BIAS_OFF */
+static bool uda1380_has_power_switch(struct uda1380_priv *uda1380)
+{
+	return uda1380->power || uda1380->vdd;
+}
+
 static void uda1380_mark_dirty(int first, int last)
 {
 	int reg;
@@ -685,6 +694,7 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
 	struct uda1380_priv *uda1380 = snd_soc_component_get_drvdata(component);
 	int pm = uda1380_read_reg_cache(component, UDA1380_PM);
+	int ret;
 
 	switch (level) {
 	case SND_SOC_BIAS_ON:
@@ -694,7 +704,18 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 		break;
 	case SND_SOC_BIAS_STANDBY:
 		if (snd_soc_dapm_get_bias_level(dapm) == SND_SOC_BIAS_OFF) {
-			if (uda1380->power) {
+			if (uda1380->vdd && !uda1380->vdd_enabled) {
+				ret = regulator_enable(uda1380->vdd);
+				if (ret) {
+					dev_err(component->dev,
+						"failed to enable vdd: %pe\n",
+						ERR_PTR(ret));
+					return ret;
+				}
+				uda1380->vdd_enabled = true;
+			}
+
+			if (uda1380_has_power_switch(uda1380)) {
 				gpiod_set_value(uda1380->power, 1);
 				mdelay(1);
 				uda1380_reset(component);
@@ -708,10 +729,14 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 	case SND_SOC_BIAS_OFF:
 		cancel_work_sync(&uda1380->work);
 
-		if (!uda1380->power)
+		if (!uda1380_has_power_switch(uda1380))
 			break;
 
 		gpiod_set_value(uda1380->power, 0);
+		if (uda1380->vdd_enabled) {
+			regulator_disable(uda1380->vdd);
+			uda1380->vdd_enabled = false;
+		}
 
 		/* Mark mixer regs cache dirty to sync them with
 		 * codec regs on power on.
@@ -806,7 +831,7 @@ static int uda1380_probe(struct snd_soc_component *component)
 
 	uda1380->component = component;
 
-	if (!uda1380->power) {
+	if (!uda1380_has_power_switch(uda1380)) {
 		ret = uda1380_reset(component);
 		if (ret)
 			return ret;
@@ -882,6 +907,14 @@ static int uda1380_i2c_probe(struct i2c_client *i2c)
 		return dev_err_probe(dev, PTR_ERR(uda1380->power),
 				     "error obtaining power GPIO\n");
 	gpiod_set_consumer_name(uda1380->power, "uda1380 power");
+
+	uda1380->vdd = devm_regulator_get_optional(dev, "vdd");
+	if (IS_ERR(uda1380->vdd)) {
+		if (PTR_ERR(uda1380->vdd) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(uda1380->vdd),
+					     "error obtaining vdd supply\n");
+		uda1380->vdd = NULL;
+	}
 
 	/* This is just some default */
 	uda1380->dac_clk = UDA1380_DAC_CLK_SYSCLK;
