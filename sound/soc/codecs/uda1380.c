@@ -19,6 +19,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/delay.h>
 #include <linux/i2c.h>
+#include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/workqueue.h>
@@ -45,6 +46,11 @@ struct uda1380_priv {
 	struct regulator *vdd;
 	bool vdd_enabled;
 	struct gpio_desc *reset;
+	/* protects the register 0 users below and the write they result in */
+	struct mutex clk_lock;
+	bool play_open;
+	bool cap_open;
+	bool mixer_on;
 	/* filter registers to write once their block has a clock */
 	unsigned long cache_dirty;
 	u16 reg_cache[];
@@ -393,6 +399,39 @@ static const struct snd_kcontrol_new uda1380_snd_controls[] = {
 	SOC_SINGLE("AGC Switch", UDA1380_AGC, 0, 1, 0),
 };
 
+/*
+ * The interpolator clock has two users, playback and the analog mixer, and
+ * with the split DAIs the two directions are streams of their own. Called
+ * with clk_lock held.
+ */
+static int uda1380_update_clk(struct snd_soc_component *component)
+{
+	struct uda1380_priv *uda1380 = snd_soc_component_get_drvdata(component);
+	u16 clk = uda1380_read_reg_cache(component, UDA1380_CLK);
+
+	clk &= ~(R00_EN_ADC | R00_EN_DEC | R00_EN_DAC | R00_EN_INT);
+	if (uda1380->play_open)
+		clk |= R00_EN_DAC;
+	if (uda1380->play_open || uda1380->mixer_on)
+		clk |= R00_EN_INT;
+	if (uda1380->cap_open)
+		clk |= R00_EN_ADC | R00_EN_DEC;
+
+	return uda1380_write(component, UDA1380_CLK, clk);
+}
+
+static int uda1380_mixer_event(struct snd_soc_dapm_widget *w,
+			       struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct uda1380_priv *uda1380 = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&uda1380->clk_lock);
+	uda1380->mixer_on = event == SND_SOC_DAPM_PRE_PMU;
+
+	return uda1380_update_clk(component);
+}
+
 /* Input mux */
 static const struct snd_kcontrol_new uda1380_input_mux_control =
 	SOC_DAPM_ENUM("Route", uda1380_input_sel_enum);
@@ -421,7 +460,9 @@ static const struct snd_soc_dapm_widget uda1380_dapm_widgets[] = {
 	SND_SOC_DAPM_INPUT("VINM"),
 	SND_SOC_DAPM_INPUT("VINL"),
 	SND_SOC_DAPM_INPUT("VINR"),
-	SND_SOC_DAPM_MIXER("Analog Mixer", UDA1380_PM, 6, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER_E("Analog Mixer", UDA1380_PM, 6, 0, NULL, 0,
+			     uda1380_mixer_event,
+			     SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_OUTPUT("VOUTLHP"),
 	SND_SOC_DAPM_OUTPUT("VOUTRHP"),
 	SND_SOC_DAPM_OUTPUT("VOUTL"),
@@ -635,7 +676,11 @@ static int uda1380_pcm_hw_params(struct snd_pcm_substream *substream,
 				 struct snd_soc_dai *dai)
 {
 	struct snd_soc_component *component = dai->component;
-	u16 clk = uda1380_read_reg_cache(component, UDA1380_CLK);
+	struct uda1380_priv *uda1380 = snd_soc_component_get_drvdata(component);
+	u16 clk;
+
+	guard(mutex)(&uda1380->clk_lock);
+	clk = uda1380_read_reg_cache(component, UDA1380_CLK);
 
 	/* set the WSPLL divider if the DAC is running from this clock */
 	if ((clk & R00_DAC_CLK) &&
@@ -657,14 +702,15 @@ static int uda1380_pcm_hw_params(struct snd_pcm_substream *substream,
 			clk |= 0x3;
 			break;
 		}
+		uda1380_write_reg_cache(component, UDA1380_CLK, clk);
 	}
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
-		clk |= R00_EN_DAC | R00_EN_INT;
+		uda1380->play_open = true;
 	else
-		clk |= R00_EN_ADC | R00_EN_DEC;
+		uda1380->cap_open = true;
 
-	uda1380_write(component, UDA1380_CLK, clk);
+	uda1380_update_clk(component);
 	return 0;
 }
 
@@ -672,14 +718,16 @@ static void uda1380_pcm_shutdown(struct snd_pcm_substream *substream,
 				 struct snd_soc_dai *dai)
 {
 	struct snd_soc_component *component = dai->component;
-	u16 clk = uda1380_read_reg_cache(component, UDA1380_CLK);
+	struct uda1380_priv *uda1380 = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&uda1380->clk_lock);
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
-		clk &= ~(R00_EN_DAC | R00_EN_INT);
+		uda1380->play_open = false;
 	else
-		clk &= ~(R00_EN_ADC | R00_EN_DEC);
+		uda1380->cap_open = false;
 
-	uda1380_write(component, UDA1380_CLK, clk);
+	uda1380_update_clk(component);
 }
 
 /* whether the codec is switched off at SND_SOC_BIAS_OFF */
@@ -929,6 +977,10 @@ static int uda1380_i2c_probe(struct i2c_client *i2c)
 					     "error obtaining vdd supply\n");
 		uda1380->vdd = NULL;
 	}
+
+	ret = devm_mutex_init(dev, &uda1380->clk_lock);
+	if (ret)
+		return ret;
 
 	/* This is just some default */
 	uda1380->dac_clk = UDA1380_DAC_CLK_SYSCLK;
