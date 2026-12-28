@@ -41,8 +41,10 @@
 
 /*
  * Everything off. The vendor table also sets EFFCTL (bit 1) here, but the
- * vendor driver loads coefficients of its own into that filter. The reset
- * ones attenuate everything above some 150 Hz by up to 3 dB.
+ * vendor driver loads coefficients of its own into that filter. At its
+ * default bass and treble settings those are flat at 0 dB, the same as no
+ * filter. The reset ones attenuate everything above some 150 Hz by up to
+ * 3 dB.
  */
 #define TSC2101_POWER_INIT	0xffc0
 
@@ -471,8 +473,9 @@ static irqreturn_t tsc2101_headset_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-/* 0 to 59.5 dB in 0.5 dB steps */
+/* -63.5 to 0 dB in 0.5 dB steps */
 static const DECLARE_TLV_DB_SCALE(tsc2101_dac_tlv, -6350, 50, 0);
+/* 0 to 59.5 dB in 0.5 dB steps */
 static const DECLARE_TLV_DB_SCALE(tsc2101_mic_tlv, 0, 50, 0);
 
 static const struct snd_kcontrol_new tsc2101_snd_controls[] = {
