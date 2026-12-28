@@ -24,7 +24,6 @@
 #include <sound/pcm.h>
 #include <sound/soc.h>
 
-#include "../codecs/uda1380.h"
 #include "pxa-ssp.h"
 
 /*
@@ -36,8 +35,8 @@
 #define HW6515_SSP_FMT	(SND_SOC_DAIFMT_DSP_A | SND_SOC_DAIFMT_IB_NF | \
 			 SND_SOC_DAIFMT_BP_FP)
 
-/* The left and right attenuation, in steps of 0.25 dB */
-#define HW6515_MVOL_12DB	0x3030
+/* -11 dB for the "Master Playback Volume" control, 0 dB is 252 */
+#define HW6515_MAX_VOLUME	208
 
 /* Time for the contacts of a plug to settle before the mic is sensed */
 #define HW6515_MIC_SENSE_MS	500
@@ -200,17 +199,19 @@ static void hw6515_init_jack_gpios(struct hw6515_audio *priv)
 
 static int hw6515_playback_init(struct snd_soc_pcm_runtime *rtd)
 {
-	struct snd_soc_component *codec = snd_soc_rtd_to_codec(rtd, 0)->component;
 	struct snd_soc_card *card = rtd->card;
 	struct hw6515_audio *priv = snd_soc_card_get_drvdata(card);
 	int ret;
 
 	/*
-	 * The stock driver limits the peaks to about -11 dB when it plays
-	 * through the speaker. Start out in that region, the codec would
-	 * otherwise start at full volume.
+	 * For the speaker the stock driver high-passes the samples at some
+	 * 750 Hz and limits the peaks to -10.7 dB of full scale, probably to
+	 * protect it. Keep the peaks in that range with the codec's volume,
+	 * which the headphones share. There is no high-pass here, and the
+	 * codec's own bass boost comes on top of this limit.
 	 */
-	ret = snd_soc_component_write(codec, UDA1380_MVOL, HW6515_MVOL_12DB);
+	ret = snd_soc_limit_volume(card, "Master Playback Volume",
+				   HW6515_MAX_VOLUME);
 	if (ret < 0)
 		return ret;
 
