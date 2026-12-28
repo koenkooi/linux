@@ -45,6 +45,7 @@ struct uda1380_priv {
 	struct gpio_desc *power;
 	struct regulator *vdd;
 	bool vdd_enabled;
+	bool switched_off;
 	struct gpio_desc *reset;
 	/* protects the register 0 users below and the write they result in */
 	struct mutex clk_lock;
@@ -145,6 +146,10 @@ static int uda1380_write(struct snd_soc_component *component, unsigned int reg,
 	data[2] = value & 0x00ff;
 
 	uda1380_write_reg_cache(component, reg, value);
+
+	/* powering up writes the cached control registers */
+	if (uda1380->switched_off)
+		return 0;
 
 	/* leave it dirty for the flush at the next stream start */
 	if (!uda1380_reg_clocked(component, reg))
@@ -776,6 +781,7 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 				gpiod_set_value(uda1380->power, 1);
 				mdelay(1);
 				uda1380_reset(component);
+				uda1380->switched_off = false;
 
 				/*
 				 * The filter registers cannot be written yet,
@@ -800,6 +806,7 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 		if (!uda1380_has_power_switch(uda1380))
 			break;
 
+		uda1380->switched_off = true;
 		gpiod_set_value(uda1380->power, 0);
 		if (uda1380->vdd_enabled) {
 			regulator_disable(uda1380->vdd);
@@ -893,7 +900,8 @@ static int uda1380_probe(struct snd_soc_component *component)
 
 	uda1380->component = component;
 
-	if (!uda1380_has_power_switch(uda1380)) {
+	uda1380->switched_off = uda1380_has_power_switch(uda1380);
+	if (!uda1380->switched_off) {
 		ret = uda1380_reset(component);
 		if (ret)
 			return ret;
