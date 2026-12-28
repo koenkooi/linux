@@ -330,6 +330,10 @@ static int ipaq_h3800_trigger(struct snd_pcm_substream *substream, int cmd)
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct ipaq_h3800_audio *priv = snd_soc_card_get_drvdata(rtd->card);
 
+	/* the amplifiers have nothing to do with recording */
+	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
+		return 0;
+
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
@@ -353,9 +357,9 @@ static int ipaq_h3800_trigger(struct snd_pcm_substream *substream, int cmd)
 /*
  * The exact inverse of the power-up block of hw_params(): AUD_PWR_ON goes
  * down first, then the clock, so the codec is never left powered with its
- * system clock already stopped. The card is playback-only with a single
- * substream, so priv->powered is the whole state machine and no refcount
- * across concurrent substreams is needed. It also guarantees that the
+ * system clock already stopped. Playback and capture share both, so they go
+ * down when the last of the two streams closes. The priv->powered flag is
+ * the whole state machine of the supplies. It also guarantees that the
  * clk_disable_unprepare() here matches exactly one clk_prepare_enable() in
  * hw_params(): a stream opened and closed without ever reaching
  * hw_params() leaves priv->powered false and takes neither.
@@ -368,7 +372,7 @@ static void ipaq_h3800_shutdown(struct snd_pcm_substream *substream)
 	/* The amplifiers are off before the codec loses power. */
 	flush_delayed_work(&priv->jack_work);
 
-	if (!priv->powered)
+	if (!priv->powered || snd_soc_dai_active(snd_soc_rtd_to_cpu(rtd, 0)))
 		return;
 
 	gpiod_set_value_cansleep(priv->aud_pwr, 0);
@@ -427,6 +431,16 @@ static struct snd_soc_dai_link ipaq_h3800_dai_link = {
 	.ignore_pmdown_time = 1,
 };
 
+/* The microphone is on the second input pair of the codec. */
+static const struct snd_soc_dapm_widget ipaq_h3800_widgets[] = {
+	SND_SOC_DAPM_MIC("Internal Mic", NULL),
+};
+
+static const struct snd_soc_dapm_route ipaq_h3800_routes[] = {
+	{ "VINL2", NULL, "Internal Mic" },
+	{ "VINR2", NULL, "Internal Mic" },
+};
+
 static struct snd_soc_card ipaq_h3800_card = {
 	.name		= "ipaq-h3800-audio",
 	/*
@@ -438,6 +452,10 @@ static struct snd_soc_card ipaq_h3800_card = {
 	.owner		= THIS_MODULE,
 	.dai_link	= &ipaq_h3800_dai_link,
 	.num_links	= 1,
+	.dapm_widgets	= ipaq_h3800_widgets,
+	.num_dapm_widgets = ARRAY_SIZE(ipaq_h3800_widgets),
+	.dapm_routes	= ipaq_h3800_routes,
+	.num_dapm_routes = ARRAY_SIZE(ipaq_h3800_routes),
 };
 
 /*
