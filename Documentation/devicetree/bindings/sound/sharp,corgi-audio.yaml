@@ -34,6 +34,11 @@ properties:
     description:
       The WM8731 codec.
 
+  hp-det-gpios:
+    maxItems: 1
+    description:
+      Headphone jack detect, asserted while a plug is in the jack.
+
   speaker-gpios:
     maxItems: 1
     description:
@@ -79,6 +84,7 @@ examples:
         compatible = "sharp,corgi-audio";
         cpu-dai = <&i2s>;
         audio-codec = <&wm8731>;
+        hp-det-gpios = <&gpio 4 GPIO_ACTIVE_HIGH>;
         speaker-gpios = <&scoop 6 GPIO_ACTIVE_HIGH>;
         mute-gpios = <&scoop 3 GPIO_ACTIVE_LOW>, <&scoop 4 GPIO_ACTIVE_LOW>;
         mic-gpios = <&scoop 8 GPIO_ACTIVE_HIGH>;
