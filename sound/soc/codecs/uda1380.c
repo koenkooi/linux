@@ -398,6 +398,7 @@ static const struct snd_soc_dapm_widget uda1380_dapm_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("VOUTR"),
 	SND_SOC_DAPM_DAC("DAC", "Playback", UDA1380_PM, 10, 0),
 	SND_SOC_DAPM_PGA("HeadPhone Driver", UDA1380_PM, 13, 0, NULL, 0),
+	SND_SOC_DAPM_SUPPLY("WSPLL", UDA1380_PM, 15, 0, NULL, 0),
 };
 
 static const struct snd_soc_dapm_route uda1380_dapm_routes[] = {
@@ -446,6 +447,11 @@ static const struct snd_soc_dapm_route uda1380_dapm_routes[] = {
 	{"DAC", NULL, "HiFi-Playback"},
 	{"HiFi-Capture", NULL, "Left ADC"},
 	{"HiFi-Capture", NULL, "Right ADC"},
+};
+
+/* the PLL is only needed when the DAC runs from it */
+static const struct snd_soc_dapm_route uda1380_wspll_route = {
+	"DAC", NULL, "WSPLL"
 };
 
 static int uda1380_set_dai_fmt_both(struct snd_soc_dai *codec_dai,
@@ -544,6 +550,12 @@ static int uda1380_trigger(struct snd_pcm_substream *substream, int cmd,
 	struct uda1380_priv *uda1380 = snd_soc_component_get_drvdata(component);
 	int mixer = uda1380_read_reg_cache(component, UDA1380_MIXER);
 
+	/* only a flush of the pending writes for capture, not the DAC mute */
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		schedule_work(&uda1380->work);
+		return 0;
+	}
+
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
@@ -568,10 +580,11 @@ static int uda1380_pcm_hw_params(struct snd_pcm_substream *substream,
 	struct snd_soc_component *component = dai->component;
 	u16 clk = uda1380_read_reg_cache(component, UDA1380_CLK);
 
-	/* set WSPLL power and divider if running from this clock */
-	if (clk & R00_DAC_CLK) {
+	/* set the WSPLL divider if the DAC is running from this clock */
+	if ((clk & R00_DAC_CLK) &&
+	    substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 		int rate = params_rate(params);
-		u16 pm = uda1380_read_reg_cache(component, UDA1380_PM);
+
 		clk &= ~0x3; /* clear SEL_LOOP_DIV */
 		switch (rate) {
 		case 6250 ... 12500:
@@ -587,7 +600,6 @@ static int uda1380_pcm_hw_params(struct snd_pcm_substream *substream,
 			clk |= 0x3;
 			break;
 		}
-		uda1380_write(component, UDA1380_PM, R02_PON_PLL | pm);
 	}
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
@@ -604,12 +616,6 @@ static void uda1380_pcm_shutdown(struct snd_pcm_substream *substream,
 {
 	struct snd_soc_component *component = dai->component;
 	u16 clk = uda1380_read_reg_cache(component, UDA1380_CLK);
-
-	/* shut down WSPLL power if running from this clock */
-	if (clk & R00_DAC_CLK) {
-		u16 pm = uda1380_read_reg_cache(component, UDA1380_PM);
-		uda1380_write(component, UDA1380_PM, ~R02_PON_PLL & pm);
-	}
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
 		clk &= ~(R00_EN_DAC | R00_EN_INT);
@@ -760,6 +766,10 @@ static int uda1380_probe(struct snd_soc_component *component)
 	case UDA1380_DAC_CLK_WSPLL:
 		uda1380_write_reg_cache(component, UDA1380_CLK,
 			R00_DAC_CLK);
+		ret = snd_soc_dapm_add_routes(snd_soc_component_to_dapm(component),
+					      &uda1380_wspll_route, 1);
+		if (ret)
+			return ret;
 		break;
 	}
 
