@@ -28,7 +28,7 @@
  *
  * MOUT2 (a codec output) is wired back to MIN (a codec input) and MICOUT
  * (output) to AIN (input) on the board, which the audio map reproduces
- * from the vendor driver. The codec's own "Mic Select" control already
+ * from the vendor driver. The codec's "Input Mux" control already
  * chooses between the internal and the external microphone.
  */
 

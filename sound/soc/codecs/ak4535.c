@@ -23,6 +23,7 @@
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 #include <sound/initval.h>
+#include <sound/tlv.h>
 
 #include "ak4535.h"
 
@@ -85,6 +86,10 @@ static const struct soc_enum ak4535_enum[] = {
 	SOC_ENUM_SINGLE(AK4535_MIC, 1, 2, ak4535_mic_select),
 };
 
+/* input PGA and ALC reference: 0x47 (+27.5 dB) is the highest code */
+static const DECLARE_TLV_DB_SCALE(ak4535_pga_tlv, -800, 50, 0);
+static const DECLARE_TLV_DB_SCALE(ak4535_dac_tlv, -6350, 50, 0);
+
 static const struct snd_kcontrol_new ak4535_snd_controls[] = {
 	SOC_SINGLE("ALC2 Switch", AK4535_SIG1, 1, 1, 0),
 	SOC_ENUM("Mono 1 Output", ak4535_enum[1]),
@@ -93,17 +98,19 @@ static const struct snd_kcontrol_new ak4535_snd_controls[] = {
 	SOC_ENUM("Playback Deemphasis", ak4535_enum[3]),
 	SOC_SINGLE("Bass Volume", AK4535_DAC, 2, 3, 0),
 	SOC_SINGLE("Mic Boost (+20dB) Switch", AK4535_MIC, 0, 1, 0),
-	SOC_ENUM("Mic Select", ak4535_enum[4]),
 	SOC_SINGLE("ALC Operation Time", AK4535_TIMER, 0, 3, 0),
 	SOC_SINGLE("ALC Recovery Time", AK4535_TIMER, 2, 3, 0),
 	SOC_SINGLE("ALC ZC Time", AK4535_TIMER, 4, 3, 0),
 	SOC_SINGLE("ALC 1 Switch", AK4535_ALC1, 5, 1, 0),
 	SOC_SINGLE("ALC 2 Switch", AK4535_ALC1, 6, 1, 0),
-	SOC_SINGLE("ALC Volume", AK4535_ALC2, 0, 127, 0),
-	SOC_SINGLE("Capture Volume", AK4535_PGA, 0, 127, 0),
-	SOC_DOUBLE_R("Master Playback Volume", AK4535_LATT, AK4535_RATT, 0, 127, 1),
-	SOC_SINGLE("Left Playback Volume", AK4535_LATT, 0, 127, 1),
-	SOC_SINGLE("Right Playback Volume", AK4535_RATT, 0, 127, 1),
+	SOC_SINGLE_TLV("ALC Volume", AK4535_ALC2, 0, 71, 0, ak4535_pga_tlv),
+	SOC_SINGLE_TLV("Capture Volume", AK4535_PGA, 0, 71, 0, ak4535_pga_tlv),
+	SOC_DOUBLE_R_TLV("Master Playback Volume", AK4535_LATT, AK4535_RATT,
+			 0, 127, 1, ak4535_dac_tlv),
+	SOC_SINGLE_TLV("Left Playback Volume", AK4535_LATT, 0, 127, 1,
+		       ak4535_dac_tlv),
+	SOC_SINGLE_TLV("Right Playback Volume", AK4535_RATT, 0, 127, 1,
+		       ak4535_dac_tlv),
 	SOC_SINGLE("AUX Bypass Volume", AK4535_VOL, 0, 15, 0),
 	SOC_SINGLE("Mic Sidetone Volume", AK4535_VOL, 4, 7, 0),
 };
