@@ -438,6 +438,14 @@ static const struct snd_soc_dapm_route uda1380_dapm_routes[] = {
 	{"Mic LNA", NULL, "VINM"},
 	{"Left PGA", NULL, "VINL"},
 	{"Right PGA", NULL, "VINR"},
+
+	/*
+	 * The converters are matched to the streams of the combined DAI by
+	 * name, those of the split DAIs need routes.
+	 */
+	{"DAC", NULL, "HiFi-Playback"},
+	{"HiFi-Capture", NULL, "Left ADC"},
+	{"HiFi-Capture", NULL, "Right ADC"},
 };
 
 static int uda1380_set_dai_fmt_both(struct snd_soc_dai *codec_dai,
