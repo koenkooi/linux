@@ -142,16 +142,20 @@
 	/*
 	 * MUTE_L and MUTE_R on the SCOOP mute the headphone outputs when
 	 * low; APM_ON enables the speaker amplifier and MIC_BIAS the
-	 * external microphone bias when high.
+	 * external microphone bias when high. GPIO4 is high with a plug in
+	 * the headphone jack.
 	 */
 	sound {
 		compatible = "sharp,corgi-audio";
+		pinctrl-0 = <&headphone_pins>;
+		pinctrl-names = "default";
 		cpu-dai = <&i2s>;
 		audio-codec = <&wm8731>;
 		speaker-gpios = <&scoop 6 GPIO_ACTIVE_HIGH>;
 		mute-gpios = <&scoop 3 GPIO_ACTIVE_LOW>,
 			     <&scoop 4 GPIO_ACTIVE_LOW>;
 		mic-gpios = <&scoop 8 GPIO_ACTIVE_HIGH>;
+		hp-det-gpios = <&gpio 4 GPIO_ACTIVE_HIGH>;
 	};
 
 	/*
@@ -302,8 +306,6 @@
 
 	switches {
 		compatible = "gpio-keys-polled";
-		pinctrl-0 = <&headphone_pins>;
-		pinctrl-names = "default";
 		poll-interval = <250>;
 
 		switch-lid {
@@ -319,14 +321,6 @@
 			linux,input-type = <EV_SW>;
 			linux,code = <SW_TABLET_MODE>;
 			gpios = <&scoop 2 GPIO_ACTIVE_HIGH>;
-			debounce-interval = <500>;
-		};
-
-		switch-headphone {
-			label = "Headphone insert";
-			linux,input-type = <EV_SW>;
-			linux,code = <SW_HEADPHONE_INSERT>;
-			gpios = <&gpio 4 GPIO_ACTIVE_HIGH>;
 			debounce-interval = <500>;
 		};
 	};
