@@ -18,10 +18,13 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <sound/core.h>
+#include <sound/jack.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
+#include <sound/soc-card.h>
 
 #include "../codecs/wm8731.h"
 #include "pxa2xx-i2s.h"
@@ -52,6 +55,8 @@ struct corgi_audio {
 	struct gpio_desc *speaker;
 	struct gpio_desc *mic;
 	struct gpio_descs *mute;
+	struct snd_soc_jack hp_jack;
+	struct snd_soc_jack_gpio hp_jack_gpio;
 	int jack_func;
 	int spk_func;
 };
@@ -384,6 +389,32 @@ static const struct corgi_variant poodle_variant = {
 	.has_mic = false,
 };
 
+/*
+ * The jack only reports the plug. Which way the board is set up is up to
+ * "Jack Function", so it has no DAPM pins.
+ */
+static int corgi_dai_init(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_card *card = rtd->card;
+	struct corgi_audio *priv = snd_soc_card_get_drvdata(card);
+	int ret;
+
+	if (!device_property_present(card->dev, "hp-det-gpios"))
+		return 0;
+
+	ret = snd_soc_card_jack_new(card, "Headphone Jack",
+				    SND_JACK_HEADPHONE, &priv->hp_jack);
+	if (ret)
+		return ret;
+
+	priv->hp_jack_gpio.gpiod_dev = card->dev;
+	priv->hp_jack_gpio.name = "hp-det";
+	priv->hp_jack_gpio.report = SND_JACK_HEADPHONE;
+	priv->hp_jack_gpio.debounce_time = 300;
+
+	return snd_soc_jack_add_gpios(&priv->hp_jack, 1, &priv->hp_jack_gpio);
+}
+
 static void corgi_put_nodes(void *data)
 {
 	struct corgi_audio *priv = data;
@@ -464,6 +495,7 @@ static int corgi_probe(struct platform_device *pdev)
 	link->dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
 			SND_SOC_DAIFMT_CBC_CFC;
 	link->ops = &corgi_ops;
+	link->init = corgi_dai_init;
 
 	card = &priv->card;
 	card->name = priv->variant->card_name;
