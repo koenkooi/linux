@@ -546,7 +546,13 @@
 	 * B9 is low with a plug in the headset jack. B10 is then low for a
 	 * headset with a microphone and high while its button is pressed. A2
 	 * switches the internal microphone and A4 that of a headset. D6 routes
-	 * calls to a Bluetooth headset and has no user yet.
+	 * calls to a Bluetooth headset.
+	 *
+	 * For a call WinCE turns on the codec's analog mixer without its ADC,
+	 * so the modem's audio arrives on the line inputs and the microphone
+	 * reaches the modem by itself. On the handset it does so with both
+	 * amplifiers off, so the earpiece is taken to be on the line outputs.
+	 * The board's wiring has not been traced for either.
 	 */
 	sound {
 		compatible = "hp,ipaq-hw6515-audio";
@@ -562,11 +568,18 @@
 			"Headphone Jack", "HP Amp OUTL",
 			"Headphone Jack", "HP Amp OUTR",
 			"VINM", "Internal Mic",
-			"VINM", "Headset Mic";
+			"VINM", "Headset Mic",
+			"VINL", "Modem Out",
+			"VINR", "Modem Out",
+			"Modem In", "Internal Mic",
+			"Modem In", "Headset Mic",
+			"Earpiece", "VOUTL",
+			"Earpiece", "VOUTR";
 		hp-det-gpios = <&asic3 25 GPIO_ACTIVE_LOW>;
 		headset-button-gpios = <&asic3 26 GPIO_ACTIVE_HIGH>;
 		internal-mic-gpios = <&asic3 2 GPIO_ACTIVE_HIGH>;
 		headset-mic-gpios = <&asic3 4 GPIO_ACTIVE_HIGH>;
+		bluetooth-gpios = <&asic3 54 GPIO_ACTIVE_HIGH>;
 
 		cpu {
 			sound-dai = <&ssp1_dai>, <&i2s>;
