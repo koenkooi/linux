@@ -88,8 +88,9 @@
 	 * the codec's MCLK. The speaker is on the codec's second mono output,
 	 * the headphones on its line output, and the built-in microphone
 	 * goes through the codec's microphone amplifier, whose output is
-	 * wired back to its AIN input. EARPHONE_nDET reads low with a plug
-	 * in. The card cannot mute the speaker on insertion, so the speaker
+	 * wired back to its AIN input. A headset's microphone is on the
+	 * external microphone input of the same amplifier. EARPHONE_nDET
+	 * reads low with a plug in. The card cannot mute the speaker on insertion, so the speaker
 	 * has a switch for userspace to do it.
 	 */
 	sound {
@@ -103,7 +104,8 @@
 		simple-audio-card,widgets =
 			"Headphone", "Headphones",
 			"Speaker", "Speaker",
-			"Microphone", "Built-in Microphone";
+			"Microphone", "Built-in Microphone",
+			"Microphone", "Headset Microphone";
 		simple-audio-card,routing =
 			"HP Amp INL", "LOUT",
 			"HP Amp INR", "ROUT",
@@ -112,6 +114,7 @@
 			"Speaker Amp INL", "MOUT2",
 			"Speaker", "Speaker Amp OUTL",
 			"MICIN", "Built-in Microphone",
+			"MICEXT", "Headset Microphone",
 			"AIN", "MICOUT";
 		simple-audio-card,pin-switches = "Speaker";
 		simple-audio-card,aux-devs = <&hp_amp>, <&spk_amp>;
