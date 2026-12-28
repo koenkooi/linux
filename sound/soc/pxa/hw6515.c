@@ -28,9 +28,11 @@
 
 /*
  * SSP1 sends a frame sync per 16-bit word and the board divides it by two
- * into the codec's word select. The stock driver uses the port's TI format,
- * which is this one. Which edge the divider works on is inferred from that;
- * if samples arrive a bit off, the alternative is DSP_A with NB_IF.
+ * into the codec's word select, as on the HTC Magician. The stock driver
+ * uses the port's TI format, which is this one, with an MSB-justified codec.
+ * That the divider's edge fits this is inferred from the stock setup. If
+ * samples arrive off, compare SSCR0, SSCR1, SSACD and the codec's registers
+ * 0 to 2 with the stock values before trying another format.
  */
 #define HW6515_SSP_FMT	(SND_SOC_DAIFMT_DSP_A | SND_SOC_DAIFMT_IB_NF | \
 			 SND_SOC_DAIFMT_BP_FP)
