@@ -426,7 +426,12 @@ static const struct snd_soc_dapm_widget uda1380_dapm_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("VOUTRHP"),
 	SND_SOC_DAPM_OUTPUT("VOUTL"),
 	SND_SOC_DAPM_OUTPUT("VOUTR"),
-	SND_SOC_DAPM_DAC("DAC", "Playback", UDA1380_PM, 10, 0),
+	SND_SOC_DAPM_DAC("DAC", "Playback", SND_SOC_NOPM, 0, 0),
+	/*
+	 * The analog mixer needs the DAC powered, too. Switched after the
+	 * PLL, which may be its clock.
+	 */
+	SND_SOC_DAPM_SUPPLY_S("DAC Power", 1, UDA1380_PM, 10, 0, NULL, 0),
 	SND_SOC_DAPM_PGA("HeadPhone Driver", UDA1380_PM, 13, 0, NULL, 0),
 	SND_SOC_DAPM_SUPPLY("WSPLL", UDA1380_PM, 15, 0, NULL, 0),
 };
@@ -441,6 +446,9 @@ static const struct snd_soc_dapm_route uda1380_dapm_routes[] = {
 	{"Analog Mixer", NULL, "VINR"},
 	{"Analog Mixer", NULL, "VINL"},
 	{"Analog Mixer", NULL, "DAC"},
+	{"Analog Mixer", NULL, "DAC Power"},
+
+	{"DAC", NULL, "DAC Power"},
 
 	{"Output Mux", "DAC", "DAC"},
 	{"Output Mux", "Analog Mixer", "Analog Mixer"},
@@ -481,7 +489,7 @@ static const struct snd_soc_dapm_route uda1380_dapm_routes[] = {
 
 /* the PLL is only needed when the DAC runs from it */
 static const struct snd_soc_dapm_route uda1380_wspll_route = {
-	"DAC", NULL, "WSPLL"
+	"DAC Power", NULL, "WSPLL"
 };
 
 /*
