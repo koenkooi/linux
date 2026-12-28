@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * hw6515.c -- SoC audio for the HP iPAQ hw6510 and hw6515
+ *
+ * A UDA1380 codec with a separate interface for each direction. Playback
+ * comes from SSP1, capture goes to the I2S controller, which also makes
+ * the codec's SYSCLK. The amplifiers and the codec's supply have drivers of
+ * their own; this one sets up the links, switches the two microphones and
+ * handles the headset jack.
+ *
+ * The interface setup and the jack timing follow the board's Windows Mobile
+ * audio driver, as disassembled.
+ */
+
+#include <linux/cleanup.h>
+#include <linux/gpio/consumer.h>
+#include <linux/input.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/workqueue.h>
+#include <sound/core.h>
+#include <sound/jack.h>
+#include <sound/pcm.h>
+#include <sound/soc.h>
+
+#include "../codecs/uda1380.h"
+#include "pxa-ssp.h"
+
+/*
+ * SSP1 sends a frame sync per 16-bit word and the board divides it by two
+ * into the codec's word select. The stock driver uses the port's TI format,
+ * which is this one. Which edge the divider works on is inferred from that;
+ * if samples arrive a bit off, the alternative is DSP_A with NB_IF.
+ */
+#define HW6515_SSP_FMT	(SND_SOC_DAIFMT_DSP_A | SND_SOC_DAIFMT_IB_NF | \
+			 SND_SOC_DAIFMT_BP_FP)
+
+/* The left and right attenuation, in steps of 0.25 dB */
+#define HW6515_MVOL_12DB	0x3030
+
+/* Time for the contacts of a plug to settle before the mic is sensed */
+#define HW6515_MIC_SENSE_MS	500
+
+enum {
+	HW6515_LINK_PLAYBACK,
+	HW6515_LINK_CAPTURE,
+	HW6515_NUM_LINKS
+};
+
+enum {
+	HW6515_GPIO_HP_DET,
+	HW6515_GPIO_BUTTON,
+	HW6515_NUM_JACK_GPIOS
+};
+
+struct hw6515_audio {
+	struct snd_soc_card card;
+	struct snd_soc_dai_link links[HW6515_NUM_LINKS];
+	struct snd_soc_dai_link_component cpus[HW6515_NUM_LINKS];
+	struct snd_soc_dai_link_component codecs[HW6515_NUM_LINKS];
+	struct snd_soc_dai_link_component platforms[HW6515_NUM_LINKS];
+
+	struct gpio_desc *internal_mic;
+	struct gpio_desc *headset_mic;
+
+	struct snd_soc_jack jack;
+	struct snd_soc_jack_gpio jack_gpios[HW6515_NUM_JACK_GPIOS];
+	struct delayed_work mic_work;
+	bool mic_present;
+};
+
+static int hw6515_internal_mic_event(struct snd_soc_dapm_widget *w,
+				     struct snd_kcontrol *k, int event)
+{
+	struct snd_soc_card *card = snd_soc_dapm_to_card(w->dapm);
+	struct hw6515_audio *priv = snd_soc_card_get_drvdata(card);
+
+	gpiod_set_value_cansleep(priv->internal_mic,
+				 SND_SOC_DAPM_EVENT_ON(event));
+
+	return 0;
+}
+
+static int hw6515_headset_mic_event(struct snd_soc_dapm_widget *w,
+				    struct snd_kcontrol *k, int event)
+{
+	struct snd_soc_card *card = snd_soc_dapm_to_card(w->dapm);
+	struct hw6515_audio *priv = snd_soc_card_get_drvdata(card);
+
+	gpiod_set_value_cansleep(priv->headset_mic,
+				 SND_SOC_DAPM_EVENT_ON(event));
+
+	return 0;
+}
+
+static const struct snd_soc_dapm_widget hw6515_dapm_widgets[] = {
+	SND_SOC_DAPM_SPK("Speaker", NULL),
+	SND_SOC_DAPM_HP("Headphone Jack", NULL),
+	SND_SOC_DAPM_MIC("Internal Mic", hw6515_internal_mic_event),
+	SND_SOC_DAPM_MIC("Headset Mic", hw6515_headset_mic_event),
+};
+
+/*
+ * The microphones have no switches, so that the jack is all that selects
+ * between them and they are never both on.
+ */
+static const struct snd_kcontrol_new hw6515_controls[] = {
+	SOC_DAPM_PIN_SWITCH("Speaker"),
+	SOC_DAPM_PIN_SWITCH("Headphone Jack"),
+};
+
+static struct snd_soc_jack_pin hw6515_jack_pins[] = {
+	{ .pin = "Headphone Jack", .mask = SND_JACK_HEADPHONE },
+	{ .pin = "Speaker", .mask = SND_JACK_HEADPHONE, .invert = 1 },
+	{ .pin = "Headset Mic", .mask = SND_JACK_MICROPHONE },
+	{ .pin = "Internal Mic", .mask = SND_JACK_MICROPHONE, .invert = 1 },
+};
+
+static bool hw6515_plugged(struct hw6515_audio *priv)
+{
+	return gpiod_get_value_cansleep(priv->jack_gpios[HW6515_GPIO_HP_DET].desc) > 0;
+}
+
+/*
+ * The button line is also active for a plug without a microphone. A press
+ * cannot be told from that, so the microphone is sensed once per plug event
+ * and not from every change of the line.
+ */
+static void hw6515_mic_work(struct work_struct *work)
+{
+	struct hw6515_audio *priv = container_of(to_delayed_work(work),
+						 struct hw6515_audio, mic_work);
+	struct gpio_desc *button = priv->jack_gpios[HW6515_GPIO_BUTTON].desc;
+	bool present;
+
+	if (!hw6515_plugged(priv))
+		return;
+
+	present = gpiod_get_value_cansleep(button) == 0;
+	priv->mic_present = present;
+
+	if (present)
+		snd_soc_jack_report(&priv->jack, SND_JACK_MICROPHONE,
+				    SND_JACK_MICROPHONE);
+	else
+		snd_soc_jack_report(&priv->jack, 0,
+				    SND_JACK_MICROPHONE | SND_JACK_BTN_0);
+}
+
+/* Runs after every debounced change of the detect line and after resume */
+static int hw6515_hp_det_check(void *data)
+{
+	struct hw6515_audio *priv = data;
+
+	if (hw6515_plugged(priv)) {
+		mod_delayed_work(system_power_efficient_wq, &priv->mic_work,
+				 msecs_to_jiffies(HW6515_MIC_SENSE_MS));
+		return SND_JACK_HEADPHONE;
+	}
+
+	cancel_delayed_work_sync(&priv->mic_work);
+	priv->mic_present = false;
+	snd_soc_jack_report(&priv->jack, 0,
+			    SND_JACK_MICROPHONE | SND_JACK_BTN_0);
+
+	return 0;
+}
+
+static int hw6515_button_check(void *data)
+{
+	struct hw6515_audio *priv = data;
+	struct gpio_desc *button = priv->jack_gpios[HW6515_GPIO_BUTTON].desc;
+
+	if (!priv->mic_present || !hw6515_plugged(priv))
+		return 0;
+
+	return gpiod_get_value_cansleep(button) > 0 ? SND_JACK_BTN_0 : 0;
+}
+
+/* The jack core keeps its state in here, so start from scratch every time. */
+static void hw6515_init_jack_gpios(struct hw6515_audio *priv)
+{
+	priv->jack_gpios[HW6515_GPIO_HP_DET] = (struct snd_soc_jack_gpio) {
+		.name = "hp-det",
+		.report = SND_JACK_HEADPHONE,
+		.debounce_time = 100,
+		.jack_status_check = hw6515_hp_det_check,
+		.data = priv,
+	};
+	priv->jack_gpios[HW6515_GPIO_BUTTON] = (struct snd_soc_jack_gpio) {
+		.name = "headset-button",
+		.report = SND_JACK_BTN_0,
+		.debounce_time = 30,
+		.jack_status_check = hw6515_button_check,
+		.data = priv,
+	};
+	priv->mic_present = false;
+}
+
+static int hw6515_playback_init(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_component *codec = snd_soc_rtd_to_codec(rtd, 0)->component;
+	struct snd_soc_card *card = rtd->card;
+	struct hw6515_audio *priv = snd_soc_card_get_drvdata(card);
+	int ret;
+
+	/*
+	 * The stock driver limits the peaks to about -11 dB when it plays
+	 * through the speaker. Start out in that region, the codec would
+	 * otherwise start at full volume.
+	 */
+	ret = snd_soc_component_write(codec, UDA1380_MVOL, HW6515_MVOL_12DB);
+	if (ret < 0)
+		return ret;
+
+	ret = snd_soc_card_jack_new_pins(card, "Headset Jack",
+					 SND_JACK_HEADSET | SND_JACK_BTN_0,
+					 &priv->jack, hw6515_jack_pins,
+					 ARRAY_SIZE(hw6515_jack_pins));
+	if (ret)
+		return ret;
+
+	ret = snd_jack_set_key(priv->jack.jack, SND_JACK_BTN_0, KEY_MEDIA);
+	if (ret)
+		return ret;
+
+	hw6515_init_jack_gpios(priv);
+
+	ret = snd_soc_jack_add_gpiods(card->dev, &priv->jack,
+				      ARRAY_SIZE(priv->jack_gpios),
+				      priv->jack_gpios);
+	if (ret)
+		cancel_delayed_work_sync(&priv->mic_work);
+
+	return ret;
+}
+
+static void hw6515_playback_exit(struct snd_soc_pcm_runtime *rtd)
+{
+	struct hw6515_audio *priv = snd_soc_card_get_drvdata(rtd->card);
+
+	snd_soc_jack_free_gpios(&priv->jack, ARRAY_SIZE(priv->jack_gpios),
+				priv->jack_gpios);
+	cancel_delayed_work_sync(&priv->mic_work);
+}
+
+/*
+ * The two ends of the playback link need different formats. A link has one,
+ * which the core sets after its init callback, so replace it from here.
+ */
+static int hw6515_late_probe(struct snd_soc_card *card)
+{
+	struct snd_soc_pcm_runtime *rtd;
+	struct snd_soc_dai *cpu, *codec;
+	int ret;
+
+	rtd = snd_soc_get_pcm_runtime(card, &card->dai_link[HW6515_LINK_PLAYBACK]);
+	if (!rtd)
+		return -EINVAL;
+
+	cpu = snd_soc_rtd_to_cpu(rtd, 0);
+	codec = snd_soc_rtd_to_codec(rtd, 0);
+
+	ret = snd_soc_dai_set_fmt(codec, SND_SOC_DAIFMT_LEFT_J |
+					 SND_SOC_DAIFMT_NB_NF |
+					 SND_SOC_DAIFMT_CBC_CFC);
+	if (ret)
+		return ret;
+
+	ret = snd_soc_dai_set_fmt(cpu, HW6515_SSP_FMT);
+	if (ret)
+		return ret;
+
+	/* a frame sync for each 16-bit word */
+	ret = snd_soc_dai_set_tdm_slot(cpu, 1, 0, 1, 16);
+	if (ret)
+		return ret;
+
+	return snd_soc_dai_set_sysclk(cpu, PXA_SSP_CLK_AUDIO, 0,
+				      SND_SOC_CLOCK_OUT);
+}
+
+/*
+ * The rates the SSP audio clock can make within half a percent. 8 and 16 kHz
+ * should work too, but the PLL setting they need has been reported to run
+ * at another frequency than its nominal one.
+ */
+static const unsigned int hw6515_playback_rates[] = {
+	11025, 22050, 44100, 48000,
+};
+
+static const struct snd_pcm_hw_constraint_list hw6515_playback_rate_list = {
+	.count = ARRAY_SIZE(hw6515_playback_rates),
+	.list = hw6515_playback_rates,
+};
+
+static int hw6515_playback_startup(struct snd_pcm_substream *substream)
+{
+	struct snd_pcm_runtime *runtime = substream->runtime;
+	int ret;
+
+	/* the word select needs two words per frame */
+	ret = snd_pcm_hw_constraint_single(runtime, SNDRV_PCM_HW_PARAM_CHANNELS, 2);
+	if (ret < 0)
+		return ret;
+
+	return snd_pcm_hw_constraint_list(runtime, 0, SNDRV_PCM_HW_PARAM_RATE,
+					  &hw6515_playback_rate_list);
+}
+
+static const struct snd_soc_ops hw6515_playback_ops = {
+	.startup = hw6515_playback_startup,
+};
+
+static void hw6515_put_nodes(void *data)
+{
+	struct hw6515_audio *priv = data;
+	int i;
+
+	for (i = 0; i < HW6515_NUM_LINKS; i++) {
+		of_node_put(priv->cpus[i].of_node);
+		of_node_put(priv->codecs[i].of_node);
+	}
+}
+
+static int hw6515_parse_dais(struct device *dev, const char *name,
+			     struct snd_soc_dai_link_component *dlc)
+{
+	struct device_node *np __free(device_node) =
+		of_get_child_by_name(dev->of_node, name);
+	int i, ret;
+
+	if (!np)
+		return dev_err_probe(dev, -EINVAL, "missing %s node\n", name);
+
+	for (i = 0; i < HW6515_NUM_LINKS; i++) {
+		ret = snd_soc_of_get_dlc(np, NULL, &dlc[i], i);
+		if (ret)
+			return dev_err_probe(dev, ret, "no %s DAI %d\n", name, i);
+
+		/* the name belongs to the component, which can go away */
+		dlc[i].dai_name = devm_kstrdup(dev, dlc[i].dai_name, GFP_KERNEL);
+		if (!dlc[i].dai_name)
+			return -ENOMEM;
+	}
+
+	return 0;
+}
+
+static void hw6515_init_links(struct hw6515_audio *priv)
+{
+	struct snd_soc_dai_link *link;
+	int i;
+
+	for (i = 0; i < HW6515_NUM_LINKS; i++) {
+		link = &priv->links[i];
+
+		/* the CPU DAIs do their own DMA */
+		priv->platforms[i].of_node = priv->cpus[i].of_node;
+
+		link->cpus = &priv->cpus[i];
+		link->num_cpus = 1;
+		link->codecs = &priv->codecs[i];
+		link->num_codecs = 1;
+		link->platforms = &priv->platforms[i];
+		link->num_platforms = 1;
+		link->dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
+				SND_SOC_DAIFMT_CBC_CFC;
+	}
+
+	link = &priv->links[HW6515_LINK_PLAYBACK];
+	link->name = "Playback";
+	link->stream_name = "UDA1380 Playback";
+	link->playback_only = 1;
+	/* amplifiers off as soon as the stream ends */
+	link->ignore_pmdown_time = 1;
+	link->init = hw6515_playback_init;
+	link->exit = hw6515_playback_exit;
+	link->ops = &hw6515_playback_ops;
+
+	link = &priv->links[HW6515_LINK_CAPTURE];
+	link->name = "Capture";
+	link->stream_name = "UDA1380 Capture";
+	link->capture_only = 1;
+}
+
+static int hw6515_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct hw6515_audio *priv;
+	struct snd_soc_card *card;
+	int ret;
+
+	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+	if (!priv)
+		return -ENOMEM;
+
+	INIT_DELAYED_WORK(&priv->mic_work, hw6515_mic_work);
+
+	ret = devm_add_action_or_reset(dev, hw6515_put_nodes, priv);
+	if (ret)
+		return ret;
+
+	ret = hw6515_parse_dais(dev, "cpu", priv->cpus);
+	if (ret)
+		return ret;
+
+	ret = hw6515_parse_dais(dev, "codec", priv->codecs);
+	if (ret)
+		return ret;
+
+	hw6515_init_links(priv);
+
+	priv->internal_mic = devm_gpiod_get(dev, "internal-mic", GPIOD_OUT_LOW);
+	if (IS_ERR(priv->internal_mic))
+		return dev_err_probe(dev, PTR_ERR(priv->internal_mic),
+				     "no internal-mic GPIO\n");
+
+	priv->headset_mic = devm_gpiod_get(dev, "headset-mic", GPIOD_OUT_LOW);
+	if (IS_ERR(priv->headset_mic))
+		return dev_err_probe(dev, PTR_ERR(priv->headset_mic),
+				     "no headset-mic GPIO\n");
+
+	card = &priv->card;
+	card->dev = dev;
+	card->owner = THIS_MODULE;
+	card->dai_link = priv->links;
+	card->num_links = ARRAY_SIZE(priv->links);
+	card->late_probe = hw6515_late_probe;
+	card->controls = hw6515_controls;
+	card->num_controls = ARRAY_SIZE(hw6515_controls);
+	card->dapm_widgets = hw6515_dapm_widgets;
+	card->num_dapm_widgets = ARRAY_SIZE(hw6515_dapm_widgets);
+	card->fully_routed = true;
+	snd_soc_card_set_drvdata(card, priv);
+
+	ret = snd_soc_of_parse_card_name(card, "model");
+	if (ret)
+		return ret;
+
+	ret = snd_soc_of_parse_audio_routing(card, "audio-routing");
+	if (ret)
+		return ret;
+
+	ret = snd_soc_of_parse_aux_devs(card, "aux-devs");
+	if (ret)
+		return ret;
+
+	ret = devm_snd_soc_register_card(dev, card);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register the card\n");
+
+	return 0;
+}
+
+static const struct of_device_id hw6515_audio_of_match[] = {
+	{ .compatible = "hp,ipaq-hw6515-audio", },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, hw6515_audio_of_match);
+
+static struct platform_driver hw6515_audio_driver = {
+	.driver = {
+		.name = "hw6515-audio",
+		.pm = &snd_soc_pm_ops,
+		.of_match_table = hw6515_audio_of_match,
+	},
+	.probe = hw6515_probe,
+};
+module_platform_driver(hw6515_audio_driver);
+
+MODULE_AUTHOR("Koen Kooi <koen@dominion.thruhere.net>");
+MODULE_DESCRIPTION("ALSA SoC HP iPAQ hw6515");
+MODULE_LICENSE("GPL");

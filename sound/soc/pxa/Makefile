@@ -25,3 +25,5 @@ snd-soc-h3900-y := h3900.o
 obj-$(CONFIG_SND_PXA2XX_SOC_H3900) += snd-soc-h3900.o
 snd-soc-h5000-y := h5000.o
 obj-$(CONFIG_SND_PXA2XX_SOC_H5000) += snd-soc-h5000.o
+snd-soc-hw6515-y := hw6515.o
+obj-$(CONFIG_SND_PXA2XX_SOC_HW6515) += snd-soc-hw6515.o

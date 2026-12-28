@@ -105,6 +105,23 @@ config SND_PXA2XX_SOC_H5000
 	  To compile this driver as a module, choose M here: the module
 	  will be called snd-soc-h5000.
 
+config SND_PXA2XX_SOC_HW6515
+	tristate "SoC Audio support for HP iPAQ hw6515"
+	depends on SND_PXA2XX_SOC && ARCH_PXA && I2C && OF && GPIOLIB
+	select SND_PXA2XX_SOC_I2S
+	select SND_PXA_SOC_SSP
+	select SND_SOC_SIMPLE_AMPLIFIER
+	select SND_SOC_UDA1380
+	help
+	  Say Y if you want to add support for SoC audio on the HP iPAQ
+	  hw6510 and hw6515, using their onboard Philips/NXP UDA1380
+	  codec with playback over SSP1 and capture over I2S. The driver
+	  also handles the headset jack and switches between the internal
+	  and the headset microphone.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called snd-soc-hw6515.
+
 config SND_PXA910_SOC
 	tristate "SoC Audio for Marvell PXA910 chip"
 	depends on ARCH_MMP && SND
