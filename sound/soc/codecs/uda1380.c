@@ -259,8 +259,8 @@ static const char *uda1380_deemp[] = {
 };
 static const char *uda1380_input_sel[] = {
 	"Line",
-	"Mic + Line R",
 	"Line L",
+	"Mic + Line R",
 	"Mic",
 };
 static const char *uda1380_output_sel[] = {
