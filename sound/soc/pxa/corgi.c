@@ -66,6 +66,7 @@ static void corgi_mute(struct corgi_audio *priv, int left, int right)
 #define CORGI_MIC	1
 #define CORGI_LINE	2
 #define CORGI_HEADSET	3
+#define CORGI_OFF	4
 
 static void corgi_jack_control(struct corgi_audio *priv,
 			       struct snd_soc_dapm_context *dapm)
@@ -98,6 +99,13 @@ static void corgi_jack_control(struct corgi_audio *priv,
 		snd_soc_dapm_disable_pin_unlocked(dapm, "Line Jack");
 		snd_soc_dapm_disable_pin_unlocked(dapm, "Headphone Jack");
 		snd_soc_dapm_enable_pin_unlocked(dapm, "Headset Jack");
+		break;
+	case CORGI_OFF:
+		corgi_mute(priv, 1, 1);
+		snd_soc_dapm_disable_pin_unlocked(dapm, "Mic Jack");
+		snd_soc_dapm_disable_pin_unlocked(dapm, "Line Jack");
+		snd_soc_dapm_disable_pin_unlocked(dapm, "Headphone Jack");
+		snd_soc_dapm_disable_pin_unlocked(dapm, "Headset Jack");
 		break;
 	}
 }
