@@ -129,6 +129,8 @@ struct tsc2101_codec {
 	bool headset_mic;
 	struct tsc2101_mic mics[TSC2101_NUM_MICS];
 	bool capturing;
+	unsigned int saved_dac_pga;
+	unsigned int saved_mixer_pga;
 };
 
 /*
@@ -675,20 +677,56 @@ static void tsc2101_component_remove(struct snd_soc_component *component)
 static int tsc2101_component_suspend(struct snd_soc_component *component)
 {
 	struct tsc2101_codec *codec = snd_soc_component_get_drvdata(component);
+	struct regmap *map = codec->tsc->regmap;
+	int ret;
 
 	cancel_work_sync(&codec->detect_work);
 
-	return 0;
+	/* the user's DAC volume and input, which have no other copy */
+	ret = regmap_read(map, TSC2101_REG_DAC_PGA, &codec->saved_dac_pga);
+	if (!ret)
+		ret = regmap_read(map, TSC2101_REG_MIXER_PGA,
+				  &codec->saved_mixer_pga);
+
+	return ret;
 }
 
-/* A headset may have been plugged or pulled while asleep */
+/*
+ * The codec may have lost its supply. Everything is powered down at this
+ * point, and the DAC is unmuted after this if a stream goes on.
+ */
+static int tsc2101_restore(struct tsc2101_codec *codec)
+{
+	struct regmap *map = codec->tsc->regmap;
+	int ret;
+
+	ret = regmap_multi_reg_write(map, tsc2101_codec_init,
+				     ARRAY_SIZE(tsc2101_codec_init));
+	if (!ret)
+		ret = regmap_write(map, TSC2101_REG_DAC_PGA,
+				   codec->saved_dac_pga | TSC2101_DAC_MUTE);
+	if (!ret)
+		ret = regmap_write(map, TSC2101_REG_MIXER_PGA,
+				   codec->saved_mixer_pga);
+	if (!ret)
+		ret = tsc2101_write_mics(codec);
+
+	return ret;
+}
+
 static int tsc2101_component_resume(struct snd_soc_component *component)
 {
 	struct tsc2101_codec *codec = snd_soc_component_get_drvdata(component);
+	int ret;
 
+	mutex_lock(&codec->lock);
+	ret = tsc2101_restore(codec);
+	mutex_unlock(&codec->lock);
+
+	/* A headset may have been plugged or pulled while asleep */
 	schedule_work(&codec->detect_work);
 
-	return 0;
+	return ret;
 }
 
 static const struct snd_soc_component_driver tsc2101_component = {
