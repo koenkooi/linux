@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mrvl,pxa-ssp-dai.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Marvell PXA SSP CPU DAI
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description:
+  A synchronous serial port (SSP) of a Marvell/Intel PXA SoC used as a digital
+  audio interface. The port itself is a separate node without child nodes,
+  which this one refers to.
+
+allOf:
+  - $ref: dai-common.yaml#
+
+properties:
+  compatible:
+    const: mrvl,pxa-ssp-dai
+
+  port:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The SSP port to use.
+
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    items:
+      - const: extclk
+    description:
+      An external clock for the port. It is set to the MCLK rate of the audio
+      stream and drives the DAI.
+
+  dmas:
+    maxItems: 2
+
+  dma-names:
+    items:
+      - const: rx
+      - const: tx
+
+  "#sound-dai-cells":
+    const: 0
+
+required:
+  - compatible
+  - port
+  - dmas
+  - dma-names
+  - "#sound-dai-cells"
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    ssp-dai {
+        compatible = "mrvl,pxa-ssp-dai";
+        port = <&ssp1>;
+        #sound-dai-cells = <0>;
+        dmas = <&pdma 13 3>, <&pdma 14 3>;
+        dma-names = "rx", "tx";
+    };
