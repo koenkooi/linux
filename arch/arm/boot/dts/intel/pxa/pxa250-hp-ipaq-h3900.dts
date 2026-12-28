@@ -1123,9 +1123,9 @@
  * power-gpios and then pulses reset-gpios high and low. dac-clk selects
  * the word-select PLL, which locks to the I2S frame clock the PXA always
  * drives, so the DAC does not depend on GPIO32 (I2S_SYSCLK) reaching the
- * codec's SYSCLK pin. The ADC clock is left at its default. The PLL is
- * powered per stream by the codec driver, so recording and playing at
- * the same time is expected to silence playback.
+ * codec's SYSCLK pin. The ADC clock is left at its default. The codec
+ * driver powers the PLL with the DAC, so ending a recording leaves a
+ * running playback alone.
  */
 &pxai2c1 {
 	status = "okay";
