@@ -805,6 +805,9 @@ static int sa11x0_dma_device_terminate_all(struct dma_chan *chan)
 	spin_lock_irqsave(&c->vc.lock, flags);
 	vchan_get_all_descriptors(&c->vc, &head);
 
+	/* a paused transfer is gone, so the next one must not see its state */
+	c->status = DMA_IN_PROGRESS;
+
 	p = c->phy;
 	if (p) {
 		dev_dbg(d->slave.dev, "pchan %u: terminating\n", p->num);
