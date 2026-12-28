@@ -502,6 +502,14 @@
 		simple-audio-card,bitclock-master = <&sound_cpu>;
 		simple-audio-card,frame-master = <&sound_cpu>;
 		simple-audio-card,mclk-fs = <256>;
+		simple-audio-card,widgets =
+			"Microphone", "Internal Mic",
+			"Microphone", "Headset Mic";
+		simple-audio-card,routing =
+			"MICIN_HND", "Internal Mic",
+			"Internal Mic", "MICBIAS_HND",
+			"MICIN_HED", "Headset Mic",
+			"Headset Mic", "MICBIAS_HED";
 
 		sound_cpu: simple-audio-card,cpu {
 			sound-dai = <&i2s>;
