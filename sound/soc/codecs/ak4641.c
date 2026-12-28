@@ -16,6 +16,7 @@
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 #include <sound/core.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
@@ -44,6 +45,10 @@
 #define AK4641_EQHI		0x12
 #define AK4641_BTIF		0x13
 
+/* Power Management 1: microphone amplifier and input PGA */
+#define AK4641_PM1_PMMIC	BIT(1)
+/* ALC Mode Control 1: ALC on the input PGA */
+#define AK4641_ALC1_ON	BIT(5)
 /* DAC Control: the left attenuator controls both channels */
 #define AK4641_DAC_DATTC	BIT(4)
 
@@ -58,6 +63,7 @@ struct ak4641_priv {
 	struct gpio_desc *powerdown;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(ak4641_supply_names)];
 	unsigned int sysclk;
+	struct delayed_work pga_work;
 	int deemph;
 	int playback_fs;
 };
@@ -500,8 +506,61 @@ static int ak4641_set_bias_level(struct snd_soc_component *component,
 			 SNDRV_PCM_RATE_16000)
 #define AK4641_FORMATS	(SNDRV_PCM_FMTBIT_S16_LE)
 
+/*
+ * The input PGA goes back to 0 dB when the microphone block powers down, and
+ * takes a new gain only with the block powered and a system clock, which
+ * some I2S controllers start with the stream. So write the gain once the
+ * capture runs. The ALC takes over the PGA when it is on.
+ */
+static void ak4641_pga_work(struct work_struct *work)
+{
+	struct ak4641_priv *ak4641 = container_of(to_delayed_work(work),
+						struct ak4641_priv, pga_work);
+	unsigned int pm1, alc1;
+
+	if (regmap_read(ak4641->regmap, AK4641_PM1, &pm1) ||
+	    regmap_read(ak4641->regmap, AK4641_ALC1, &alc1))
+		return;
+
+	if (!(pm1 & AK4641_PM1_PMMIC) || (alc1 & AK4641_ALC1_ON))
+		return;
+
+	/* changes no bit, but writes the cached value even so */
+	regmap_write_bits(ak4641->regmap, AK4641_PGA, 0, 0);
+}
+
+static int ak4641_trigger(struct snd_pcm_substream *substream, int cmd,
+			  struct snd_soc_dai *dai)
+{
+	struct ak4641_priv *ak4641 = snd_soc_component_get_drvdata(dai->component);
+
+	if (substream->stream != SNDRV_PCM_STREAM_CAPTURE)
+		return 0;
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		schedule_delayed_work(&ak4641->pga_work, msecs_to_jiffies(10));
+		break;
+	}
+
+	return 0;
+}
+
+static void ak4641_shutdown(struct snd_pcm_substream *substream,
+			    struct snd_soc_dai *dai)
+{
+	struct ak4641_priv *ak4641 = snd_soc_component_get_drvdata(dai->component);
+
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+		cancel_delayed_work_sync(&ak4641->pga_work);
+}
+
 static const struct snd_soc_dai_ops ak4641_i2s_dai_ops = {
 	.hw_params    = ak4641_i2s_hw_params,
+	.trigger      = ak4641_trigger,
+	.shutdown     = ak4641_shutdown,
 	.set_fmt      = ak4641_i2s_set_dai_fmt,
 	.mute_stream  = ak4641_mute,
 	.set_sysclk   = ak4641_set_dai_sysclk,
@@ -573,8 +632,26 @@ static int ak4641_probe(struct snd_soc_component *component)
 	return ret < 0 ? ret : 0;
 }
 
+static int ak4641_suspend(struct snd_soc_component *component)
+{
+	struct ak4641_priv *ak4641 = snd_soc_component_get_drvdata(component);
+
+	cancel_delayed_work_sync(&ak4641->pga_work);
+
+	return 0;
+}
+
+static void ak4641_remove(struct snd_soc_component *component)
+{
+	struct ak4641_priv *ak4641 = snd_soc_component_get_drvdata(component);
+
+	cancel_delayed_work_sync(&ak4641->pga_work);
+}
+
 static const struct snd_soc_component_driver soc_component_dev_ak4641 = {
 	.probe			= ak4641_probe,
+	.remove			= ak4641_remove,
+	.suspend		= ak4641_suspend,
 	.controls		= ak4641_snd_controls,
 	.num_controls		= ARRAY_SIZE(ak4641_snd_controls),
 	.dapm_widgets		= ak4641_dapm_widgets,
@@ -635,6 +712,7 @@ static int ak4641_i2c_probe(struct i2c_client *i2c)
 
 	regcache_cache_only(ak4641->regmap, true);
 
+	INIT_DELAYED_WORK(&ak4641->pga_work, ak4641_pga_work);
 	i2c_set_clientdata(i2c, ak4641);
 
 	return devm_snd_soc_register_component(dev, &soc_component_dev_ak4641,
