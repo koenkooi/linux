@@ -44,6 +44,9 @@
 #define AK4641_EQHI		0x12
 #define AK4641_BTIF		0x13
 
+/* DAC Control: the left attenuator controls both channels */
+#define AK4641_DAC_DATTC	BIT(4)
+
 static const char * const ak4641_supply_names[] = {
 	"avdd",
 	"dvdd",
@@ -556,7 +559,22 @@ static struct snd_soc_dai_driver ak4641_dai[] = {
 },
 };
 
+/*
+ * After a reset the left attenuator controls both channels, and what is
+ * written to the right one has no effect.
+ */
+static int ak4641_probe(struct snd_soc_component *component)
+{
+	int ret;
+
+	ret = snd_soc_component_update_bits(component, AK4641_DAC,
+					    AK4641_DAC_DATTC, 0);
+
+	return ret < 0 ? ret : 0;
+}
+
 static const struct snd_soc_component_driver soc_component_dev_ak4641 = {
+	.probe			= ak4641_probe,
 	.controls		= ak4641_snd_controls,
 	.num_controls		= ARRAY_SIZE(ak4641_snd_controls),
 	.dapm_widgets		= ak4641_dapm_widgets,
