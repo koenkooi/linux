@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/hp,ipaq-hw6515-audio.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: HP iPAQ hw6515 audio
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description:
+  The audio subsystem of the HP iPAQ hw6510 and hw6515. An NXP UDA1380 codec is
+  wired to the SoC with one interface for each direction. Playback comes from
+  an SSP port, which gives a frame sync per 16-bit word that the board divides
+  by two into the codec's word select. Capture goes to the I2S controller,
+  which also makes the codec's system clock. The headset jack has a plug
+  detect line and one line for the headset's microphone and button. Each of the
+  two microphones has an enable line. They share one codec input, so only one
+  may be enabled at a time.
+
+allOf:
+  - $ref: sound-card-common.yaml#
+
+properties:
+  compatible:
+    const: hp,ipaq-hw6515-audio
+
+  aux-devs:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    description: The speaker and the headphone amplifier.
+    minItems: 1
+    maxItems: 2
+    items:
+      maxItems: 1
+
+  hp-det-gpios:
+    maxItems: 1
+    description: Plug detect of the headset jack, active with a plug inserted.
+
+  headset-button-gpios:
+    maxItems: 1
+    description:
+      Microphone and button line of the headset jack. With a plug inserted it
+      is inactive for a headset with a microphone, and active while the button
+      of that headset is pressed or for a plug without a microphone.
+
+  internal-mic-gpios:
+    maxItems: 1
+    description: Enable of the internal microphone.
+
+  headset-mic-gpios:
+    maxItems: 1
+    description: Enable of the headset microphone.
+
+  cpu:
+    type: object
+    additionalProperties: false
+    properties:
+      sound-dai:
+        items:
+          - description: SSP port DAI used for playback
+          - description: I2S controller used for capture
+    required:
+      - sound-dai
+
+  codec:
+    type: object
+    additionalProperties: false
+    properties:
+      sound-dai:
+        items:
+          - description: playback DAI of the codec
+          - description: capture DAI of the codec
+    required:
+      - sound-dai
+
+required:
+  - compatible
+  - audio-routing
+  - aux-devs
+  - hp-det-gpios
+  - headset-button-gpios
+  - internal-mic-gpios
+  - headset-mic-gpios
+  - cpu
+  - codec
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    sound {
+        compatible = "hp,ipaq-hw6515-audio";
+        model = "hw6515";
+        aux-devs = <&spk_amp>, <&hp_amp>;
+        audio-routing =
+            "Speaker Amp INL", "VOUTL",
+            "Speaker Amp INR", "VOUTR",
+            "Speaker", "Speaker Amp OUTL",
+            "Speaker", "Speaker Amp OUTR",
+            "HP Amp INL", "VOUTL",
+            "HP Amp INR", "VOUTR",
+            "Headphone Jack", "HP Amp OUTL",
+            "Headphone Jack", "HP Amp OUTR",
+            "VINM", "Internal Mic",
+            "VINM", "Headset Mic";
+        hp-det-gpios = <&asic3 25 GPIO_ACTIVE_LOW>;
+        headset-button-gpios = <&asic3 26 GPIO_ACTIVE_HIGH>;
+        internal-mic-gpios = <&asic3 2 GPIO_ACTIVE_HIGH>;
+        headset-mic-gpios = <&asic3 4 GPIO_ACTIVE_HIGH>;
+
+        cpu {
+            sound-dai = <&ssp1_dai>, <&i2s>;
+        };
+
+        codec {
+            sound-dai = <&uda1380 1>, <&uda1380 2>;
+        };
+    };
