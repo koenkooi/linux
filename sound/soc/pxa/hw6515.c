@@ -40,6 +40,12 @@
 /* -11 dB for the "Master Playback Volume" control, 0 dB is 252 */
 #define HW6515_MAX_VOLUME	208
 
+/*
+ * 0 dB for the "Analog Mixer Volume" control, which goes up to 16.5 dB. The
+ * stock driver's call volume runs from -15 dB to this.
+ */
+#define HW6515_MAX_CALL_VOLUME	33
+
 /* Time for the contacts of a plug to settle before the mic is sensed */
 #define HW6515_MIC_SENSE_MS	500
 
@@ -214,6 +220,11 @@ static int hw6515_playback_init(struct snd_soc_pcm_runtime *rtd)
 	 */
 	ret = snd_soc_limit_volume(card, "Master Playback Volume",
 				   HW6515_MAX_VOLUME);
+	if (ret < 0)
+		return ret;
+
+	ret = snd_soc_limit_volume(card, "Analog Mixer Volume",
+				   HW6515_MAX_CALL_VOLUME);
 	if (ret < 0)
 		return ret;
 
