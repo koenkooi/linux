@@ -45,6 +45,8 @@ struct uda1380_priv {
 	struct regulator *vdd;
 	bool vdd_enabled;
 	struct gpio_desc *reset;
+	/* filter registers to write once their block has a clock */
+	unsigned long cache_dirty;
 	u16 reg_cache[];
 };
 
@@ -62,8 +64,6 @@ static const u16 uda1380_reg[UDA1380_CACHEREGNUM] = {
 	0x0000, 0x0000, 0x0000, 0x0000,
 	0x0000, 0x8000, 0x0002, 0x0000,
 };
-
-static unsigned long uda1380_cache_dirty;
 
 /*
  * read uda1380 register cache
@@ -93,7 +93,7 @@ static inline void uda1380_write_reg_cache(struct snd_soc_component *component,
 	if (reg >= UDA1380_CACHEREGNUM)
 		return;
 	if ((reg >= 0x10) && (cache[reg] != value))
-		set_bit(reg - 0x10, &uda1380_cache_dirty);
+		set_bit(reg - 0x10, &uda1380->cache_dirty);
 	cache[reg] = value;
 }
 
@@ -173,7 +173,7 @@ static int uda1380_write(struct snd_soc_component *component, unsigned int reg,
 	}
 
 	if (reg >= 0x10)
-		clear_bit(reg - 0x10, &uda1380_cache_dirty);
+		clear_bit(reg - 0x10, &uda1380->cache_dirty);
 
 	return 0;
 }
@@ -234,7 +234,7 @@ static void uda1380_flush_work(struct work_struct *work)
 		usleep_range(2000, 2500);
 
 	/* a write clears the dirty bit unless it was skipped or failed */
-	for_each_set_bit(bit, &uda1380_cache_dirty, UDA1380_CACHEREGNUM - 0x10) {
+	for_each_set_bit(bit, &uda1380->cache_dirty, UDA1380_CACHEREGNUM - 0x10) {
 		reg = 0x10 + bit;
 		pr_debug("uda1380: flush reg %x val %x:\n", reg,
 				uda1380_read_reg_cache(uda1380_component, reg));
@@ -680,12 +680,13 @@ static bool uda1380_has_power_switch(struct uda1380_priv *uda1380)
 	return uda1380->power || uda1380->vdd;
 }
 
-static void uda1380_mark_dirty(int first, int last)
+static void uda1380_mark_dirty(struct uda1380_priv *uda1380,
+			       int first, int last)
 {
 	int reg;
 
 	for (reg = first; reg <= last; reg++)
-		set_bit(reg - 0x10, &uda1380_cache_dirty);
+		set_bit(reg - 0x10, &uda1380->cache_dirty);
 }
 
 static int uda1380_set_bias_level(struct snd_soc_component *component,
@@ -741,8 +742,8 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 		/* Mark mixer regs cache dirty to sync them with
 		 * codec regs on power on.
 		 */
-		uda1380_mark_dirty(UDA1380_MVOL, UDA1380_MIXER);
-		uda1380_mark_dirty(UDA1380_DEC, UDA1380_AGC);
+		uda1380_mark_dirty(uda1380, UDA1380_MVOL, UDA1380_MIXER);
+		uda1380_mark_dirty(uda1380, UDA1380_DEC, UDA1380_AGC);
 	}
 	return 0;
 }
