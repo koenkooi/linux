@@ -587,6 +587,8 @@
 		ti,vref-delay-usecs = /bits/ 16 <100>;
 		ti,x-plate-ohms = /bits/ 16 <419>;
 		ti,y-plate-ohms = /bits/ 16 <486>;
+		/* A flat ABS_PRESSURE makes libinput reject the device. */
+		touchscreen-max-pressure = <8000>;
 	};
 
 	/*
