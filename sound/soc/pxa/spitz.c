@@ -9,6 +9,7 @@
  *          Richard Purdie <richard@openedhand.com>
  */
 
+#include <linux/bits.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/timer.h>
@@ -240,6 +241,20 @@ static const struct snd_kcontrol_new wm8750_spitz_controls[] = {
 		spitz_set_spk),
 };
 
+/*
+ * The mono speaker sits between LOUT2 and ROUT2, which cancel out unless one
+ * of them is inverted.
+ */
+static int spitz_wm8750_init(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_component *codec = snd_soc_rtd_to_codec(rtd, 0)->component;
+	int ret;
+
+	ret = snd_soc_component_update_bits(codec, WM8750_ADCTL2, BIT(4), BIT(4));
+
+	return ret < 0 ? ret : 0;
+}
+
 /* spitz digital audio interface glue - connects codec <--> CPU */
 SND_SOC_DAILINK_DEFS(wm8750,
 	DAILINK_COMP_ARRAY(COMP_CPU("pxa2xx-i2s")),
@@ -251,6 +266,7 @@ static struct snd_soc_dai_link spitz_dai = {
 	.stream_name = "WM8750",
 	.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
 		   SND_SOC_DAIFMT_CBC_CFC,
+	.init = spitz_wm8750_init,
 	.ops = &spitz_ops,
 	SND_SOC_DAILINK_REG(wm8750),
 };
