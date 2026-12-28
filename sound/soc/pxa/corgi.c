@@ -137,10 +137,25 @@ static void corgi_ext_control(struct corgi_audio *priv)
 static int corgi_startup(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	int ret;
 
 	corgi_ext_control(snd_soc_card_get_drvdata(rtd->card));
 
-	return 0;
+	/*
+	 * The codec driver limits the rates to those of the system clock it
+	 * was last told. Forget the one of the previous stream.
+	 */
+	if (!snd_soc_dai_active(codec_dai)) {
+		ret = snd_soc_dai_set_sysclk(codec_dai, WM8731_SYSCLK_XTAL, 0,
+					     SND_SOC_CLOCK_IN);
+		if (ret < 0)
+			return ret;
+	}
+
+	return snd_pcm_hw_constraint_minmax(substream->runtime,
+					    SNDRV_PCM_HW_PARAM_RATE,
+					    8000, 48000);
 }
 
 /* A muted headphone output draws more current than an unmuted one. */
@@ -157,20 +172,23 @@ static int corgi_hw_params(struct snd_pcm_substream *substream,
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
-	unsigned int clk = 0;
+	unsigned int clk;
 	int ret;
 
+	/*
+	 * The I2S controller supplies 256 fs at every rate. The codec driver
+	 * only knows system clocks of 11 to 18 MHz; without one it sets the
+	 * codec to 256 fs, which is right for the other rates.
+	 */
 	switch (params_rate(params)) {
-	case 8000:
-	case 16000:
 	case 48000:
-	case 96000:
 		clk = 12288000;
 		break;
-	case 11025:
-	case 22050:
 	case 44100:
 		clk = 11289600;
+		break;
+	default:
+		clk = 0;
 		break;
 	}
 
