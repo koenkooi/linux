@@ -497,7 +497,7 @@
 	 */
 	sound {
 		compatible = "simple-audio-card";
-		simple-audio-card,name = "hx2755";
+		simple-audio-card,name = "hx27xx";
 		simple-audio-card,format = "i2s";
 		simple-audio-card,bitclock-master = <&sound_cpu>;
 		simple-audio-card,frame-master = <&sound_cpu>;
