@@ -383,7 +383,9 @@
 
 	/*
 	 * AMP_ON on the LoCoMo enables the speaker amplifier when low;
-	 * MUTE_L and MUTE_R mute the headphone outputs when low.
+	 * MUTE_L and MUTE_R mute the headphone outputs when low. GPIO4
+	 * senses a plug in the headphone jack, with the polarity of the
+	 * SL-6000's detect.
 	 */
 	sound {
 		compatible = "sharp,poodle-audio";
@@ -392,6 +394,7 @@
 		speaker-gpios = <&locomo 8 GPIO_ACTIVE_LOW>;
 		mute-gpios = <&locomo 10 GPIO_ACTIVE_LOW>,
 			     <&locomo 11 GPIO_ACTIVE_LOW>;
+		hp-det-gpios = <&gpio 4 GPIO_ACTIVE_LOW>;
 	};
 
 	gpio-keys {
@@ -403,15 +406,6 @@
 			linux,code = <KEY_POWER>;
 			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
 			wakeup-source;
-		};
-
-		/* Polarity as on the SL-6000 headphone detect. */
-		switch-headphone {
-			label = "Headphone";
-			linux,input-type = <EV_SW>;
-			linux,code = <SW_HEADPHONE_INSERT>;
-			gpios = <&gpio 4 GPIO_ACTIVE_LOW>;
-			debounce-interval = <300>;
 		};
 	};
 };
