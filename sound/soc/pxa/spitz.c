@@ -17,6 +17,7 @@
 #include <linux/gpio/consumer.h>
 #include <sound/core.h>
 #include <sound/pcm.h>
+#include <sound/pcm_params.h>
 #include <sound/soc.h>
 
 #include <asm/mach-types.h>
@@ -30,9 +31,6 @@
 #define SPITZ_HP_OFF    4
 #define SPITZ_SPK_ON    0
 #define SPITZ_SPK_OFF   1
-
- /* audio clock in Hz - rounded from 12.235MHz */
-#define SPITZ_AUDIO_CLOCK 12288000
 
 static int spitz_jack_func;
 static int spitz_spk_func;
@@ -110,7 +108,10 @@ static int spitz_startup(struct snd_pcm_substream *substream)
 	/* check the jack status at stream startup */
 	spitz_ext_control(dapm);
 
-	return 0;
+	/* at 96 kHz the I2S system clock is too fast for the codec */
+	return snd_pcm_hw_constraint_minmax(substream->runtime,
+					    SNDRV_PCM_HW_PARAM_RATE,
+					    8000, 48000);
 }
 
 static int spitz_hw_params(struct snd_pcm_substream *substream,
@@ -119,26 +120,12 @@ static int spitz_hw_params(struct snd_pcm_substream *substream,
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
-	unsigned int clk = 0;
-	int ret = 0;
+	int ret;
 
-	switch (params_rate(params)) {
-	case 8000:
-	case 16000:
-	case 48000:
-	case 96000:
-		clk = 12288000;
-		break;
-	case 11025:
-	case 22050:
-	case 44100:
-		clk = 11289600;
-		break;
-	}
-
-	/* set the codec system clock for DAC and ADC */
-	ret = snd_soc_dai_set_sysclk(codec_dai, WM8750_SYSCLK, clk,
-		SND_SOC_CLOCK_IN);
+	/* the I2S controller supplies 256 fs at every rate */
+	ret = snd_soc_dai_set_sysclk(codec_dai, WM8750_SYSCLK,
+				     256 * params_rate(params),
+				     SND_SOC_CLOCK_IN);
 	if (ret < 0)
 		return ret;
 
