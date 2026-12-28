@@ -179,7 +179,7 @@ struct device_node;
 #define SSACD_ACDS_32		(5)
 #define SSACD_SCDB		BIT(3)		/* SSPSYSCLK Divider Bypass */
 #define SSACD_SCDB_4X		(0)
-#define SSACD_SCDB_1X		(1)
+#define SSACD_SCDB_1X		SSACD_SCDB
 #define SSACD_ACPS(x)		((x) << 4)	/* Audio clock PLL select */
 #define SSACD_SCDX8		BIT(7)		/* SYSCLK division ratio select */
 

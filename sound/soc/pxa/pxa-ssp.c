@@ -582,12 +582,12 @@ static int pxa_ssp_hw_params(struct snd_pcm_substream *substream,
 			if (!m->rate)
 				return -EINVAL;
 
-			ret = pxa_ssp_set_pll(priv, bclk);
+			ret = pxa_ssp_set_pll(priv, m->pll);
 			if (ret < 0)
 				return ret;
 
 			ssacd = pxa_ssp_read_reg(ssp, SSACD);
-			ssacd &= ~(SSACD_ACDS(7) | SSACD_SCDB_1X);
+			ssacd &= ~(SSACD_ACDS(7) | SSACD_SCDB);
 			ssacd |= SSACD_ACDS(m->acds);
 			ssacd |= m->scdb;
 			pxa_ssp_write_reg(ssp, SSACD, ssacd);
