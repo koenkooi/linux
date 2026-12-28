@@ -498,8 +498,9 @@
 	/*
 	 * A0 powers the codec; WinCE raises it before it touches the codec and
 	 * drops it in sleep. It also raises it for the camera, which shares
-	 * the I2C bus and whose driver takes no supply yet. The camera probes
-	 * before the sound card holds this, hence the boot-on.
+	 * the I2C bus and whose driver takes no supply yet. Keep it on until
+	 * that driver can hold it, or it goes off under the camera whenever
+	 * the codec does not need it.
 	 */
 	reg_codec: regulator-codec {
 		compatible = "regulator-fixed";
@@ -508,6 +509,7 @@
 		enable-active-high;
 		startup-delay-us = <5000>;
 		regulator-boot-on;
+		regulator-always-on;
 	};
 
 	/*
