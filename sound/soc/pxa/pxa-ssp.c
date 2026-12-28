@@ -42,6 +42,8 @@ struct ssp_priv {
 	unsigned int sysclk;
 	unsigned int dai_fmt;
 	unsigned int configured_dai_fmt;
+	struct snd_dmaengine_dai_dma_data dma_tx;
+	struct snd_dmaengine_dai_dma_data dma_rx;
 #ifdef CONFIG_PM
 	uint32_t	cr0;
 	uint32_t	cr1;
@@ -61,22 +63,11 @@ static void dump_registers(struct ssp_device *ssp)
 		 pxa_ssp_read_reg(ssp, SSACD));
 }
 
-static void pxa_ssp_set_dma_params(struct ssp_device *ssp, int width4,
-			int out, struct snd_dmaengine_dai_dma_data *dma)
-{
-	dma->addr_width = width4 ? DMA_SLAVE_BUSWIDTH_4_BYTES :
-				   DMA_SLAVE_BUSWIDTH_2_BYTES;
-	dma->maxburst = 16;
-	dma->addr = ssp->phys_base + SSDR;
-}
-
 static int pxa_ssp_startup(struct snd_pcm_substream *substream,
 			   struct snd_soc_dai *cpu_dai)
 {
 	struct ssp_priv *priv = snd_soc_dai_get_drvdata(cpu_dai);
 	struct ssp_device *ssp = priv->ssp;
-	struct snd_dmaengine_dai_dma_data *dma;
-	int ret = 0;
 
 	if (!snd_soc_dai_active(cpu_dai)) {
 		clk_prepare_enable(ssp->clk);
@@ -85,15 +76,7 @@ static int pxa_ssp_startup(struct snd_pcm_substream *substream,
 
 	clk_prepare_enable(priv->extclk);
 
-	dma = kzalloc_obj(struct snd_dmaengine_dai_dma_data);
-	if (!dma)
-		return -ENOMEM;
-	dma->chan_name = substream->stream == SNDRV_PCM_STREAM_PLAYBACK ?
-		"tx" : "rx";
-
-	snd_soc_dai_set_dma_data(cpu_dai, substream, dma);
-
-	return ret;
+	return 0;
 }
 
 static void pxa_ssp_shutdown(struct snd_pcm_substream *substream,
@@ -108,9 +91,6 @@ static void pxa_ssp_shutdown(struct snd_pcm_substream *substream,
 	}
 
 	clk_disable_unprepare(priv->extclk);
-
-	kfree(snd_soc_dai_get_dma_data(cpu_dai, substream));
-	snd_soc_dai_set_dma_data(cpu_dai, substream, NULL);
 }
 
 #ifdef CONFIG_PM
@@ -549,9 +529,10 @@ static int pxa_ssp_hw_params(struct snd_pcm_substream *substream,
 	 * to force 16-bit frame width on the wire (for S16_LE), even
 	 * with two channels. Use 16-bit DMA transfers for this case.
 	 */
-	pxa_ssp_set_dma_params(ssp,
-		((chn == 2) && (ttsa != 1)) || (width == 32),
-		substream->stream == SNDRV_PCM_STREAM_PLAYBACK, dma_data);
+	if ((chn == 2 && ttsa != 1) || width == 32)
+		dma_data->addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES;
+	else
+		dma_data->addr_width = DMA_SLAVE_BUSWIDTH_2_BYTES;
 
 	/* we can only change the settings if the port is not in use */
 	if (pxa_ssp_read_reg(ssp, SSCR0) & SSCR0_SSE)
@@ -784,6 +765,19 @@ static int pxa_ssp_probe(struct snd_soc_dai *dai)
 
 	priv->dai_fmt = (unsigned int) -1;
 	snd_soc_dai_set_drvdata(dai, priv);
+
+	/*
+	 * The PCM code requests the DMA channel when the component is opened,
+	 * which is before the DAI's startup(). Only the bus width depends on
+	 * the stream, hw_params() fills it in.
+	 */
+	priv->dma_tx.chan_name = "tx";
+	priv->dma_tx.addr = priv->ssp->phys_base + SSDR;
+	priv->dma_tx.maxburst = 16;
+	priv->dma_rx.chan_name = "rx";
+	priv->dma_rx.addr = priv->ssp->phys_base + SSDR;
+	priv->dma_rx.maxburst = 16;
+	snd_soc_dai_init_dma_data(dai, &priv->dma_tx, &priv->dma_rx);
 
 	return 0;
 
