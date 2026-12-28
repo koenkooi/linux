@@ -66,8 +66,9 @@ struct sa11x0_ssp {
 	struct snd_dmaengine_dai_dma_data dma_playback;
 	struct snd_dmaengine_dai_dma_data dma_capture;
 
-	/* the transmit channel of the PCM component, and the zeros for it */
+	/* the channels of the PCM component, and the zeros to transmit */
 	struct dma_chan *tx;
+	struct dma_chan *rx;
 	struct device *zero_dev;
 	void *zero;
 	dma_addr_t zero_dma;
@@ -237,10 +238,9 @@ static int sa11x0_ssp_trigger(struct snd_pcm_substream *substream, int cmd,
 }
 
 /*
- * A playback stream that was suspended and is not resumed gets no stop
- * trigger, so its paused transfer is still on the channel when it is prepared
- * or freed. Take it off. The DMA driver only leaves the paused state with a
- * resume, which has nothing left to run by then.
+ * A stream that was suspended and is not resumed gets no stop trigger, so its
+ * paused transfer is still on the channel when it is prepared or freed. Take
+ * it off, or the next transfer would wait behind it for ever.
  */
 static void sa11x0_ssp_release_tx(struct sa11x0_ssp *priv)
 {
@@ -250,7 +250,6 @@ static void sa11x0_ssp_release_tx(struct sa11x0_ssp *priv)
 		return;
 
 	dmaengine_terminate_async(priv->tx);
-	dmaengine_resume(priv->tx);
 	priv->playing = false;
 	priv->paused = false;
 
@@ -258,10 +257,17 @@ static void sa11x0_ssp_release_tx(struct sa11x0_ssp *priv)
 		dev_err(priv->dev, "cannot clock the capture stream\n");
 }
 
+static void sa11x0_ssp_release(struct sa11x0_ssp *priv, int stream)
+{
+	if (stream == SNDRV_PCM_STREAM_PLAYBACK)
+		sa11x0_ssp_release_tx(priv);
+	else
+		dmaengine_terminate_async(priv->rx);
+}
+
 static int sa11x0_ssp_prepare(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
 {
-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
-		sa11x0_ssp_release_tx(dev_get_drvdata(dai->dev));
+	sa11x0_ssp_release(dev_get_drvdata(dai->dev), substream->stream);
 
 	return 0;
 }
@@ -282,8 +288,7 @@ static int sa11x0_ssp_hw_free(struct snd_pcm_substream *substream, struct snd_so
 {
 	struct sa11x0_ssp *priv = dev_get_drvdata(dai->dev);
 
-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
-		sa11x0_ssp_release_tx(priv);
+	sa11x0_ssp_release(priv, substream->stream);
 
 	priv->configured &= ~BIT(substream->stream);
 	if (!priv->configured)
@@ -531,8 +536,8 @@ static void sa11x0_ssp_free_zeros(void *data)
 	dma_free_coherent(priv->zero_dev, SSP_ZERO_BYTES, priv->zero, priv->zero_dma);
 }
 
-/* Borrow the transmit channel from the PCM component, which owns it. */
-static int sa11x0_ssp_init_zeros(struct sa11x0_ssp *priv)
+/* Borrow the channels from the PCM component, which owns them. */
+static int sa11x0_ssp_init_channels(struct sa11x0_ssp *priv)
 {
 	struct snd_soc_component *component;
 	struct dmaengine_pcm *pcm;
@@ -542,6 +547,7 @@ static int sa11x0_ssp_init_zeros(struct sa11x0_ssp *priv)
 		return -ENODEV;
 
 	pcm = snd_soc_component_to_priv(component);
+	priv->rx = pcm->chan[SNDRV_PCM_STREAM_CAPTURE];
 	priv->tx = pcm->chan[SNDRV_PCM_STREAM_PLAYBACK];
 	if (!priv->tx)
 		return 0;
@@ -603,7 +609,7 @@ static int sa11x0_ssp_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register PCM\n");
 
-	ret = sa11x0_ssp_init_zeros(priv);
+	ret = sa11x0_ssp_init_channels(priv);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to set up the idle transmitter\n");
 
