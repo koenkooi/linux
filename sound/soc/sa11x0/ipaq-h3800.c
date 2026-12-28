@@ -58,6 +58,7 @@
 #include <linux/workqueue.h>
 
 #include <sound/core.h>
+#include <sound/jack.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
@@ -83,6 +84,8 @@ struct ipaq_h3800_audio {
 	struct gpio_desc *aud_pwr;
 	struct gpio_desc *jack;
 	int jack_irq;
+	/* tells userspace; .jack is NULL while there is no card */
+	struct snd_soc_jack hp_jack;
 
 	/*
 	 * Output routing, for jack-detect debounce and for .trigger():
@@ -164,8 +167,9 @@ static unsigned long ipaq_h3800_tap_rate(unsigned int rate)
  * cleared) or speaker (both set). gpiod_get_value_cansleep() on "jack"
  * already returns the logical, polarity-corrected value (the devicetree
  * marks it GPIO_ACTIVE_LOW), so 1 here really means "jack present".
+ * Returns what it found.
  */
-static void ipaq_h3800_fix_jack(struct ipaq_h3800_audio *priv)
+static bool ipaq_h3800_fix_jack(struct ipaq_h3800_audio *priv)
 {
 	bool jack_in = gpiod_get_value_cansleep(priv->jack) > 0;
 	bool ear_on_n, spk_on;
@@ -186,6 +190,16 @@ static void ipaq_h3800_fix_jack(struct ipaq_h3800_audio *priv)
 
 	dev_dbg(priv->dev, "jack %s, muted=%d -> EAR_ON_N=%d SPK_ON=%d\n",
 		jack_in ? "in" : "out", priv->muted, ear_on_n, spk_on);
+
+	return jack_in;
+}
+
+static void ipaq_h3800_update_jack(struct ipaq_h3800_audio *priv)
+{
+	bool jack_in = ipaq_h3800_fix_jack(priv);
+
+	snd_soc_jack_report(&priv->hp_jack, jack_in ? SND_JACK_HEADPHONE : 0,
+			    SND_JACK_HEADPHONE);
 }
 
 static void ipaq_h3800_jack_work(struct work_struct *work)
@@ -193,7 +207,7 @@ static void ipaq_h3800_jack_work(struct work_struct *work)
 	struct ipaq_h3800_audio *priv =
 		container_of(work, struct ipaq_h3800_audio, jack_work.work);
 
-	ipaq_h3800_fix_jack(priv);
+	ipaq_h3800_update_jack(priv);
 }
 
 static irqreturn_t ipaq_h3800_jack_isr(int irq, void *data)
@@ -452,8 +466,41 @@ static int ipaq_h3800_resume_pre(struct snd_soc_card *card)
 	irq_set_irq_type(priv->jack_irq, IRQ_TYPE_EDGE_BOTH);
 
 	priv->muted = true;
-	ipaq_h3800_fix_jack(priv);
+	ipaq_h3800_update_jack(priv);
 
+	enable_irq(priv->jack_irq);
+
+	return 0;
+}
+
+/*
+ * The jack only reports. It has no DAPM pins, as the routing of the outputs
+ * is done by fix_jack(). The interrupt and the work item live longer than
+ * the card, so the first report goes through the work item, too, and the
+ * jack is taken away from it before the card goes.
+ */
+static int ipaq_h3800_late_probe(struct snd_soc_card *card)
+{
+	struct ipaq_h3800_audio *priv = snd_soc_card_get_drvdata(card);
+	int ret;
+
+	ret = snd_soc_card_jack_new(card, "Headphone Jack", SND_JACK_HEADPHONE,
+				    &priv->hp_jack);
+	if (ret)
+		return ret;
+
+	mod_delayed_work(system_wq, &priv->jack_work, 0);
+
+	return 0;
+}
+
+static int ipaq_h3800_remove(struct snd_soc_card *card)
+{
+	struct ipaq_h3800_audio *priv = snd_soc_card_get_drvdata(card);
+
+	disable_irq(priv->jack_irq);
+	cancel_delayed_work_sync(&priv->jack_work);
+	priv->hp_jack.jack = NULL;
 	enable_irq(priv->jack_irq);
 
 	return 0;
@@ -599,6 +646,8 @@ static int ipaq_h3800_audio_probe(struct platform_device *pdev)
 	ipaq_h3800_card.dev = dev;
 	ipaq_h3800_card.suspend_pre = ipaq_h3800_suspend_pre;
 	ipaq_h3800_card.resume_pre = ipaq_h3800_resume_pre;
+	ipaq_h3800_card.late_probe = ipaq_h3800_late_probe;
+	ipaq_h3800_card.remove = ipaq_h3800_remove;
 	snd_soc_card_set_drvdata(&ipaq_h3800_card, priv);
 
 	ret = devm_snd_soc_register_card(dev, &ipaq_h3800_card);
