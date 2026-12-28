@@ -72,9 +72,6 @@ struct uda1341 {
 
 	unsigned int sysclk;
 	unsigned int dai_fmt;
-
-	struct snd_pcm_substream *master_substream;
-	struct snd_pcm_substream *slave_substream;
 };
 
 /*
@@ -286,54 +283,12 @@ static const struct snd_soc_dapm_route uda1341_dapm_routes[] = {
 	{ "VOUTR", NULL, "DAC" },
 };
 
-static int uda1341_startup(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
-{
-	struct uda1341 *uda1341 = snd_soc_component_get_drvdata(dai->component);
-	struct snd_pcm_runtime *master_runtime;
-
-	/*
-	 * DAC and ADC share the one SYSCLK/L3 clock domain (the 32*fs
-	 * bit-clock invariant), so a stream
-	 * already running pins the rate and sample width for the other
-	 * direction.
-	 */
-	if (uda1341->master_substream) {
-		master_runtime = uda1341->master_substream->runtime;
-
-		snd_pcm_hw_constraint_single(substream->runtime,
-					     SNDRV_PCM_HW_PARAM_RATE,
-					     master_runtime->rate);
-		snd_pcm_hw_constraint_single(substream->runtime,
-					     SNDRV_PCM_HW_PARAM_SAMPLE_BITS,
-					     master_runtime->sample_bits);
-
-		uda1341->slave_substream = substream;
-	} else {
-		uda1341->master_substream = substream;
-	}
-
-	return 0;
-}
-
-static void uda1341_shutdown(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
-{
-	struct uda1341 *uda1341 = snd_soc_component_get_drvdata(dai->component);
-
-	if (uda1341->master_substream == substream)
-		uda1341->master_substream = uda1341->slave_substream;
-
-	uda1341->slave_substream = NULL;
-}
-
 static int uda1341_hw_params(struct snd_pcm_substream *substream,
 			     struct snd_pcm_hw_params *params,
 			     struct snd_soc_dai *dai)
 {
 	struct uda1341 *uda1341 = snd_soc_component_get_drvdata(dai->component);
 	unsigned int val = 0;
-
-	if (substream == uda1341->slave_substream)
-		return 0;
 
 	if (!uda1341->sysclk)
 		return -EINVAL;
@@ -456,8 +411,6 @@ static int uda1341_mute_stream(struct snd_soc_dai *dai, int mute, int direction)
 }
 
 static const struct snd_soc_dai_ops uda1341_dai_ops = {
-	.startup	 = uda1341_startup,
-	.shutdown	 = uda1341_shutdown,
 	.hw_params	 = uda1341_hw_params,
 	.mute_stream	 = uda1341_mute_stream,
 	.set_sysclk	 = uda1341_set_dai_sysclk,
@@ -469,8 +422,11 @@ static const struct snd_soc_dai_ops uda1341_dai_ops = {
 #define UDA1341_FORMATS (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S18_3LE | \
 			  SNDRV_PCM_FMTBIT_S20_3LE)
 
+/* The DAC and the ADC share the system clock, the bit clock and the format. */
 static struct snd_soc_dai_driver uda1341_dai = {
 	.name = "uda1341-hifi",
+	.symmetric_rate = 1,
+	.symmetric_sample_bits = 1,
 	.playback = {
 		.stream_name = "Playback",
 		.channels_min = 1,
