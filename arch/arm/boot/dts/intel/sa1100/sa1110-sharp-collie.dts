@@ -285,6 +285,23 @@
 	};
 
 	/*
+	 * The 5 V analog supply that powers the M62332. SCOOP PA17 and the
+	 * UCB1x00 line IO_4, both named AMP_ON, are diode-ORed to the
+	 * shutdown input of its regulator, so either one switches it on.
+	 * The boot loader may leave PA17 low, so raise it at boot.
+	 */
+	amp_power: regulator-amp {
+		compatible = "regulator-fixed";
+		regulator-name = "AMP_ON";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&scoop 6 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+		regulator-boot-on;
+	};
+
+	/*
 	 * The control port of the PCM1741, bit-banged on LoCoMo lines. The
 	 * vendor driver holds DAC_SLOAD high during a word, while the DAC
 	 * latches a word on the rising edge of ML, so the chip select is
@@ -678,12 +695,13 @@
 
 			/*
 			 * Channel 0 is the common electrode voltage of the LCD
-			 * (COMADJ). The chip supply has no software switch the
-			 * LCD power-up sequence uses, so vcc-supply is absent.
+			 * (COMADJ), channel 1 the analog volume of the audio
+			 * path.
 			 */
 			dac: dac@4e {
 				compatible = "renesas,m62332";
 				reg = <0x4e>;
+				vcc-supply = <&amp_power>;
 				#io-channel-cells = <1>;
 			};
 		};
