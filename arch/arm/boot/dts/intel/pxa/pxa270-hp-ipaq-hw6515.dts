@@ -1193,7 +1193,10 @@
 		touchscreen-min-y = <1>;
 		touchscreen-size-x = <4095>;
 		touchscreen-size-y = <4095>;
-		/* Without a limit ABS_PRESSURE has the range 0..0. */
+		/*
+		 * Without a limit ABS_PRESSURE has the range 0..0, and
+		 * libinput rejects a device with such an axis.
+		 */
 		touchscreen-max-pressure = <8000>;
 	};
 };
