@@ -249,7 +249,7 @@ static const struct snd_soc_dapm_route ak4535_audio_map[] = {
 	/* speaker */
 	{"SPP", NULL, "Speaker Enable"},
 	{"SPN", NULL, "Speaker Enable"},
-	/* "Speaker Enable" is a plain PGA, it has no "Switch" control */
+	/* "Speaker Enable" is an output driver, it has no "Switch" control */
 	{"Speaker Enable", NULL, "Spk Amp"},
 	{"Spk Amp", NULL, "MIN"},
 
@@ -373,8 +373,9 @@ static const u64 ak4535_selectable_formats =
 
 /*
  * The input PGA goes back to 0 dB when the microphone block powers down, and
- * takes a new gain only with the block powered and a system clock, which
- * some I2S controllers start with the stream. So write the gain once the
+ * takes a new gain only with the block powered. The related AK4641 also needs
+ * a system clock for that, which this codec is assumed to need, too. Some I2S
+ * controllers start the clock with the stream, so write the gain once the
  * capture runs. The ALC takes over the PGA when it is on.
  */
 static void ak4535_pga_work(struct work_struct *work)
