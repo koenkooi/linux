@@ -469,10 +469,12 @@ static irqreturn_t tsc2101_headset_irq(int irq, void *data)
 }
 
 /* 0 to 59.5 dB in 0.5 dB steps */
+static const DECLARE_TLV_DB_SCALE(tsc2101_dac_tlv, -6350, 50, 0);
 static const DECLARE_TLV_DB_SCALE(tsc2101_mic_tlv, 0, 50, 0);
 
 static const struct snd_kcontrol_new tsc2101_snd_controls[] = {
-	SOC_DOUBLE("DAC Playback Volume", TSC2101_REG_DAC_PGA, 8, 0, 0x7f, 1),
+	SOC_DOUBLE_TLV("DAC Playback Volume", TSC2101_REG_DAC_PGA, 8, 0, 0x7f, 1,
+		       tsc2101_dac_tlv),
 	/* the volumes only have an effect with the AGC off */
 	SOC_SINGLE_EXT_TLV("Internal Mic Capture Volume", TSC2101_MIC_HANDSET,
 			   0, TSC2101_MIC_GAIN_MAX, 0, tsc2101_get_mic_gain,
