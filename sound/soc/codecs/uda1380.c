@@ -649,7 +649,8 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 
 			uda1380_sync_cache(component);
 		}
-		uda1380_write(component, UDA1380_PM, 0x0);
+		/* all power bits off, but the output mux is in here too */
+		uda1380_write(component, UDA1380_PM, pm & R02_EN_AVC);
 		break;
 	case SND_SOC_BIAS_OFF:
 		if (!uda1380->power)
