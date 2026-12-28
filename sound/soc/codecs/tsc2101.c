@@ -29,9 +29,6 @@
 #define TSC2101_DAC_MUTE	0x8080
 #define TSC2101_DAC_STEP_DONE	GENMASK(3, 2)
 
-/* Audio Control 4: set while the codec is unused */
-#define TSC2101_CTRL4_OFF	BIT(8)
-
 /* Power Down: SPK1 driver, SPK2 driver and loudspeaker driver */
 #define TSC2101_PWR_OUTPUTS	(BIT(12) | BIT(11) | BIT(6))
 #define TSC2101_PWR_HEADSET	BIT(6)
@@ -77,6 +74,11 @@
  * slave, MIC AGC clip stepping; bits 8:6 and 2:0 are read-only
  */
 #define TSC2101_CTRL3_INIT	0x31cc
+/*
+ * Audio Control 4: no soft-stepping for the unused sidetone, cell phone and
+ * buzzer PGAs, 2 dB of AGC hysteresis, 2.5 V bias for the headset microphone
+ */
+#define TSC2101_CTRL4_INIT	0x3a80
 /* PLL disabled, Q = 2: Fsref = MCLK / 256 */
 #define TSC2101_PLL1_INIT	0x1004
 
@@ -97,8 +99,7 @@ struct tsc2101_codec {
  * named above are known to matter for playback, and the rest (keyclick,
  * PGA and AGC settings for the unused inputs) are kept as the vendor wrote
  * them rather than guessed. Unlike the vendor table, the DAC and VGND are
- * left powered down here for DAPM to switch, the effects filter is off, and
- * in Audio Control 4 the codec is left off for the bias level handler.
+ * left powered down here for DAPM to switch, and the effects filter is off.
  */
 static const struct reg_sequence tsc2101_codec_init[] = {
 	{ TSC2101_REG_AUDIO_CTRL1, TSC2101_CTRL1_INIT },
@@ -110,7 +111,7 @@ static const struct reg_sequence tsc2101_codec_init[] = {
 	{ TSC2101_REG_AUDIO_CTRL3, TSC2101_CTRL3_INIT },
 	{ TSC2101_REG_PLL1, TSC2101_PLL1_INIT },
 	{ TSC2101_REG_PLL2, 0x0000 },
-	{ TSC2101_REG_AUDIO_CTRL4, 0x3a80 | TSC2101_CTRL4_OFF },
+	{ TSC2101_REG_AUDIO_CTRL4, TSC2101_CTRL4_INIT },
 	{ TSC2101_REG_HANDSET_PGA, 0x8007 },
 	{ TSC2101_REG_BUZZER_PGA, 0xc5fe },
 	{ TSC2101_REG_AUDIO_CTRL5, TSC2101_CTRL5_HEADSET },
@@ -391,30 +392,6 @@ static struct snd_soc_dai_driver tsc2101_dai = {
 	.ops = &tsc2101_dai_ops,
 };
 
-static int tsc2101_set_bias_level(struct snd_soc_component *component,
-				  enum snd_soc_bias_level level)
-{
-	struct snd_soc_dapm_context *dapm =
-		snd_soc_component_to_dapm(component);
-	struct tsc2101_codec *codec = snd_soc_component_get_drvdata(component);
-	struct regmap *map = codec->tsc->regmap;
-
-	switch (level) {
-	case SND_SOC_BIAS_OFF:
-		return regmap_set_bits(map, TSC2101_REG_AUDIO_CTRL4,
-				       TSC2101_CTRL4_OFF);
-	case SND_SOC_BIAS_STANDBY:
-		if (snd_soc_dapm_get_bias_level(dapm) == SND_SOC_BIAS_OFF)
-			return regmap_clear_bits(map, TSC2101_REG_AUDIO_CTRL4,
-						 TSC2101_CTRL4_OFF);
-		break;
-	default:
-		break;
-	}
-
-	return 0;
-}
-
 static int tsc2101_set_jack(struct snd_soc_component *component,
 			    struct snd_soc_jack *jack, void *data)
 {
@@ -481,7 +458,6 @@ static const struct snd_soc_component_driver tsc2101_component = {
 	.remove = tsc2101_component_remove,
 	.suspend = tsc2101_component_suspend,
 	.resume = tsc2101_component_resume,
-	.set_bias_level = tsc2101_set_bias_level,
 	.set_jack = tsc2101_set_jack,
 	.controls = tsc2101_snd_controls,
 	.num_controls = ARRAY_SIZE(tsc2101_snd_controls),
