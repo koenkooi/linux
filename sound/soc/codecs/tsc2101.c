@@ -64,7 +64,7 @@
 #define TSC2101_MIC_AGC_TIME	0x0006
 #define TSC2101_MIC_AGC_ON	BIT(0)
 
-/* Audio Control 2: the microphone PGA has reached its setting */
+/* Audio Control 2: the microphone PGA has reached its setting, AGC off */
 #define TSC2101_MIC_STEP_DONE	BIT(0)
 
 /* Audio Control 6: SPK1 signal to the loudspeaker driver */
@@ -316,6 +316,9 @@ static int tsc2101_output_event(struct snd_soc_dapm_widget *w,
  * With the AGC on, a read of the PGA register returns the gain that it uses
  * at the time, so write the whole register from the settings.
  *
+ * A muted input has its AGC off, because TSC2101_MIC_STEP_DONE is the AGC's
+ * saturation flag while that is on.
+ *
  * Called with codec->lock held.
  */
 static int tsc2101_write_mic(struct tsc2101_codec *codec, int i)
@@ -327,7 +330,7 @@ static int tsc2101_write_mic(struct tsc2101_codec *codec, int i)
 	const struct tsc2101_mic *mic = &codec->mics[i];
 	unsigned int val = TSC2101_MIC_AGC_TIME;
 
-	if (mic->agc)
+	if (mic->agc && codec->capturing)
 		val |= TSC2101_MIC_AGC_ON;
 	else
 		val |= FIELD_PREP(TSC2101_MIC_GAIN, mic->gain);
