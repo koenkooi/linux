@@ -51,6 +51,7 @@ struct sa11x0_ssp {
 	struct clk *clk;
 	bool clk_on;
 	unsigned int sysclk;
+	u32 saved_sscr0;
 	struct snd_dmaengine_dai_dma_data dma_playback;
 };
 
@@ -61,6 +62,25 @@ static void sa11x0_ssp_clk_off(struct sa11x0_ssp *priv)
 
 	clk_disable_unprepare(priv->clk);
 	priv->clk_on = false;
+}
+
+/*
+ * SSCR0 must be 0 before any field is programmed, and SSE is its own
+ * separate write, last, never combined with the configuration store.
+ */
+static void sa11x0_ssp_enable(struct sa11x0_ssp *priv, u32 sscr0)
+{
+	writel_relaxed(0, priv->base + SSP_SSCR0);
+	writel_relaxed(sscr0 & ~SSCR0_SSE, priv->base + SSP_SSCR0);
+	writel_relaxed(SSCR1_ECS, priv->base + SSP_SSCR1);
+	writel_relaxed(sscr0 | SSCR0_SSE, priv->base + SSP_SSCR0);
+
+	/*
+	 * One write of a zero frame flips the word-select latch so that left
+	 * and right are not swapped. It must happen after SSE is set, not
+	 * before.
+	 */
+	writel_relaxed(0, priv->base + SSP_SSDR);
 }
 
 static void sa11x0_ssp_shutdown(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
@@ -181,23 +201,8 @@ static int sa11x0_ssp_hw_params(struct snd_pcm_substream *substream,
 		writel_relaxed((sscr0 & ~SSCR0_SCR_MASK) | div | SSCR0_SSE,
 			       priv->base + SSP_SSCR0);
 	} else {
-		/*
-		 * First configuration since open: SSCR0 must be 0 before any
-		 * field is programmed, and SSE is its own separate write, last,
-		 * never combined with the configuration store.
-		 */
-		writel_relaxed(0, priv->base + SSP_SSCR0);
-		writel_relaxed(SSCR0_DSS_16 | SSCR0_FRF_TI | div, priv->base + SSP_SSCR0);
-		writel_relaxed(SSCR1_ECS, priv->base + SSP_SSCR1);
-		writel_relaxed(SSCR0_DSS_16 | SSCR0_FRF_TI | div | SSCR0_SSE,
-			       priv->base + SSP_SSCR0);
-
-		/*
-		 * One write of a zero frame flips the word-select latch so that
-		 * left and right are not swapped. It must happen after SSE is
-		 * set, not before.
-		 */
-		writel_relaxed(0, priv->base + SSP_SSDR);
+		/* first configuration since open */
+		sa11x0_ssp_enable(priv, SSCR0_DSS_16 | SSCR0_FRF_TI | div);
 	}
 
 	return 0;
@@ -244,8 +249,33 @@ static struct snd_soc_dai_driver sa11x0_ssp_dai = {
 	.ops = &sa11x0_ssp_dai_ops,
 };
 
+static int sa11x0_ssp_suspend(struct snd_soc_component *component)
+{
+	struct sa11x0_ssp *priv = dev_get_drvdata(component->dev);
+
+	priv->saved_sscr0 = readl_relaxed(priv->base + SSP_SSCR0);
+
+	return 0;
+}
+
+/*
+ * The port loses its registers in sleep, and a stream that goes on after it
+ * does not go through hw_params() again.
+ */
+static int sa11x0_ssp_resume(struct snd_soc_component *component)
+{
+	struct sa11x0_ssp *priv = dev_get_drvdata(component->dev);
+
+	if (priv->saved_sscr0 & SSCR0_SSE)
+		sa11x0_ssp_enable(priv, priv->saved_sscr0);
+
+	return 0;
+}
+
 static const struct snd_soc_component_driver sa11x0_ssp_component = {
 	.name = "sa11x0-ssp",
+	.suspend = pm_sleep_ptr(sa11x0_ssp_suspend),
+	.resume = pm_sleep_ptr(sa11x0_ssp_resume),
 };
 
 static const struct snd_dmaengine_pcm_config sa11x0_ssp_pcm_config = {
