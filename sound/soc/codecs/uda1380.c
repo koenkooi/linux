@@ -481,6 +481,22 @@ static const struct snd_soc_dapm_route uda1380_wspll_route = {
 	"DAC", NULL, "WSPLL"
 };
 
+/*
+ * The format is set while the card is probed, when the codec may not have
+ * power yet. Powering it up writes the cached value.
+ */
+static int uda1380_write_iface(struct snd_soc_component *component, int iface)
+{
+	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
+
+	if (snd_soc_dapm_get_bias_level(dapm) == SND_SOC_BIAS_OFF) {
+		uda1380_write_reg_cache(component, UDA1380_IFACE, iface);
+		return 0;
+	}
+
+	return uda1380_write(component, UDA1380_IFACE, iface);
+}
+
 static int uda1380_set_dai_fmt_both(struct snd_soc_dai *codec_dai,
 		unsigned int fmt)
 {
@@ -536,9 +552,7 @@ static int uda1380_set_dai_fmt_playback(struct snd_soc_dai *codec_dai,
 	if ((fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) != SND_SOC_DAIFMT_CBC_CFC)
 		return -EINVAL;
 
-	uda1380_write(component, UDA1380_IFACE, iface);
-
-	return 0;
+	return uda1380_write_iface(component, iface);
 }
 
 static int uda1380_set_dai_fmt_capture(struct snd_soc_dai *codec_dai,
@@ -565,9 +579,7 @@ static int uda1380_set_dai_fmt_capture(struct snd_soc_dai *codec_dai,
 	if ((fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) == SND_SOC_DAIFMT_CBP_CFP)
 		iface |= R01_SIM;
 
-	uda1380_write(component, UDA1380_IFACE, iface);
-
-	return 0;
+	return uda1380_write_iface(component, iface);
 }
 
 static int uda1380_trigger(struct snd_pcm_substream *substream, int cmd,
