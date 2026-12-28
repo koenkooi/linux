@@ -17,7 +17,8 @@ description:
   which also makes the codec's system clock. The headset jack has a plug
   detect line and one line for the headset's microphone and button. Each of the
   two microphones has an enable line. They share one codec input, so only one
-  may be enabled at a time.
+  may be enabled at a time. In a phone call the modem's receive audio comes in
+  on the codec's line inputs, and the enabled microphone also feeds the modem.
 
 allOf:
   - $ref: sound-card-common.yaml#
@@ -52,6 +53,12 @@ properties:
   headset-mic-gpios:
     maxItems: 1
     description: Enable of the headset microphone.
+
+  bluetooth-gpios:
+    maxItems: 1
+    description:
+      Selects the Bluetooth module for the audio of a phone call, in place of
+      the codec and the microphones.
 
   cpu:
     type: object
@@ -106,11 +113,18 @@ examples:
             "Headphone Jack", "HP Amp OUTL",
             "Headphone Jack", "HP Amp OUTR",
             "VINM", "Internal Mic",
-            "VINM", "Headset Mic";
+            "VINM", "Headset Mic",
+            "VINL", "Modem Out",
+            "VINR", "Modem Out",
+            "Modem In", "Internal Mic",
+            "Modem In", "Headset Mic",
+            "Earpiece", "VOUTL",
+            "Earpiece", "VOUTR";
         hp-det-gpios = <&asic3 25 GPIO_ACTIVE_LOW>;
         headset-button-gpios = <&asic3 26 GPIO_ACTIVE_HIGH>;
         internal-mic-gpios = <&asic3 2 GPIO_ACTIVE_HIGH>;
         headset-mic-gpios = <&asic3 4 GPIO_ACTIVE_HIGH>;
+        bluetooth-gpios = <&asic3 54 GPIO_ACTIVE_HIGH>;
 
         cpu {
             sound-dai = <&ssp1_dai>, <&i2s>;
