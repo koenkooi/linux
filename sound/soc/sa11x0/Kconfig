@@ -20,7 +20,7 @@ config SND_SA11X0_SOC_SSP
 	  the SA-1110. It transfers audio samples to the codec by DMA, in the
 	  16-bit TI synchronous serial frame format. The SSP drives the bit
 	  clock and the frame, dividing the bit clock from a reference clock
-	  on GPIO19. Only playback is supported.
+	  on GPIO19.
 
 config SND_SA11X0_SOC_IPAQ_H3800
 	tristate "SoC Audio support for HP iPAQ h3800 (UDA1341TS)"

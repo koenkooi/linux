@@ -39,9 +39,6 @@
  * DSP_A vs DSP_B: the fixed TI hardware frame maps onto either value of
  * ASoC's generic enum, and DSP_A is an untested pick.
  *
- * Capture is not wired: sa11x0_ssp_dai has no capture stream, so this card
- * is playback-only.
- *
  * Copyright (C) 2026 Koen Kooi
  */
 
