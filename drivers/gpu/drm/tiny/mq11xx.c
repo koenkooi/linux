@@ -3767,8 +3767,8 @@ static void mq11xx_crtc_helper_atomic_disable(struct drm_crtc *crtc,
 	drm_crtc_vblank_off(crtc);
 
 	/*
-	 * The commit tail skips atomic_flush on an inactive CRTC, so an
-	 * event on the commit that turns it off is completed here.
+	 * The commit tail arms events on active CRTCs only, so an event on
+	 * the commit that turns it off is completed here.
 	 */
 	if (crtc_state->event && !crtc_state->active) {
 		spin_lock_irq(&crtc->dev->event_lock);
@@ -3798,7 +3798,6 @@ static const struct drm_crtc_helper_funcs mq11xx_crtc_helper_funcs = {
 	.mode_valid = mq11xx_crtc_helper_mode_valid,
 	.atomic_check = mq11xx_crtc_helper_atomic_check,
 	.atomic_begin = mq11xx_crtc_helper_atomic_begin,
-	.atomic_flush = drm_crtc_vblank_atomic_flush,
 	.atomic_enable = mq11xx_crtc_helper_atomic_enable,
 	.atomic_disable = mq11xx_crtc_helper_atomic_disable,
 };
@@ -3959,13 +3958,55 @@ static const struct drm_mode_config_funcs mq11xx_mode_config_funcs = {
 /*
  * The chip is unpowered while the CRTC is off, so plane updates must be
  * skipped then and, on unblank, must follow the CRTC enable that powers
- * and reprograms the chip. The _rpm commit tail gives exactly that order
- * (disables, enables, then planes on active CRTCs only); the unblank's
- * modeset marks the whole plane damaged, so the copy restores the full
- * picture into the freshly cleared video memory.
+ * and reprograms the chip. This is the order of
+ * drm_atomic_helper_commit_tail_rpm() (disables, enables, then planes on
+ * active CRTCs only); the unblank's modeset marks the whole plane damaged,
+ * so the copy restores the full picture into the freshly cleared video
+ * memory.
+ *
+ * The one difference from that helper is where the page-flip event is
+ * armed. User space commits again as soon as the event reaches it, and
+ * that commit fails with -EBUSY while the previous commit on the plane has
+ * not signalled hw_done. Armed from the CRTC's atomic_flush, the event
+ * goes out at the first vblank after the flush, and the tasks it wakes can
+ * displace the commit worker before it has run end_fb_access and reached
+ * hw_done. Arming it here, after drm_atomic_helper_commit_planes() has
+ * returned, leaves only steps that neither sleep nor take long between the
+ * arm and hw_done. An inactive CRTC is skipped as in the flush loop of
+ * commit_planes; its event, if any, was sent by the CRTC disable hook.
  */
+static void mq11xx_atomic_commit_tail(struct drm_atomic_commit *state)
+{
+	struct drm_device *dev = state->dev;
+	struct drm_crtc_state *new_crtc_state;
+	struct drm_crtc *crtc;
+	int i;
+
+	drm_atomic_helper_commit_modeset_disables(dev, state);
+
+	drm_atomic_helper_commit_modeset_enables(dev, state);
+
+	drm_atomic_helper_commit_planes(dev, state,
+					DRM_PLANE_COMMIT_ACTIVE_ONLY);
+
+	for_each_new_crtc_in_state(state, crtc, new_crtc_state, i) {
+		if (!new_crtc_state->active)
+			continue;
+
+		drm_crtc_vblank_atomic_flush(crtc, state);
+	}
+
+	drm_atomic_helper_fake_vblank(state);
+
+	drm_atomic_helper_commit_hw_done(state);
+
+	drm_atomic_helper_wait_for_vblanks(dev, state);
+
+	drm_atomic_helper_cleanup_planes(dev, state);
+}
+
 static const struct drm_mode_config_helper_funcs mq11xx_mode_config_helper_funcs = {
-	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
+	.atomic_commit_tail = mq11xx_atomic_commit_tail,
 };
 
 static int mq11xx_mode_config_init(struct mq11xx_device *mq)
