@@ -37,6 +37,8 @@ struct uda1380_priv {
 	struct snd_soc_component *component;
 	unsigned int dac_clk;
 	struct work_struct work;
+	bool playing;
+	bool capturing;
 	struct i2c_client *i2c;
 	struct gpio_desc *power;
 	struct gpio_desc *reset;
@@ -93,6 +95,27 @@ static inline void uda1380_write_reg_cache(struct snd_soc_component *component,
 }
 
 /*
+ * The interpolator and decimator registers can only be written while the
+ * block they belong to has a clock. With the DAC on the word select PLL the
+ * interpolator is only clocked by a running playback stream, and the
+ * decimator is only switched on for capture. The control registers below
+ * them need no clock.
+ */
+static bool uda1380_reg_clocked(struct snd_soc_component *component,
+	unsigned int reg)
+{
+	struct uda1380_priv *uda1380 = snd_soc_component_get_drvdata(component);
+
+	if (reg < UDA1380_MVOL)
+		return true;
+	if (uda1380->dac_clk != UDA1380_DAC_CLK_WSPLL)
+		return snd_soc_component_active(component);
+	if (reg < UDA1380_DEC)
+		return uda1380->playing;
+	return uda1380->capturing;
+}
+
+/*
  * write to the UDA1380 register space
  */
 static int uda1380_write(struct snd_soc_component *component, unsigned int reg,
@@ -114,10 +137,8 @@ static int uda1380_write(struct snd_soc_component *component, unsigned int reg,
 
 	uda1380_write_reg_cache(component, reg, value);
 
-	/* the interpolator & decimator regs must only be written when the
-	 * codec DAI is active.
-	 */
-	if (!snd_soc_component_active(component) && (reg >= UDA1380_MVOL))
+	/* leave it dirty for the flush at the next stream start */
+	if (!uda1380_reg_clocked(component, reg))
 		return 0;
 	pr_debug("uda1380: hw write %x val %x\n", reg, value);
 
@@ -202,15 +223,21 @@ static void uda1380_flush_work(struct work_struct *work)
 	struct snd_soc_component *uda1380_component = uda1380->component;
 	int bit, reg;
 
+	/*
+	 * The PLL gets its word select only once the stream has started, so
+	 * let it lock first.
+	 */
+	if (uda1380->dac_clk == UDA1380_DAC_CLK_WSPLL && uda1380->playing)
+		usleep_range(2000, 2500);
+
+	/* a write clears the dirty bit unless it was skipped or failed */
 	for_each_set_bit(bit, &uda1380_cache_dirty, UDA1380_CACHEREGNUM - 0x10) {
 		reg = 0x10 + bit;
 		pr_debug("uda1380: flush reg %x val %x:\n", reg,
 				uda1380_read_reg_cache(uda1380_component, reg));
 		uda1380_write(uda1380_component, reg,
 				uda1380_read_reg_cache(uda1380_component, reg));
-		clear_bit(bit, &uda1380_cache_dirty);
 	}
-
 }
 
 /* declarations of ALSA reg_elem_REAL controls */
@@ -549,27 +576,34 @@ static int uda1380_trigger(struct snd_pcm_substream *substream, int cmd,
 	struct snd_soc_component *component = dai->component;
 	struct uda1380_priv *uda1380 = snd_soc_component_get_drvdata(component);
 	int mixer = uda1380_read_reg_cache(component, UDA1380_MIXER);
-
-	/* only a flush of the pending writes for capture, not the DAC mute */
-	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
-		schedule_work(&uda1380->work);
-		return 0;
-	}
+	bool running;
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
-		uda1380_write_reg_cache(component, UDA1380_MIXER,
-					mixer & ~R14_SILENCE);
-		schedule_work(&uda1380->work);
+		running = true;
 		break;
 	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
-		uda1380_write_reg_cache(component, UDA1380_MIXER,
-					mixer | R14_SILENCE);
-		schedule_work(&uda1380->work);
+		running = false;
 		break;
+	default:
+		return 0;
 	}
+
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		uda1380->playing = running;
+		uda1380_write_reg_cache(component, UDA1380_MIXER,
+					running ? mixer & ~R14_SILENCE :
+						  mixer | R14_SILENCE);
+	} else {
+		uda1380->capturing = running;
+	}
+
+	schedule_work(&uda1380->work);
+
 	return 0;
 }
 
@@ -625,13 +659,20 @@ static void uda1380_pcm_shutdown(struct snd_pcm_substream *substream,
 	uda1380_write(component, UDA1380_CLK, clk);
 }
 
+static void uda1380_mark_dirty(int first, int last)
+{
+	int reg;
+
+	for (reg = first; reg <= last; reg++)
+		set_bit(reg - 0x10, &uda1380_cache_dirty);
+}
+
 static int uda1380_set_bias_level(struct snd_soc_component *component,
 	enum snd_soc_bias_level level)
 {
 	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
 	struct uda1380_priv *uda1380 = snd_soc_component_get_drvdata(component);
 	int pm = uda1380_read_reg_cache(component, UDA1380_PM);
-	int reg;
 
 	switch (level) {
 	case SND_SOC_BIAS_ON:
@@ -653,6 +694,8 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 		uda1380_write(component, UDA1380_PM, pm & R02_EN_AVC);
 		break;
 	case SND_SOC_BIAS_OFF:
+		cancel_work_sync(&uda1380->work);
+
 		if (!uda1380->power)
 			break;
 
@@ -661,8 +704,8 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 		/* Mark mixer regs cache dirty to sync them with
 		 * codec regs on power on.
 		 */
-		for (reg = UDA1380_MVOL; reg < UDA1380_CACHEREGNUM; reg++)
-			set_bit(reg - 0x10, &uda1380_cache_dirty);
+		uda1380_mark_dirty(UDA1380_MVOL, UDA1380_MIXER);
+		uda1380_mark_dirty(UDA1380_DEC, UDA1380_AGC);
 	}
 	return 0;
 }
@@ -777,8 +820,16 @@ static int uda1380_probe(struct snd_soc_component *component)
 	return 0;
 }
 
+static void uda1380_remove(struct snd_soc_component *component)
+{
+	struct uda1380_priv *uda1380 = snd_soc_component_get_drvdata(component);
+
+	cancel_work_sync(&uda1380->work);
+}
+
 static const struct snd_soc_component_driver soc_component_dev_uda1380 = {
 	.probe			= uda1380_probe,
+	.remove			= uda1380_remove,
 	.read			= uda1380_read_reg_cache,
 	.write			= uda1380_write,
 	.set_bias_level		= uda1380_set_bias_level,
