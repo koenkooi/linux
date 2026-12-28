@@ -448,14 +448,6 @@
 			linux,code = <KEY_102ND>;
 			wakeup-source;
 		};
-
-		switch-headphone {
-			label = "HeadPhone insert";
-			gpios = <&gpio 20 GPIO_ACTIVE_LOW>;
-			linux,input-type = <EV_SW>;
-			linux,code = <SW_HEADPHONE_INSERT>;
-			debounce-interval = <300>;
-		};
 	};
 
 	leds {
@@ -668,22 +660,25 @@
 	 * microphone stream of the controller have no DMA request lines in
 	 * the controller node, so only the HiFi link is described. The
 	 * headset shares the jack: its microphone is on LINEINR and its
-	 * earpiece on HPOUTR.
+	 * earpiece on HPOUTR. GPIO20 reads low with a plug in the jack.
 	 */
 	sound {
 		compatible = "simple-audio-card";
 		simple-audio-card,name = "Tosa";
 		simple-audio-card,format = "ac97";
+		simple-audio-card,hp-det-gpios = <&gpio 20 GPIO_ACTIVE_LOW>;
+		/* "Headphones" is the pin the card's jack detect drives. */
 		simple-audio-card,widgets =
-			"Headphone", "Headphone Jack",
+			"Headphone", "Headphones",
 			"Headphone", "Headset Jack",
 			"Microphone", "Mic (Internal)",
+			"Microphone", "Headset Mic",
 			"Speaker", "Speaker";
 		simple-audio-card,routing =
 			"HP Amp INL", "HPOUTL",
 			"HP Amp INR", "HPOUTR",
-			"Headphone Jack", "HP Amp OUTL",
-			"Headphone Jack", "HP Amp OUTR",
+			"Headphones", "HP Amp OUTL",
+			"Headphones", "HP Amp OUTR",
 			"Speaker", "LOUT2",
 			"Speaker", "ROUT2",
 			"MIC1", "Mic Bias",
@@ -691,10 +686,11 @@
 			"Mic Bias", "Mic (Internal)",
 			"Headset Jack", "HPOUTR",
 			"LINEINR", "Mic Bias",
-			"Mic Bias", "Headset Jack";
-		simple-audio-card,pin-switches = "Headphone Jack",
+			"Mic Bias", "Headset Mic";
+		simple-audio-card,pin-switches = "Headphones",
 						 "Headset Jack",
-						 "Mic (Internal)", "Speaker";
+						 "Mic (Internal)",
+						 "Headset Mic", "Speaker";
 		simple-audio-card,aux-devs = <&hp_amp>;
 
 		simple-audio-card,cpu {
