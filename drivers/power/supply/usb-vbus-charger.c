@@ -4,15 +4,18 @@
  *
  * Reports a USB power supply that is online while the PHY reports VBUS,
  * and optionally drives a GPIO that switches VBUS into the charger input
- * while VBUS is present and a priority charger (mains) is offline, and
+ * while VBUS is present and a priority charger (mains) is offline (polled
+ * while VBUS is present), and
  * GPIOs that select the charge current taken from VBUS according to the
  * configuration the host accepted.
  */
 
 #include <linux/bitops.h>
 #include <linux/device.h>
+#include <linux/devm-helpers.h>
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
+#include <linux/jiffies.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -23,6 +26,9 @@
 #include <linux/property.h>
 #include <linux/usb/phy.h>
 #include <linux/workqueue.h>
+
+/* A priority charger without an interrupt never reports a change. */
+#define USB_VBUS_CHARGER_POLL_MS	2000
 
 struct usb_vbus_charger_current {
 	u32 limit_ua;
@@ -45,7 +51,7 @@ struct usb_vbus_charger {
 
 	struct notifier_block usb_nb;
 	struct notifier_block psy_nb;
-	struct work_struct work;
+	struct delayed_work work;
 	unsigned long vbus_lost;
 	unsigned int granted_ma;
 
@@ -58,6 +64,12 @@ struct usb_vbus_charger {
 	unsigned int current_index;
 	unsigned int auto_index;
 };
+
+/* Freezable, so that no update runs while the system is suspending. */
+static void usb_vbus_charger_schedule(struct usb_vbus_charger *chg)
+{
+	mod_delayed_work(system_freezable_power_efficient_wq, &chg->work, 0);
+}
 
 /* Called with chg->lock held, or in probe and removal, where nothing races. */
 static void usb_vbus_charger_set_current(struct usb_vbus_charger *chg,
@@ -179,12 +191,19 @@ static void usb_vbus_charger_update(struct usb_vbus_charger *chg)
 
 	if (changed)
 		power_supply_changed(chg->psy);
+
+	/* The priority charger only matters while there is VBUS. */
+	if (chg->priority && online)
+		queue_delayed_work(system_freezable_power_efficient_wq,
+				   &chg->work,
+				   msecs_to_jiffies(USB_VBUS_CHARGER_POLL_MS));
 }
 
 static void usb_vbus_charger_work(struct work_struct *work)
 {
 	struct usb_vbus_charger *chg =
-		container_of(work, struct usb_vbus_charger, work);
+		container_of(to_delayed_work(work), struct usb_vbus_charger,
+			     work);
 
 	usb_vbus_charger_update(chg);
 }
@@ -207,7 +226,7 @@ static int usb_vbus_charger_usb_event(struct notifier_block *nb,
 		WRITE_ONCE(chg->granted_ma, 0);
 	if (event == USB_EVENT_NONE)
 		set_bit(0, &chg->vbus_lost);
-	schedule_work(&chg->work);
+	usb_vbus_charger_schedule(chg);
 
 	return NOTIFY_OK;
 }
@@ -219,7 +238,7 @@ static int usb_vbus_charger_psy_event(struct notifier_block *nb,
 		container_of(nb, struct usb_vbus_charger, psy_nb);
 
 	if (event == PSY_EVENT_PROP_CHANGED && data == chg->priority)
-		schedule_work(&chg->work);
+		usb_vbus_charger_schedule(chg);
 
 	return NOTIFY_OK;
 }
@@ -376,7 +395,7 @@ static void usb_vbus_charger_unregister_usb(void *data)
 	struct usb_vbus_charger *chg = data;
 
 	usb_unregister_notifier(chg->phy, &chg->usb_nb);
-	cancel_work_sync(&chg->work);
+	cancel_delayed_work_sync(&chg->work);
 }
 
 static void usb_vbus_charger_unregister_psy(void *data)
@@ -384,7 +403,7 @@ static void usb_vbus_charger_unregister_psy(void *data)
 	struct usb_vbus_charger *chg = data;
 
 	power_supply_unreg_notifier(&chg->psy_nb);
-	cancel_work_sync(&chg->work);
+	cancel_delayed_work_sync(&chg->work);
 }
 
 /* Runs after both notifiers are gone and the work is cancelled. */
@@ -411,7 +430,6 @@ static int usb_vbus_charger_probe(struct platform_device *pdev)
 	ret = devm_mutex_init(dev, &chg->lock);
 	if (ret)
 		return ret;
-	INIT_WORK(&chg->work, usb_vbus_charger_work);
 	platform_set_drvdata(pdev, chg);
 
 	chg->enable = devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_LOW);
@@ -435,6 +453,15 @@ static int usb_vbus_charger_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 	}
+
+	/*
+	 * Cancelled again after the supply is gone: a sysfs write can queue
+	 * it after the notifiers have been removed.
+	 */
+	ret = devm_delayed_work_autocancel(dev, &chg->work,
+					   usb_vbus_charger_work);
+	if (ret)
+		return ret;
 
 	if (device_property_present(dev, "usb-phy"))
 		chg->phy = devm_usb_get_phy_by_phandle(dev, "usb-phy", 0);
@@ -528,7 +555,7 @@ static int usb_vbus_charger_suspend_late(struct device *dev)
 {
 	struct usb_vbus_charger *chg = dev_get_drvdata(dev);
 
-	flush_work(&chg->work);
+	flush_delayed_work(&chg->work);
 
 	return 0;
 }
