@@ -52,6 +52,10 @@ struct ssp_priv {
 	uint32_t	cr1;
 	uint32_t	to;
 	uint32_t	psp;
+	uint32_t	tsa;
+	uint32_t	rsa;
+	uint32_t	acd;
+	uint32_t	acdd;
 #endif
 };
 
@@ -110,6 +114,13 @@ static int pxa_ssp_suspend(struct snd_soc_component *component)
 	priv->cr1 = __raw_readl(ssp->mmio_base + SSCR1);
 	priv->to  = __raw_readl(ssp->mmio_base + SSTO);
 	priv->psp = __raw_readl(ssp->mmio_base + SSPSP);
+	if (ssp->type >= PXA27x_SSP) {
+		priv->tsa = __raw_readl(ssp->mmio_base + SSTSA);
+		priv->rsa = __raw_readl(ssp->mmio_base + SSRSA);
+		priv->acd = __raw_readl(ssp->mmio_base + SSACD);
+	}
+	if (ssp->type == PXA3xx_SSP)
+		priv->acdd = __raw_readl(ssp->mmio_base + SSACDD);
 
 	pxa_ssp_disable(ssp);
 	clk_disable_unprepare(ssp->clk);
@@ -125,6 +136,13 @@ static int pxa_ssp_resume(struct snd_soc_component *component)
 	clk_prepare_enable(ssp->clk);
 
 	__raw_writel(sssr, ssp->mmio_base + SSSR);
+	if (ssp->type == PXA3xx_SSP)
+		__raw_writel(priv->acdd, ssp->mmio_base + SSACDD);
+	if (ssp->type >= PXA27x_SSP) {
+		__raw_writel(priv->acd, ssp->mmio_base + SSACD);
+		__raw_writel(priv->tsa, ssp->mmio_base + SSTSA);
+		__raw_writel(priv->rsa, ssp->mmio_base + SSRSA);
+	}
 	__raw_writel(priv->cr0 & ~SSCR0_SSE, ssp->mmio_base + SSCR0);
 	__raw_writel(priv->cr1, ssp->mmio_base + SSCR1);
 	__raw_writel(priv->to,  ssp->mmio_base + SSTO);
