@@ -423,14 +423,9 @@ static int pxa_ssp_configure_dai_fmt(struct ssp_priv *priv, int stream)
 	struct ssp_device *ssp = priv->ssp;
 	u32 sscr0, sscr1, sspsp, scfr;
 
-	/*
-	 * Reset port settings. pxa_ssp_configure_clock() has set the clock
-	 * source, but on PXA2xx with the port's clock off. Set it again in
-	 * case that write did not arrive.
-	 */
+	/* reset port settings, the clock source has set or cleared SSCR0_MOD */
 	sscr0 = pxa_ssp_read_reg(ssp, SSCR0) &
 		~(SSCR0_PSP | SSCR0_FRDC);
-	sscr0 |= priv->sscr0_clk;
 	sscr1 = pxa_ssp_read_reg(ssp, SSCR1) &
 		~(SSCR1_SCLKDIR | SSCR1_SFRMDIR | SSCR1_SCFR |
 		  SSCR1_RWOT | SSCR1_TRAIL | SSCR1_TFT | SSCR1_RFT);
