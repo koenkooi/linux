@@ -353,9 +353,8 @@
 	 * as a wake source. Its keyboard driver reads a high level as
 	 * pressed; that is not yet confirmed on a unit.
 	 *
-	 * B10 is the button of a wired headset, high when pressed. WinCE
-	 * only listens to it with a headset plugged in (B9 low). Its level
-	 * without one is not known, so it has no key here.
+	 * B10 is the button of a wired headset. It only means something with
+	 * a headset plugged in, so the sound card has it.
 	 */
 	gpio-keys {
 		compatible = "gpio-keys";
@@ -487,8 +486,7 @@
 	 * WinCE holds D1 high while the camera is open, likely the camera
 	 * module's supply or enable (UNVERIFIED). The sensor driver takes no
 	 * supply yet, so nothing consumes it and it stays off. WinCE also
-	 * sets A0 when powering the camera; that line belongs to the audio
-	 * path switches.
+	 * sets A0 when powering the camera, see reg_codec.
 	 */
 	reg_camera: regulator-camera {
 		compatible = "regulator-fixed";
@@ -498,27 +496,82 @@
 	};
 
 	/*
-	 * I2S between the PXA and the UDA1380, the PXA driving BITCLK and
-	 * SYNC. Disabled: WinCE uses I2S for capture and normally plays
-	 * through SSP1 (GPIO23-25), which this card does not describe. It
-	 * never muxes GPIO30 to I2S_SDATA_OUT; that line is the GPS TCXO
-	 * enable. The audio paths are switched with A0-A4, A6 and D6, whose
-	 * roles are not decoded.
+	 * A0 powers the codec; WinCE raises it before it touches the codec and
+	 * drops it in sleep. It also raises it for the camera, which shares
+	 * the I2C bus and whose driver takes no supply yet. The camera probes
+	 * before the sound card holds this, hence the boot-on.
+	 */
+	reg_codec: regulator-codec {
+		compatible = "regulator-fixed";
+		regulator-name = "codec-power";
+		gpio = <&asic3 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+		regulator-boot-on;
+	};
+
+	/*
+	 * The amplifiers on the codec's line outputs, A6 for the speaker and
+	 * A3 for the headphones. WinCE never powers the codec's own headphone
+	 * driver.
+	 */
+	spk_amp: audio-amplifier-speaker {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&asic3 6 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Speaker Amp";
+	};
+
+	hp_amp: audio-amplifier-headphone {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&asic3 3 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "HP Amp";
+	};
+
+	/* The first dmas cell is the request line, the second the priority. */
+	ssp1_dai: ssp-dai {
+		compatible = "mrvl,pxa-ssp-dai";
+		port = <&ssp1>;
+		#sound-dai-cells = <0>;
+		dmas = <&pdma 13 3>, <&pdma 14 3>;
+		dma-names = "rx", "tx";
+	};
+
+	/*
+	 * WinCE plays through SSP1 and records through I2S, each to its own
+	 * interface of the codec. GPIO30, the I2S data output, is the GPS TCXO
+	 * enable and stays out of it.
+	 *
+	 * B9 is low with a plug in the headset jack. B10 is then low for a
+	 * headset with a microphone and high while its button is pressed. A2
+	 * switches the internal microphone and A4 that of a headset. D6 routes
+	 * calls to a Bluetooth headset and has no user yet.
 	 */
 	sound {
-		compatible = "simple-audio-card";
-		simple-audio-card,name = "hw6515";
-		simple-audio-card,format = "i2s";
-		simple-audio-card,bitclock-master = <&sound_cpu>;
-		simple-audio-card,frame-master = <&sound_cpu>;
-		status = "disabled";
+		compatible = "hp,ipaq-hw6515-audio";
+		model = "hw6515";
+		aux-devs = <&spk_amp>, <&hp_amp>;
+		audio-routing =
+			"Speaker Amp INL", "VOUTL",
+			"Speaker Amp INR", "VOUTR",
+			"Speaker", "Speaker Amp OUTL",
+			"Speaker", "Speaker Amp OUTR",
+			"HP Amp INL", "VOUTL",
+			"HP Amp INR", "VOUTR",
+			"Headphone Jack", "HP Amp OUTL",
+			"Headphone Jack", "HP Amp OUTR",
+			"VINM", "Internal Mic",
+			"VINM", "Headset Mic";
+		hp-det-gpios = <&asic3 25 GPIO_ACTIVE_LOW>;
+		headset-button-gpios = <&asic3 26 GPIO_ACTIVE_HIGH>;
+		internal-mic-gpios = <&asic3 2 GPIO_ACTIVE_HIGH>;
+		headset-mic-gpios = <&asic3 4 GPIO_ACTIVE_HIGH>;
 
-		sound_cpu: simple-audio-card,cpu {
-			sound-dai = <&i2s>;
+		cpu {
+			sound-dai = <&ssp1_dai>, <&i2s>;
 		};
 
-		simple-audio-card,codec {
-			sound-dai = <&uda1380>;
+		codec {
+			sound-dai = <&uda1380 1>, <&uda1380 2>;
 		};
 	};
 
@@ -922,6 +975,30 @@
 		};
 	};
 
+	/*
+	 * Playback to the codec. The ROM does not use the receive pin, GPIO26,
+	 * for it.
+	 */
+	ssp1_pins: ssp1-pins {
+		ssp1-sclk-pins {
+			groups = "P23";
+			function = "SSPSCLK_OUT";
+			low-power-disable;
+		};
+
+		ssp1-sfrm-pins {
+			groups = "P24";
+			function = "SSPSFRM_OUT";
+			low-power-disable;
+		};
+
+		ssp1-txd-pins {
+			groups = "P25";
+			function = "SSPTXD";
+			low-power-disable;
+		};
+	};
+
 	i2s_pins: i2s-pins {
 		i2s-bitclk-pins {
 			groups = "P28";
@@ -1282,12 +1359,16 @@
 
 	/*
 	 * Philips UDA1380, which the WinCE audio driver's register use and
-	 * strings name.
+	 * strings name. Its SYSCLK comes from the I2S controller, so the DAC
+	 * runs from the word select of the SSP1 side instead.
 	 */
 	uda1380: audio-codec@18 {
 		compatible = "nxp,uda1380";
 		reg = <0x18>;
-		#sound-dai-cells = <0>;
+		vdd-supply = <&reg_codec>;
+		reset-gpios = <&asic3 1 GPIO_ACTIVE_HIGH>;
+		dac-clk = "wspll";
+		#sound-dai-cells = <1>;
 	};
 
 	/*
@@ -1312,9 +1393,18 @@
 	};
 };
 
+/* Capture only, GPIO30 is not muxed to the data output. */
 &i2s {
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2s_pins>;
+	status = "okay";
+};
+
+/* Used by ssp1_dai. A child node would make it an SPI controller. */
+&ssp1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&ssp1_pins>;
+	status = "okay";
 };
 
 /*
