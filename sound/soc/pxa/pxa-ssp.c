@@ -41,7 +41,10 @@ struct ssp_priv {
 	unsigned long ssp_clk;
 	unsigned int sysclk;
 	unsigned int dai_fmt;
-	unsigned int configured_dai_fmt;
+	u32 sscr0_clk;
+	int slots;
+	unsigned int tx_mask;
+	unsigned int rx_mask;
 	struct snd_dmaengine_dai_dma_data dma_tx;
 	struct snd_dmaengine_dai_dma_data dma_rx;
 #ifdef CONFIG_PM
@@ -159,16 +162,16 @@ static void pxa_ssp_set_scr(struct ssp_device *ssp, u32 div)
 }
 
 /*
- * Set the SSP ports SYSCLK.
+ * Set the SSP ports SYSCLK. The port registers can only be written with the
+ * port's clock running, which it does not have to be here, so hw_params()
+ * applies the choice.
  */
 static int pxa_ssp_set_dai_sysclk(struct snd_soc_dai *cpu_dai,
 	int clk_id, unsigned int freq, int dir)
 {
 	struct ssp_priv *priv = snd_soc_dai_get_drvdata(cpu_dai);
 	struct ssp_device *ssp = priv->ssp;
-
-	u32 sscr0 = pxa_ssp_read_reg(ssp, SSCR0) &
-		~(SSCR0_ECS | SSCR0_NCS | SSCR0_MOD | SSCR0_ACS);
+	u32 sscr0 = 0;
 
 	if (priv->extclk) {
 		int ret;
@@ -210,12 +213,34 @@ static int pxa_ssp_set_dai_sysclk(struct snd_soc_dai *cpu_dai,
 		break;
 	case PXA_SSP_CLK_AUDIO:
 		priv->sysclk = 0;
-		pxa_ssp_set_scr(ssp, 1);
 		sscr0 |= SSCR0_ACS;
 		break;
 	default:
 		return -ENODEV;
 	}
+
+	priv->sscr0_clk = sscr0;
+
+	return 0;
+}
+
+/*
+ * Apply the clock source chosen with set_sysclk(). The SSP Port must be
+ * inactive and its clock enabled.
+ */
+static void pxa_ssp_configure_clock(struct ssp_priv *priv)
+{
+	struct ssp_device *ssp = priv->ssp;
+	u32 old, sscr0;
+
+	if (priv->sscr0_clk & SSCR0_ACS)
+		pxa_ssp_set_scr(ssp, 1);
+
+	old = pxa_ssp_read_reg(ssp, SSCR0);
+	sscr0 = old & ~(SSCR0_ECS | SSCR0_NCS | SSCR0_MOD | SSCR0_ACS);
+	sscr0 |= priv->sscr0_clk;
+	if (sscr0 == old)
+		return;
 
 	/* The SSP clock must be disabled when changing SSP clock mode
 	 * on PXA2xx.  On PXA3xx it must be enabled when doing so. */
@@ -224,8 +249,6 @@ static int pxa_ssp_set_dai_sysclk(struct snd_soc_dai *cpu_dai,
 	pxa_ssp_write_reg(ssp, SSCR0, sscr0);
 	if (ssp->type != PXA3xx_SSP)
 		clk_prepare_enable(ssp->clk);
-
-	return 0;
 }
 
 /*
@@ -299,30 +322,16 @@ static int pxa_ssp_set_dai_tdm_slot(struct snd_soc_dai *cpu_dai,
 	unsigned int tx_mask, unsigned int rx_mask, int slots, int slot_width)
 {
 	struct ssp_priv *priv = snd_soc_dai_get_drvdata(cpu_dai);
-	struct ssp_device *ssp = priv->ssp;
-	u32 sscr0;
 
-	sscr0 = pxa_ssp_read_reg(ssp, SSCR0);
-	sscr0 &= ~(SSCR0_MOD | SSCR0_SlotsPerFrm(8) | SSCR0_EDSS | SSCR0_DSS);
-
-	/* set slot width */
-	if (slot_width > 16)
-		sscr0 |= SSCR0_EDSS | SSCR0_DataSize(slot_width - 16);
-	else
-		sscr0 |= SSCR0_DataSize(slot_width);
-
+	/*
+	 * Applied in hw_params(), like the format. The slot width is that of
+	 * the samples and is set there too.
+	 */
+	priv->slots = slots;
 	if (slots > 1) {
-		/* enable network mode */
-		sscr0 |= SSCR0_MOD;
-
-		/* set number of active slots */
-		sscr0 |= SSCR0_SlotsPerFrm(slots);
-
-		/* set active slot mask */
-		pxa_ssp_write_reg(ssp, SSTSA, tx_mask);
-		pxa_ssp_write_reg(ssp, SSRSA, rx_mask);
+		priv->tx_mask = tx_mask;
+		priv->rx_mask = rx_mask;
 	}
-	pxa_ssp_write_reg(ssp, SSCR0, sscr0);
 
 	return 0;
 }
@@ -397,18 +406,13 @@ static int pxa_ssp_configure_dai_fmt(struct ssp_priv *priv)
 	struct ssp_device *ssp = priv->ssp;
 	u32 sscr0, sscr1, sspsp, scfr;
 
-	/* check if we need to change anything at all */
-	if (priv->configured_dai_fmt == priv->dai_fmt)
-		return 0;
-
-	/* reset port settings */
+	/* reset port settings, the clock source has set or cleared SSCR0_MOD */
 	sscr0 = pxa_ssp_read_reg(ssp, SSCR0) &
-		~(SSCR0_PSP | SSCR0_MOD);
+		~(SSCR0_PSP | SSCR0_FRDC);
 	sscr1 = pxa_ssp_read_reg(ssp, SSCR1) &
 		~(SSCR1_SCLKDIR | SSCR1_SFRMDIR | SSCR1_SCFR |
 		  SSCR1_RWOT | SSCR1_TRAIL | SSCR1_TFT | SSCR1_RFT);
-	sspsp = pxa_ssp_read_reg(ssp, SSPSP) &
-		~(SSPSP_SFRMP | SSPSP_SCMODE(3));
+	sspsp = 0;
 
 	sscr1 |= SSCR1_RxTresh(8) | SSCR1_TxTresh(7);
 
@@ -460,6 +464,13 @@ static int pxa_ssp_configure_dai_fmt(struct ssp_priv *priv)
 		return -EINVAL;
 	}
 
+	if (priv->slots > 1) {
+		/* number of slots per frame and which of them are active */
+		sscr0 |= SSCR0_SlotsPerFrm(priv->slots);
+		pxa_ssp_write_reg(ssp, SSTSA, priv->tx_mask);
+		pxa_ssp_write_reg(ssp, SSRSA, priv->rx_mask);
+	}
+
 	pxa_ssp_write_reg(ssp, SSCR0, sscr0);
 	pxa_ssp_write_reg(ssp, SSCR1, sscr1);
 	pxa_ssp_write_reg(ssp, SSPSP, sspsp);
@@ -481,8 +492,6 @@ static int pxa_ssp_configure_dai_fmt(struct ssp_priv *priv)
 	 * we have to defer some things until hw_params() where we
 	 * know parameters like the sample size.
 	 */
-	priv->configured_dai_fmt = priv->dai_fmt;
-
 	return 0;
 }
 
@@ -517,7 +526,7 @@ static int pxa_ssp_hw_params(struct snd_pcm_substream *substream,
 	int chn = params_channels(params);
 	u32 sscr0, sspsp;
 	int width = snd_pcm_format_physical_width(params_format(params));
-	int ttsa = pxa_ssp_read_reg(ssp, SSTSA) & 0xf;
+	int ttsa = priv->tx_mask & 0xf;
 	struct snd_dmaengine_dai_dma_data *dma_data;
 	int rate = params_rate(params);
 	int bclk = rate * chn * (width / 8);
@@ -537,6 +546,8 @@ static int pxa_ssp_hw_params(struct snd_pcm_substream *substream,
 	/* we can only change the settings if the port is not in use */
 	if (pxa_ssp_read_reg(ssp, SSCR0) & SSCR0_SSE)
 		return 0;
+
+	pxa_ssp_configure_clock(priv);
 
 	ret = pxa_ssp_configure_dai_fmt(priv);
 	if (ret < 0)
