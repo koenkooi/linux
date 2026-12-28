@@ -175,6 +175,12 @@ static const struct snd_kcontrol_new ak4641_snd_controls[] = {
 
 	SOC_SINGLE_TLV("AUX In Volume", AK4641_VOL, 0, 15, 0, aux_in_tlv),
 
+	/* attenuators of the microphone into the two output mixers */
+	SOC_SINGLE_TLV("Mic Sidetone Volume", AK4641_VOL, 4, 7, 0,
+		       mic_stereo_sidetone_tlv),
+	SOC_SINGLE_TLV("Mic Mono Sidetone Volume", AK4641_VOL, 7, 1, 1,
+		       mic_mono_sidetone_tlv),
+
 	SOC_SINGLE("Equalizer Switch", AK4641_DAC, 2, 1, 0),
 	SOC_SINGLE_TLV("EQ1 100 Hz Volume", AK4641_EQLO, 0, 15, 1, eq_tlv),
 	SOC_SINGLE_TLV("EQ2 250 Hz Volume", AK4641_EQLO, 4, 15, 1, eq_tlv),
@@ -185,16 +191,12 @@ static const struct snd_kcontrol_new ak4641_snd_controls[] = {
 
 /* Mono 1 Mixer */
 static const struct snd_kcontrol_new ak4641_mono1_mixer_controls[] = {
-	SOC_DAPM_SINGLE_TLV("Mic Mono Sidetone Volume", AK4641_VOL, 7, 1, 0,
-			    mic_mono_sidetone_tlv),
 	SOC_DAPM_SINGLE("Mic Mono Sidetone Switch", AK4641_SIG1, 4, 1, 0),
 	SOC_DAPM_SINGLE("Mono Playback Switch", AK4641_SIG1, 5, 1, 0),
 };
 
 /* Stereo Mixer */
 static const struct snd_kcontrol_new ak4641_stereo_mixer_controls[] = {
-	SOC_DAPM_SINGLE_TLV("Mic Sidetone Volume", AK4641_VOL, 4, 7, 0,
-			    mic_stereo_sidetone_tlv),
 	SOC_DAPM_SINGLE("Mic Sidetone Switch", AK4641_SIG2, 4, 1, 0),
 	SOC_DAPM_SINGLE("Playback Switch", AK4641_SIG2, 7, 1, 0),
 	SOC_DAPM_SINGLE("Aux Bypass Switch", AK4641_SIG2, 5, 1, 0),
