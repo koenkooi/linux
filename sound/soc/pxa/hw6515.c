@@ -61,6 +61,12 @@ enum {
 	HW6515_NUM_JACK_GPIOS
 };
 
+enum {
+	HW6515_OUT_SPEAKER,
+	HW6515_OUT_HEADPHONE,
+	HW6515_NUM_OUTPUTS
+};
+
 struct hw6515_audio {
 	struct snd_soc_card card;
 	struct snd_soc_dai_link links[HW6515_NUM_LINKS];
@@ -75,7 +81,68 @@ struct hw6515_audio {
 	struct snd_soc_jack_gpio jack_gpios[HW6515_NUM_JACK_GPIOS];
 	struct delayed_work mic_work;
 	bool mic_present;
+
+	/* the outputs the user wants */
+	bool output_on[HW6515_NUM_OUTPUTS];
 };
+
+static bool hw6515_plugged(struct hw6515_audio *priv)
+{
+	return gpiod_get_value_cansleep(priv->jack_gpios[HW6515_GPIO_HP_DET].desc) > 0;
+}
+
+/* The jack picks one of the two outputs, unless the user switched it off. */
+static void hw6515_update_outputs(struct hw6515_audio *priv)
+{
+	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(&priv->card);
+	bool plugged;
+
+	snd_soc_dapm_mutex_lock(dapm);
+
+	plugged = hw6515_plugged(priv);
+
+	if (priv->output_on[HW6515_OUT_SPEAKER] && !plugged)
+		snd_soc_dapm_enable_pin_unlocked(dapm, "Speaker");
+	else
+		snd_soc_dapm_disable_pin_unlocked(dapm, "Speaker");
+
+	if (priv->output_on[HW6515_OUT_HEADPHONE] && plugged)
+		snd_soc_dapm_enable_pin_unlocked(dapm, "Headphone Jack");
+	else
+		snd_soc_dapm_disable_pin_unlocked(dapm, "Headphone Jack");
+
+	snd_soc_dapm_sync_unlocked(dapm);
+
+	snd_soc_dapm_mutex_unlock(dapm);
+}
+
+static int hw6515_get_output(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct hw6515_audio *priv =
+		snd_soc_card_get_drvdata(snd_kcontrol_chip(kcontrol));
+
+	ucontrol->value.integer.value[0] =
+		priv->output_on[kcontrol->private_value];
+
+	return 0;
+}
+
+static int hw6515_put_output(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct hw6515_audio *priv =
+		snd_soc_card_get_drvdata(snd_kcontrol_chip(kcontrol));
+	bool on = ucontrol->value.integer.value[0];
+
+	if (priv->output_on[kcontrol->private_value] == on)
+		return 0;
+
+	priv->output_on[kcontrol->private_value] = on;
+	hw6515_update_outputs(priv);
+
+	return 1;
+}
 
 static int hw6515_internal_mic_event(struct snd_soc_dapm_widget *w,
 				     struct snd_kcontrol *k, int event)
@@ -113,21 +180,16 @@ static const struct snd_soc_dapm_widget hw6515_dapm_widgets[] = {
  * between them and they are never both on.
  */
 static const struct snd_kcontrol_new hw6515_controls[] = {
-	SOC_DAPM_PIN_SWITCH("Speaker"),
-	SOC_DAPM_PIN_SWITCH("Headphone Jack"),
+	SOC_SINGLE_BOOL_EXT("Speaker Switch", HW6515_OUT_SPEAKER,
+			    hw6515_get_output, hw6515_put_output),
+	SOC_SINGLE_BOOL_EXT("Headphone Jack Switch", HW6515_OUT_HEADPHONE,
+			    hw6515_get_output, hw6515_put_output),
 };
 
 static struct snd_soc_jack_pin hw6515_jack_pins[] = {
-	{ .pin = "Headphone Jack", .mask = SND_JACK_HEADPHONE },
-	{ .pin = "Speaker", .mask = SND_JACK_HEADPHONE, .invert = 1 },
 	{ .pin = "Headset Mic", .mask = SND_JACK_MICROPHONE },
 	{ .pin = "Internal Mic", .mask = SND_JACK_MICROPHONE, .invert = 1 },
 };
-
-static bool hw6515_plugged(struct hw6515_audio *priv)
-{
-	return gpiod_get_value_cansleep(priv->jack_gpios[HW6515_GPIO_HP_DET].desc) > 0;
-}
 
 /*
  * The button line is also active for a plug without a microphone. A press
@@ -159,6 +221,8 @@ static void hw6515_mic_work(struct work_struct *work)
 static int hw6515_hp_det_check(void *data)
 {
 	struct hw6515_audio *priv = data;
+
+	hw6515_update_outputs(priv);
 
 	if (hw6515_plugged(priv)) {
 		mod_delayed_work(system_power_efficient_wq, &priv->mic_work,
@@ -244,10 +308,14 @@ static int hw6515_playback_init(struct snd_soc_pcm_runtime *rtd)
 	ret = snd_soc_jack_add_gpiods(card->dev, &priv->jack,
 				      ARRAY_SIZE(priv->jack_gpios),
 				      priv->jack_gpios);
-	if (ret)
+	if (ret) {
 		cancel_delayed_work_sync(&priv->mic_work);
+		return ret;
+	}
 
-	return ret;
+	hw6515_update_outputs(priv);
+
+	return 0;
 }
 
 static void hw6515_playback_exit(struct snd_soc_pcm_runtime *rtd)
@@ -411,6 +479,9 @@ static int hw6515_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	INIT_DELAYED_WORK(&priv->mic_work, hw6515_mic_work);
+
+	priv->output_on[HW6515_OUT_SPEAKER] = true;
+	priv->output_on[HW6515_OUT_HEADPHONE] = true;
 
 	ret = devm_add_action_or_reset(dev, hw6515_put_nodes, priv);
 	if (ret)
