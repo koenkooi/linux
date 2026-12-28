@@ -401,7 +401,7 @@ static int pxa_ssp_set_dai_fmt(struct snd_soc_dai *cpu_dai,
  * The SSP Port must be inactive before calling this function as the
  * physical interface format is changed.
  */
-static int pxa_ssp_configure_dai_fmt(struct ssp_priv *priv)
+static int pxa_ssp_configure_dai_fmt(struct ssp_priv *priv, int stream)
 {
 	struct ssp_device *ssp = priv->ssp;
 	u32 sscr0, sscr1, sspsp, scfr;
@@ -453,6 +453,21 @@ static int pxa_ssp_configure_dai_fmt(struct ssp_priv *priv)
 		break;
 
 	case SND_SOC_DAIFMT_DSP_A:
+		/*
+		 * With an active high frame sync and data changing on the
+		 * rising clock edge, one word per frame is the port's TI
+		 * format. Playback leaves RWOT off, so that there are no
+		 * frame syncs without data: frame logic that tells left from
+		 * right by counting them would lose track.
+		 */
+		if (priv->slots == 1 &&
+		    (priv->dai_fmt & SND_SOC_DAIFMT_INV_MASK) == SND_SOC_DAIFMT_IB_NF) {
+			sscr0 |= SSCR0_TI;
+			sscr1 |= SSCR1_TRAIL;
+			if (stream == SNDRV_PCM_STREAM_CAPTURE)
+				sscr1 |= SSCR1_RWOT;
+			break;
+		}
 		sspsp |= SSPSP_FSRT;
 		fallthrough;
 	case SND_SOC_DAIFMT_DSP_B:
@@ -560,7 +575,7 @@ static int pxa_ssp_hw_params(struct snd_pcm_substream *substream,
 
 	pxa_ssp_configure_clock(priv);
 
-	ret = pxa_ssp_configure_dai_fmt(priv);
+	ret = pxa_ssp_configure_dai_fmt(priv, substream->stream);
 	if (ret < 0)
 		return ret;
 
