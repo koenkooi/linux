@@ -37,6 +37,13 @@
 #define TSC2101_PWR_HEADSET	BIT(6)
 #define TSC2101_PWR_SPEAKER	(BIT(12) | BIT(11))
 
+/*
+ * Everything off. The vendor table also sets EFFCTL (bit 1) here, but the
+ * vendor driver loads coefficients of its own into that filter. The reset
+ * ones attenuate everything above some 150 Hz by up to 3 dB.
+ */
+#define TSC2101_POWER_INIT	0xffc0
+
 /* Audio Control 5: DAC to SPK1/SPK2 routing and capless headset mode */
 #define TSC2101_CTRL5_ROUTE	0x6187
 #define TSC2101_CTRL5_HEADSET	0x2101
@@ -90,8 +97,8 @@ struct tsc2101_codec {
  * named above are known to matter for playback, and the rest (keyclick,
  * PGA and AGC settings for the unused inputs) are kept as the vendor wrote
  * them rather than guessed. Unlike the vendor table, the DAC and VGND are
- * left powered down here and in Audio Control 4 the codec is left off, for
- * DAPM and the bias level handler to switch.
+ * left powered down here for DAPM to switch, the effects filter is off, and
+ * in Audio Control 4 the codec is left off for the bias level handler.
  */
 static const struct reg_sequence tsc2101_codec_init[] = {
 	{ TSC2101_REG_AUDIO_CTRL1, TSC2101_CTRL1_INIT },
@@ -99,7 +106,7 @@ static const struct reg_sequence tsc2101_codec_init[] = {
 	{ TSC2101_REG_DAC_PGA, 0x8080 },
 	{ TSC2101_REG_MIXER_PGA, 0x8000 },
 	{ TSC2101_REG_AUDIO_CTRL2, 0x44f2 },
-	{ TSC2101_REG_POWER, 0xffc2 },
+	{ TSC2101_REG_POWER, TSC2101_POWER_INIT },
 	{ TSC2101_REG_AUDIO_CTRL3, TSC2101_CTRL3_INIT },
 	{ TSC2101_REG_PLL1, TSC2101_PLL1_INIT },
 	{ TSC2101_REG_PLL2, 0x0000 },
