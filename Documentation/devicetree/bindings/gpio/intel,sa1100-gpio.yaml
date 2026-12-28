@@ -43,6 +43,13 @@ properties:
   '#interrupt-cells':
     const: 2
 
+patternProperties:
+  "-hog$":
+    type: object
+
+    required:
+      - gpio-hog
+
 required:
   - compatible
   - reg
