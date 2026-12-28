@@ -25,6 +25,9 @@
 
 #include "ak4535.h"
 
+/* DAC Control: the left attenuator controls both channels */
+#define AK4535_DAC_DATTC	BIT(4)
+
 /* codec private data */
 struct ak4535_priv {
 	struct regmap *regmap;
@@ -397,7 +400,22 @@ static const struct regmap_config ak4535_regmap = {
 	.num_reg_defaults = ARRAY_SIZE(ak4535_reg_defaults),
 };
 
+/*
+ * After a reset the left attenuator controls both channels, and what is
+ * written to the right one has no effect.
+ */
+static int ak4535_probe(struct snd_soc_component *component)
+{
+	int ret;
+
+	ret = snd_soc_component_update_bits(component, AK4535_DAC,
+					    AK4535_DAC_DATTC, 0);
+
+	return ret < 0 ? ret : 0;
+}
+
 static const struct snd_soc_component_driver soc_component_dev_ak4535 = {
+	.probe			= ak4535_probe,
 	.resume			= ak4535_resume,
 	.set_bias_level		= ak4535_set_bias_level,
 	.controls		= ak4535_snd_controls,
