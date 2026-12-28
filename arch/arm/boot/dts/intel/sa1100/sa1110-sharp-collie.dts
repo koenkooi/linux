@@ -430,6 +430,19 @@
 	};
 };
 
+/*
+ * GPIO17, nMIC_ON, switches the supply of the microphone, on when low.
+ * Nothing records yet, so hold it off.
+ */
+&gpio {
+	mic-off-hog {
+		gpio-hog;
+		gpios = <17 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "nMIC_ON";
+	};
+};
+
 &pinctrl {
 	pinctrl-names = "default";
 	pinctrl-0 = <&clk_out_pins>, <&sleep_high_pins>, <&sleep_low_pins>;
@@ -474,18 +487,19 @@
 	};
 
 	/*
-	 * In sleep only nREMOCON_ON (GPIO18) is driven high, which keeps the
-	 * headphone remote off; every other output is driven low.
+	 * In sleep only nMIC_ON (GPIO17) and nREMOCON_ON (GPIO18) are driven
+	 * high, which keeps the microphone and the headphone remote off;
+	 * every other output is driven low.
 	 */
 	sleep_high_pins: sleep-high-pins {
-		pins = "P18";
+		pins = "P17", "P18";
 		low-power-enable;
 	};
 
 	sleep_low_pins: sleep-low-pins {
 		pins = "P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8",
 		       "P9", "P10", "P11", "P12", "P13", "P14", "P15", "P16",
-		       "P17", "P19", "P20", "P21", "P22", "P23", "P24", "P25",
+		       "P19", "P20", "P21", "P22", "P23", "P24", "P25",
 		       "P26", "P27";
 		low-power-disable;
 	};
