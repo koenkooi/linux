@@ -254,9 +254,9 @@
 	};
 
 	/*
-	 * The two audio oscillators of LoCoMo. No source gives their
-	 * frequencies; these are the only ones that turn the dividers of the
-	 * vendor rate table into 256 fs for each of its rates.
+	 * The two audio oscillators of LoCoMo, one for each rate family. The
+	 * service manual gives the frequencies; they also are the ones that
+	 * turn the dividers of the vendor rate table into 256 fs.
 	 */
 	osc_audio_44k1: clock-22579200 {
 		compatible = "fixed-clock";
