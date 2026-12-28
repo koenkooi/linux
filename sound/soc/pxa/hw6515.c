@@ -8,6 +8,13 @@
  * their own; this one sets up the links, switches the two microphones and
  * handles the headset jack.
  *
+ * A phone call needs no stream. The modem's receive audio goes through the
+ * codec's analog mixer to the outputs, and the microphone that is on goes to
+ * the modem directly. "Modem Out" and "Modem In" are the two ends of that,
+ * seen from the modem. Which output of the codec has the earpiece is
+ * inferred: the stock driver keeps the mixer on with both amplifiers off
+ * for a call on the handset.
+ *
  * The interface setup and the jack timing follow the board's Windows Mobile
  * audio driver, as disassembled.
  */
@@ -76,6 +83,8 @@ struct hw6515_audio {
 
 	struct gpio_desc *internal_mic;
 	struct gpio_desc *headset_mic;
+	struct gpio_desc *bluetooth;
+	bool bluetooth_on;
 
 	struct snd_soc_jack jack;
 	struct snd_soc_jack_gpio jack_gpios[HW6515_NUM_JACK_GPIOS];
@@ -173,7 +182,48 @@ static const struct snd_soc_dapm_widget hw6515_dapm_widgets[] = {
 	SND_SOC_DAPM_HP("Headphone Jack", NULL),
 	SND_SOC_DAPM_MIC("Internal Mic", hw6515_internal_mic_event),
 	SND_SOC_DAPM_MIC("Headset Mic", hw6515_headset_mic_event),
+	SND_SOC_DAPM_SPK("Earpiece", NULL),
+	SND_SOC_DAPM_LINE("Modem Out", NULL),
+	SND_SOC_DAPM_LINE("Modem In", NULL),
 };
+
+/* Only on for a call, by their switches */
+static const char * const hw6515_call_pins[] = {
+	"Earpiece", "Modem Out", "Modem In",
+};
+
+/* A call goes on in system suspend, and these are the ends of its paths. */
+static const char *hw6515_ignore_suspend[] = {
+	"Earpiece", "Modem Out", "Modem In",
+	"Speaker", "Headphone Jack", "Internal Mic", "Headset Mic",
+};
+
+static int hw6515_get_bluetooth(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct hw6515_audio *priv =
+		snd_soc_card_get_drvdata(snd_kcontrol_chip(kcontrol));
+
+	ucontrol->value.integer.value[0] = priv->bluetooth_on;
+
+	return 0;
+}
+
+static int hw6515_put_bluetooth(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct hw6515_audio *priv =
+		snd_soc_card_get_drvdata(snd_kcontrol_chip(kcontrol));
+	bool on = ucontrol->value.integer.value[0];
+
+	if (priv->bluetooth_on == on)
+		return 0;
+
+	priv->bluetooth_on = on;
+	gpiod_set_value_cansleep(priv->bluetooth, on);
+
+	return 1;
+}
 
 /*
  * The microphones have no switches, so that the jack is all that selects
@@ -184,6 +234,14 @@ static const struct snd_kcontrol_new hw6515_controls[] = {
 			    hw6515_get_output, hw6515_put_output),
 	SOC_SINGLE_BOOL_EXT("Headphone Jack Switch", HW6515_OUT_HEADPHONE,
 			    hw6515_get_output, hw6515_put_output),
+	SOC_DAPM_PIN_SWITCH("Earpiece"),
+	SOC_DAPM_PIN_SWITCH("Modem Out"),
+	SOC_DAPM_PIN_SWITCH("Modem In"),
+};
+
+static const struct snd_kcontrol_new hw6515_bluetooth_controls[] = {
+	SOC_SINGLE_BOOL_EXT("Bluetooth Call Switch", 0,
+			    hw6515_get_bluetooth, hw6515_put_bluetooth),
 };
 
 static struct snd_soc_jack_pin hw6515_jack_pins[] = {
@@ -333,9 +391,24 @@ static void hw6515_playback_exit(struct snd_soc_pcm_runtime *rtd)
  */
 static int hw6515_late_probe(struct snd_soc_card *card)
 {
+	struct hw6515_audio *priv = snd_soc_card_get_drvdata(card);
 	struct snd_soc_pcm_runtime *rtd;
 	struct snd_soc_dai *cpu, *codec;
-	int ret;
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(hw6515_call_pins); i++) {
+		ret = snd_soc_dapm_disable_pin(snd_soc_card_to_dapm(card),
+					       hw6515_call_pins[i]);
+		if (ret)
+			return ret;
+	}
+
+	if (priv->bluetooth) {
+		ret = snd_soc_add_card_controls(card, hw6515_bluetooth_controls,
+						ARRAY_SIZE(hw6515_bluetooth_controls));
+		if (ret)
+			return ret;
+	}
 
 	rtd = snd_soc_get_pcm_runtime(card, &card->dai_link[HW6515_LINK_PLAYBACK]);
 	if (!rtd)
@@ -507,6 +580,12 @@ static int hw6515_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(priv->headset_mic),
 				     "no headset-mic GPIO\n");
 
+	priv->bluetooth = devm_gpiod_get_optional(dev, "bluetooth",
+						  GPIOD_OUT_LOW);
+	if (IS_ERR(priv->bluetooth))
+		return dev_err_probe(dev, PTR_ERR(priv->bluetooth),
+				     "cannot get the bluetooth GPIO\n");
+
 	card = &priv->card;
 	card->dev = dev;
 	card->owner = THIS_MODULE;
@@ -517,6 +596,8 @@ static int hw6515_probe(struct platform_device *pdev)
 	card->num_controls = ARRAY_SIZE(hw6515_controls);
 	card->dapm_widgets = hw6515_dapm_widgets;
 	card->num_dapm_widgets = ARRAY_SIZE(hw6515_dapm_widgets);
+	card->ignore_suspend_widgets = hw6515_ignore_suspend;
+	card->num_ignore_suspend_widgets = ARRAY_SIZE(hw6515_ignore_suspend);
 	card->fully_routed = true;
 	snd_soc_card_set_drvdata(card, priv);
 
