@@ -13,9 +13,9 @@ description:
   The PXA I2S controller, as bit and frame clock master, connected to a
   Wolfson WM8731 codec on I2C, plus board lines for the speaker
   amplifier, the headphone output mutes and, on the SL-C7x0, the
-  external microphone bias. The codec system clock is switched between
-  12.288 MHz and 11.2896 MHz by sample rate, and the headphone mutes
-  follow a user selected jack function rather than a DAPM path.
+  external microphone bias. The I2S controller also makes the codec system
+  clock, at 256 times the sample rate, and the headphone mutes follow a
+  user selected jack function rather than a DAPM path.
 
 properties:
   compatible:
