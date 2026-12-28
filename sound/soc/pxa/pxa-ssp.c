@@ -543,9 +543,16 @@ static int pxa_ssp_hw_params(struct snd_pcm_substream *substream,
 	else
 		dma_data->addr_width = DMA_SLAVE_BUSWIDTH_2_BYTES;
 
-	/* we can only change the settings if the port is not in use */
-	if (pxa_ssp_read_reg(ssp, SSCR0) & SSCR0_SSE)
-		return 0;
+	/*
+	 * We can only change the settings if the port is not in use. It stays
+	 * enabled when a stream stops, so with no stream open in the other
+	 * direction it is idle here.
+	 */
+	if (pxa_ssp_read_reg(ssp, SSCR0) & SSCR0_SSE) {
+		if (snd_soc_dai_active(cpu_dai) > 1)
+			return 0;
+		pxa_ssp_disable(ssp);
+	}
 
 	pxa_ssp_configure_clock(priv);
 
