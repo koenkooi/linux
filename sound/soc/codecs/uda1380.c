@@ -720,6 +720,17 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 				gpiod_set_value(uda1380->power, 1);
 				mdelay(1);
 				uda1380_reset(component);
+
+				/*
+				 * The filter registers cannot be written yet,
+				 * and as the reset ran without SYSCLK they may
+				 * not hold their defaults either. Have the
+				 * first stream write all of them.
+				 */
+				uda1380_mark_dirty(uda1380, UDA1380_MVOL,
+						   UDA1380_MIXER);
+				uda1380_mark_dirty(uda1380, UDA1380_DEC,
+						   UDA1380_AGC);
 			}
 
 			uda1380_sync_cache(component);
@@ -738,12 +749,6 @@ static int uda1380_set_bias_level(struct snd_soc_component *component,
 			regulator_disable(uda1380->vdd);
 			uda1380->vdd_enabled = false;
 		}
-
-		/* Mark mixer regs cache dirty to sync them with
-		 * codec regs on power on.
-		 */
-		uda1380_mark_dirty(uda1380, UDA1380_MVOL, UDA1380_MIXER);
-		uda1380_mark_dirty(uda1380, UDA1380_DEC, UDA1380_AGC);
 	}
 	return 0;
 }
