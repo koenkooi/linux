@@ -47,6 +47,13 @@ properties:
       absent, the driver assumes the chip is always powered and drives
       the SW-reset sequence directly from component probe.
 
+  vdd-supply:
+    description: |
+      Supply of the codec, for boards that switch it. Like power-gpios it
+      is enabled before the reset on power-up and disabled on power-down.
+      A supply that other parts share has to be described here and not
+      with power-gpios.
+
   dac-clk:
     description: |
       Selects the codec's internal DAC clock source. Absent (the
@@ -62,10 +69,10 @@ properties:
       The driver registers three snd_soc_dai_driver entries: a combined
       full-duplex "uda1380-hifi" (index 0) plus split playback-only and
       capture-only DAIs for boards with separate serial interfaces for
-      each direction. It implements no of_xlate_dai_name() hook, so a bare
-      phandle reference without an index cell resolves to the combined
-      interface; the split DAIs can only be selected by name.
-    const: 0
+      each direction. With a cell, 0 selects the combined interface, 1 the
+      playback-only and 2 the capture-only one. Without a cell a reference
+      means the combined interface.
+    enum: [0, 1]
 
 required:
   - compatible
