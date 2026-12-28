@@ -55,8 +55,8 @@
 #define TSC2101_MIXER_PGA_INIT	0x8030
 
 /*
- * Headset and handset PGA: 8 ms attack and 200 ms decay time and a target of
- * -5.5 dB for the AGC, which owns the gain while it is on
+ * Headset and handset PGA: 20 ms attack and 100 ms decay time and a target
+ * of -5.5 dB for the AGC, which owns the gain while it is on
  */
 #define TSC2101_MIC_MUTE	BIT(15)
 #define TSC2101_MIC_GAIN	GENMASK(14, 8)
@@ -131,8 +131,9 @@ struct tsc2101_codec {
 /*
  * The vendor driver's programming, taken word for word: only the fields
  * named above are known to matter, and the rest (keyclick, buzzer and AGC
- * settings) are kept as the vendor wrote them rather than guessed. Unlike the vendor table, the DAC and VGND are
- * left powered down here for DAPM to switch, and the effects filter is off.
+ * settings) are kept as the vendor wrote them rather than guessed. Unlike
+ * the vendor table, the DAC and VGND are left powered down here for DAPM to
+ * switch, and the effects filter is off.
  */
 static const struct reg_sequence tsc2101_codec_init[] = {
 	{ TSC2101_REG_AUDIO_CTRL1, TSC2101_CTRL1_INIT },
