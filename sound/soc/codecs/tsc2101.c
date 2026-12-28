@@ -76,6 +76,7 @@
  * debounce, and with DGPIO2 the detect interrupt on the codec's GPIO2
  */
 #define TSC2101_CTRL7_DETECT	BIT(15)
+#define TSC2101_CTRL7_HDCELL	BIT(14)	/* detected one with a microphone */
 #define TSC2101_CTRL7_HDDETFL	BIT(12)
 #define TSC2101_CTRL7_HDDEBNPG	GENMASK(10, 9)
 #define TSC2101_CTRL7_BDEBNPG	GENMASK(7, 6)
@@ -118,12 +119,14 @@ struct tsc2101_mic {
 
 struct tsc2101_codec {
 	struct tsc2101 *tsc;
-	struct snd_soc_jack *jack;
+	struct snd_soc_jack jack;
+	bool jack_ready;
 	struct work_struct detect_work;
 	struct mutex lock;	/* protects the state below and the routing */
 	unsigned int mclk;
 	bool output_on;
 	bool headset;
+	bool headset_mic;
 	struct tsc2101_mic mics[TSC2101_NUM_MICS];
 	bool capturing;
 };
@@ -191,10 +194,16 @@ static int tsc2101_codec_route(struct tsc2101_codec *codec)
 
 static void tsc2101_codec_report(struct tsc2101_codec *codec)
 {
-	if (codec->jack)
-		snd_soc_jack_report(codec->jack,
-				    codec->headset ? SND_JACK_HEADPHONE : 0,
-				    SND_JACK_HEADPHONE);
+	int status = 0;
+
+	if (!codec->jack_ready)
+		return;
+
+	if (codec->headset)
+		status = codec->headset_mic ? SND_JACK_HEADSET :
+					      SND_JACK_HEADPHONE;
+
+	snd_soc_jack_report(&codec->jack, status, SND_JACK_HEADSET);
 }
 
 /*
@@ -253,6 +262,7 @@ static int tsc2101_codec_detect(struct tsc2101_codec *codec)
 		return ret;
 
 	codec->headset = val & TSC2101_CTRL7_HDDETFL;
+	codec->headset_mic = val & TSC2101_CTRL7_HDCELL;
 	if (codec->output_on)
 		ret = tsc2101_codec_route(codec);
 	tsc2101_codec_report(codec);
@@ -617,19 +627,6 @@ static struct snd_soc_dai_driver tsc2101_dai = {
 	.ops = &tsc2101_dai_ops,
 };
 
-static int tsc2101_set_jack(struct snd_soc_component *component,
-			    struct snd_soc_jack *jack, void *data)
-{
-	struct tsc2101_codec *codec = snd_soc_component_get_drvdata(component);
-
-	mutex_lock(&codec->lock);
-	codec->jack = jack;
-	tsc2101_codec_report(codec);
-	mutex_unlock(&codec->lock);
-
-	return 0;
-}
-
 static int tsc2101_component_probe(struct snd_soc_component *component)
 {
 	struct tsc2101_codec *codec = snd_soc_component_get_drvdata(component);
@@ -649,6 +646,15 @@ static int tsc2101_component_probe(struct snd_soc_component *component)
 	if (ret)
 		return ret;
 
+	ret = snd_soc_card_jack_new(component->card, "Headset Jack",
+				    SND_JACK_HEADSET, &codec->jack);
+	if (ret)
+		return ret;
+
+	mutex_lock(&codec->lock);
+	codec->jack_ready = true;
+	mutex_unlock(&codec->lock);
+
 	schedule_work(&codec->detect_work);
 
 	return 0;
@@ -662,7 +668,7 @@ static void tsc2101_component_remove(struct snd_soc_component *component)
 
 	/* The headset interrupt outlives the card that owns the jack */
 	mutex_lock(&codec->lock);
-	codec->jack = NULL;
+	codec->jack_ready = false;
 	mutex_unlock(&codec->lock);
 }
 
@@ -690,7 +696,6 @@ static const struct snd_soc_component_driver tsc2101_component = {
 	.remove = tsc2101_component_remove,
 	.suspend = tsc2101_component_suspend,
 	.resume = tsc2101_component_resume,
-	.set_jack = tsc2101_set_jack,
 	.controls = tsc2101_snd_controls,
 	.num_controls = ARRAY_SIZE(tsc2101_snd_controls),
 	.dapm_widgets = tsc2101_dapm_widgets,
