@@ -4,7 +4,8 @@
  * hw6510.
  *
  * Every pin, ASIC3 line and register value here was read from the board's
- * Windows Mobile 2003 SE ROMs, not from a running hw6515. Values marked
+ * Windows Mobile 2003 SE ROMs, not from a running hw6515, unless a comment
+ * says it was read from a unit. Values marked
  * UNVERIFIED rest on an inference from those ROMs or on the 2.6 kernel
  * port for the board rather than on a value read from the ROMs; the rest
  * are what the ROMs program or test.
@@ -38,10 +39,11 @@
 	};
 
 	/*
-	 * UNVERIFIED: the ROM probes for 64 or 128 MiB and clears the second
-	 * SDRAM partition when it aliases the first; 64 MiB is what the
-	 * shipping unit's device information reports. A loader that passes
-	 * ATAG_MEM replaces this with ARM_ATAG_DTB_COMPAT.
+	 * The ROM probes for 64 or 128 MiB and clears the second SDRAM
+	 * partition when it aliases the first. MDCNFG reads 0x0ac809c9 on an
+	 * hw6515c: one 32-bit partition with 13 row and 9 column bits and
+	 * four banks, 64 MiB. A loader that passes ATAG_MEM replaces this
+	 * with ARM_ATAG_DTB_COMPAT.
 	 */
 	memory@a0000000 {
 		device_type = "memory";
@@ -136,8 +138,9 @@
 	 *
 	 * GPIO11 carries the SoC's 48 MHz output, which clocks the ASIC3 on
 	 * board revisions before 0x21; later ones run it from its own
-	 * crystal. WinCE turns the pin back to a GPIO on those; it is left
-	 * muxed here because the DT covers both.
+	 * crystal. WinCE turns the pin back to a GPIO on those, and an
+	 * hw6515c reads it as a GPIO output, low; it is left muxed here
+	 * because the DT covers both.
 	 */
 	asic3: companion-chip@10000000 {
 		compatible = "htc,asic3";
