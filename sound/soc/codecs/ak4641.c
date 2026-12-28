@@ -168,9 +168,6 @@ static const struct snd_kcontrol_new ak4641_snd_controls[] = {
 	SOC_SINGLE("ALC 1 Switch", AK4641_ALC1, 5, 1, 0),
 
 	SOC_SINGLE_TLV("ALC Volume", AK4641_ALC2, 0, 71, 0, alc_tlv),
-	SOC_SINGLE("Left Out Enable Switch", AK4641_SIG2, 1, 1, 0),
-	SOC_SINGLE("Right Out Enable Switch", AK4641_SIG2, 0, 1, 0),
-
 	SOC_SINGLE_TLV("Capture Volume", AK4641_PGA, 0, 71, 0, capture_tlv),
 
 	SOC_DOUBLE_R_TLV("Master Playback Volume", AK4641_LATT,
@@ -221,6 +218,13 @@ static const struct snd_kcontrol_new ak4641_input_mux_control =
 static const struct snd_kcontrol_new ak4641_mono2_control =
 	SOC_DAPM_SINGLE("Switch", AK4641_SIG1, 0, 1, 0);
 
+/* line output switches */
+static const struct snd_kcontrol_new ak4641_left_out_control =
+	SOC_DAPM_SINGLE("Switch", AK4641_SIG2, 1, 1, 0);
+
+static const struct snd_kcontrol_new ak4641_right_out_control =
+	SOC_DAPM_SINGLE("Switch", AK4641_SIG2, 0, 1, 0);
+
 /* ak4641 dapm widgets */
 static const struct snd_soc_dapm_widget ak4641_dapm_widgets[] = {
 	SND_SOC_DAPM_MIXER("Stereo Mixer", SND_SOC_NOPM, 0, 0,
@@ -238,6 +242,10 @@ static const struct snd_soc_dapm_widget ak4641_dapm_widgets[] = {
 			 &ak4641_input_mux_control),
 	SND_SOC_DAPM_SWITCH("Mono 2 Enable", SND_SOC_NOPM, 0, 0,
 			    &ak4641_mono2_control),
+	SND_SOC_DAPM_SWITCH("Left Out Enable", SND_SOC_NOPM, 0, 0,
+			    &ak4641_left_out_control),
+	SND_SOC_DAPM_SWITCH("Right Out Enable", SND_SOC_NOPM, 0, 0,
+			    &ak4641_right_out_control),
 
 	SND_SOC_DAPM_OUTPUT("LOUT"),
 	SND_SOC_DAPM_OUTPUT("ROUT"),
@@ -289,8 +297,10 @@ static const struct snd_soc_dapm_route ak4641_audio_map[] = {
 	{"Input Mux", "Voice DAC", "Voice DAC"},
 
 	/* Line Out */
-	{"LOUT", NULL, "Line Out"},
-	{"ROUT", NULL, "Line Out"},
+	{"LOUT", NULL, "Left Out Enable"},
+	{"ROUT", NULL, "Right Out Enable"},
+	{"Left Out Enable", "Switch", "Line Out"},
+	{"Right Out Enable", "Switch", "Line Out"},
 	{"Line Out", NULL, "Stereo Mixer"},
 
 	/* Mono 1 Out */
