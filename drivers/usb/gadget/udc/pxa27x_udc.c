@@ -1714,6 +1714,12 @@ static int udc_enable(struct pxa_udc *udc)
 	udc_writel(udc, UDCICR0, 0);
 	udc_writel(udc, UDCICR1, 0);
 	udc_clear_mask_UDCCR(udc, UDCCR_UDE);
+	/*
+	 * A boot loader or an earlier operating system can leave the endpoint
+	 * memory error bit set. It is cleared by writing one, and until then
+	 * a good configuration is still reported as broken.
+	 */
+	udc_writel(udc, UDCCR, UDCCR_EMCE);
 
 	ep0_idle(udc);
 	udc->gadget.speed = USB_SPEED_FULL;
