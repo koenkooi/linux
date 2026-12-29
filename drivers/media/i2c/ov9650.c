@@ -627,7 +627,7 @@ static int ov965x_set_white_balance(struct ov965x *ov965x, int awb)
 
 	ret = ov965x_read(ov965x, REG_COM8, &reg);
 	if (!ret) {
-		reg = awb ? reg | REG_COM8 : reg & ~REG_COM8;
+		reg = awb ? reg | COM8_AWB : reg & ~COM8_AWB;
 		ret = ov965x_write(ov965x, REG_COM8, reg);
 	}
 	if (!ret && !awb) {
