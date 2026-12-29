@@ -40,6 +40,12 @@ properties:
       by an even integer division, and never above a quarter of the input
       clock frequency. When absent, the interface does not drive MCLK.
 
+  "#clock-cells":
+    const: 0
+    description:
+      The clock provided is MCLK, at the rate "clock-frequency" results in.
+      A sensor clocked by the interface names it as its clock.
+
   dmas:
     items:
       - description: Y plane channel
@@ -109,6 +115,7 @@ examples:
         clocks = <&clks CLK_CAMERA>;
         clock-names = "ciclk";
         clock-frequency = <5000000>;
+        #clock-cells = <0>;
 
         port {
             qci_ep: endpoint {
