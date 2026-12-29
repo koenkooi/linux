@@ -353,6 +353,16 @@ static int tmio_mmc_probe(struct platform_device *pdev)
 		goto disable_clk;
 	}
 
+	/*
+	 * Waking the host resets the SD controller and reprograms the slot,
+	 * and an iPAQ hw6515 stops answering its card when that happens
+	 * between requests. Keep the host active. The clock gates are
+	 * critical, so little power is lost. The h3900 has its own wake-up
+	 * sequence and keeps autosuspend.
+	 */
+	if (!of_machine_is_compatible("hp,ipaq-h3900"))
+		pm_runtime_get_sync(dev);
+
 	return 0;
 
 disable_clk:
@@ -365,6 +375,8 @@ static void tmio_mmc_remove(struct platform_device *pdev)
 	struct tmio_mmc_host *host = platform_get_drvdata(pdev);
 	struct asic3 *asic = dev_get_drvdata(pdev->dev.parent);
 
+	if (!of_machine_is_compatible("hp,ipaq-h3900"))
+		pm_runtime_put_noidle(&pdev->dev);
 	tmio_mmc_host_remove(host);
 	/* The reset hook switched the slot rail on and nothing else switches it off. */
 	asic3_sd_set_power(asic, false);
