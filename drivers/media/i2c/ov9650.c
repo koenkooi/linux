@@ -17,6 +17,7 @@
 #include <linux/module.h>
 #include <linux/ratelimit.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/videodev2.h>
@@ -251,6 +252,7 @@ struct ov965x {
 	/* External master clock frequency */
 	unsigned long mclk_frequency;
 	struct clk *clk;
+	struct regulator *avdd;
 
 	/* Protects the struct fields below */
 	struct mutex lock;
@@ -533,10 +535,16 @@ static int ov965x_set_color_matrix(struct ov965x *ov965x)
 static int __ov965x_set_power(struct ov965x *ov965x, int on)
 {
 	if (on) {
-		int ret = clk_prepare_enable(ov965x->clk);
+		int ret = regulator_enable(ov965x->avdd);
 
 		if (ret)
 			return ret;
+
+		ret = clk_prepare_enable(ov965x->clk);
+		if (ret) {
+			regulator_disable(ov965x->avdd);
+			return ret;
+		}
 
 		gpiod_set_value_cansleep(ov965x->gpios[GPIO_PWDN], 0);
 		gpiod_set_value_cansleep(ov965x->gpios[GPIO_RST], 0);
@@ -546,6 +554,7 @@ static int __ov965x_set_power(struct ov965x *ov965x, int on)
 		gpiod_set_value_cansleep(ov965x->gpios[GPIO_PWDN], 1);
 
 		clk_disable_unprepare(ov965x->clk);
+		regulator_disable(ov965x->avdd);
 	}
 
 	ov965x->streaming = 0;
@@ -1566,6 +1575,12 @@ static int ov965x_probe(struct i2c_client *client)
 			return dev_err_probe(&client->dev, PTR_ERR(ov965x->clk),
 					     "failed to get the clock\n");
 		ov965x->mclk_frequency = clk_get_rate(ov965x->clk);
+
+		ov965x->avdd = devm_regulator_get(&client->dev, "avdd");
+		if (IS_ERR(ov965x->avdd))
+			return dev_err_probe(&client->dev,
+					     PTR_ERR(ov965x->avdd),
+					     "failed to get the supply\n");
 
 		ret = ov965x_configure_gpios(ov965x);
 		if (ret < 0)
