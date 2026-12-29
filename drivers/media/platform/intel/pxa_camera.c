@@ -1474,9 +1474,25 @@ static int pxac_vb2_queue_setup(struct vb2_queue *vq,
 static int pxac_vb2_start_streaming(struct vb2_queue *vq, unsigned int count)
 {
 	struct pxa_camera_dev *pcdev = vb2_get_drv_priv(vq);
+	struct pxa_buffer *buf, *tmp;
+	unsigned long flags;
+	int ret;
 
 	dev_dbg(pcdev_to_dev(pcdev), "%s(count=%d) active=%p\n",
 		__func__, count, pcdev->active);
+
+	ret = sensor_call(pcdev, video, s_stream, 1);
+	if (ret && ret != -ENOIOCTLCMD) {
+		spin_lock_irqsave(&pcdev->lock, flags);
+		list_for_each_entry_safe(buf, tmp, &pcdev->capture, queue) {
+			list_del_init(&buf->queue);
+			vb2_buffer_done(&buf->vbuf.vb2_buf,
+					VB2_BUF_STATE_QUEUED);
+		}
+		pxa_dma_stop_channels(pcdev);
+		spin_unlock_irqrestore(&pcdev->lock, flags);
+		return ret;
+	}
 
 	pcdev->buf_sequence = 0;
 	if (!pcdev->active)
@@ -1493,6 +1509,8 @@ static void pxac_vb2_stop_streaming(struct vb2_queue *vq)
 	dev_dbg(pcdev_to_dev(pcdev), "%s active=%p\n",
 		__func__, pcdev->active);
 	pxa_camera_stop_capture(pcdev);
+	cancel_work_sync(&pcdev->eof_bh_work);
+	sensor_call(pcdev, video, s_stream, 0);
 
 	list_for_each_entry_safe(buf, tmp, &pcdev->capture, queue)
 		pxa_camera_wakeup(pcdev, buf, VB2_BUF_STATE_ERROR);
