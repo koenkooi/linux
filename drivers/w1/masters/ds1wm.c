@@ -476,7 +476,7 @@ static void ds1wm_search(void *data, struct w1_master *master_dev,
 	while (true) {
 		++pass;
 		if (pass > 100) {
-			dev_dbg(dev, "too many attempts (100), search aborted\n");
+			dev_warn_once(dev, "too many attempts (100), search aborted\n");
 			return;
 		}
 
@@ -541,7 +541,7 @@ static void ds1wm_search(void *data, struct w1_master *master_dev,
 		ds1wm_reset(ds1wm_data);
 		mutex_unlock(&master_dev->bus_mutex);
 		if ((r_prime & ((u64)1 << 63)) && (d & ((u64)1 << 63))) {
-			dev_err(dev, "pass: %d bus error, retrying\n", pass);
+			dev_dbg(dev, "pass: %d bus error, retrying\n", pass);
 			continue; /* start over */
 		}
 
