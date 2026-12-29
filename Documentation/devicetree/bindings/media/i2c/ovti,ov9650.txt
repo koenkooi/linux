@@ -11,6 +11,7 @@ Optional Properties:
   Active is high.
 - powerdown-gpios: reference to the GPIO connected to the pwdn pin, if any.
   Active is high.
+- avdd-supply: regulator that powers the sensor, if it is switched.
 
 The device node shall contain one 'port' child node with one child 'endpoint'
 subnode for its digital output video port, in accordance with the video
