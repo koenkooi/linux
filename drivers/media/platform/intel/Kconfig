@@ -7,6 +7,7 @@ config VIDEO_PXA27x
 	depends on V4L_PLATFORM_DRIVERS
 	depends on VIDEO_DEV
 	depends on PXA27x || COMPILE_TEST
+	depends on COMMON_CLK
 	select VIDEOBUF2_DMA_SG
 	select SG_SPLIT
 	select V4L2_FWNODE

@@ -25,6 +25,7 @@
 #include <linux/time.h>
 #include <linux/platform_device.h>
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/dmaengine.h>
@@ -662,6 +663,7 @@ struct pxa_camera_dev {
 	 * one camera, they will have to modify this driver too
 	 */
 	struct clk		*clk;
+	struct clk_hw		mclk_hw;
 
 	unsigned int		irq;
 	void __iomem		*base;
@@ -2262,6 +2264,74 @@ out:
 	return err;
 }
 
+static int pxa_camera_mclk_prepare(struct clk_hw *hw)
+{
+	struct pxa_camera_dev *pcdev =
+		container_of(hw, struct pxa_camera_dev, mclk_hw);
+	u32 cicr4;
+	int ret;
+
+	ret = clk_prepare_enable(pcdev->clk);
+	if (ret)
+		return ret;
+
+	cicr4 = __raw_readl(pcdev->base + CICR4);
+	__raw_writel(cicr4 | CICR4_MCLK_EN | pcdev->mclk_divisor,
+		     pcdev->base + CICR4);
+
+	return 0;
+}
+
+static void pxa_camera_mclk_unprepare(struct clk_hw *hw)
+{
+	struct pxa_camera_dev *pcdev =
+		container_of(hw, struct pxa_camera_dev, mclk_hw);
+
+	/* MCLK stops with the input clock once the interface drops it too */
+	clk_disable_unprepare(pcdev->clk);
+}
+
+static unsigned long pxa_camera_mclk_recalc_rate(struct clk_hw *hw,
+						 unsigned long parent_rate)
+{
+	struct pxa_camera_dev *pcdev =
+		container_of(hw, struct pxa_camera_dev, mclk_hw);
+
+	return pcdev->mclk;
+}
+
+static const struct clk_ops pxa_camera_mclk_ops = {
+	.prepare = pxa_camera_mclk_prepare,
+	.unprepare = pxa_camera_mclk_unprepare,
+	.recalc_rate = pxa_camera_mclk_recalc_rate,
+};
+
+/*
+ * A sensor clocked from MCLK cannot be probed before the interface drives
+ * it. Providing MCLK as a clock makes the sensor wait for this driver.
+ */
+static int pxa_camera_register_mclk(struct pxa_camera_dev *pcdev,
+				    struct device *dev)
+{
+	struct clk_init_data init = {
+		.name = "cif_mclk",
+		.ops = &pxa_camera_mclk_ops,
+	};
+	int ret;
+
+	if (!(pcdev->platform_flags & PXA_CAMERA_MCLK_EN) ||
+	    !of_property_present(dev->of_node, "#clock-cells"))
+		return 0;
+
+	pcdev->mclk_hw.init = &init;
+	ret = devm_clk_hw_register(dev, &pcdev->mclk_hw);
+	if (ret)
+		return ret;
+
+	return devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get,
+					   &pcdev->mclk_hw);
+}
+
 static int pxa_camera_probe(struct platform_device *pdev)
 {
 	struct pxa_camera_dev *pcdev;
@@ -2389,6 +2459,10 @@ static int pxa_camera_probe(struct platform_device *pdev)
 	pxa_camera_activate(pcdev);
 
 	platform_set_drvdata(pdev, pcdev);
+
+	err = pxa_camera_register_mclk(pcdev, &pdev->dev);
+	if (err)
+		goto exit_deactivate;
 
 	err = pxa_camera_init_videobuf2(pcdev);
 	if (err)
