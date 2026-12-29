@@ -470,19 +470,6 @@
 	};
 
 	/*
-	 * The quick capture interface drives MCLK from its own divider but
-	 * registers no clock, and the sensor needs one. The ROM sets the
-	 * divider for the LCD base clock / 4, 26 MHz at the 104 MHz LCD
-	 * clock (UNVERIFIED).
-	 */
-	cam_mclk: clock-camera-mclk {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <26000000>;
-		clock-output-names = "cif_mclk";
-	};
-
-	/*
 	 * WinCE holds D1 high while the camera is open, likely the camera
 	 * module's supply or enable (UNVERIFIED). The sensor driver takes no
 	 * supply yet, so nothing consumes it and it stays off. WinCE also
@@ -1396,7 +1383,7 @@
 	camera@30 {
 		compatible = "ovti,ov9652";
 		reg = <0x30>;
-		clocks = <&cam_mclk>;
+		clocks = <&pxa_camera>;
 		reset-gpios = <&asic3 8 GPIO_ACTIVE_HIGH>;
 		powerdown-gpios = <&asic3 57 GPIO_ACTIVE_HIGH>;
 
@@ -1426,6 +1413,9 @@
  * 8-bit parallel YCbCr 4:2:2 in master mode. The polarities reproduce
  * the ROM's CICR4 bits, all clear; what they mean on the wires is
  * UNVERIFIED.
+ *
+ * The interface also clocks the sensor. The ROM sets the divider for the
+ * LCD base clock / 4, 26 MHz at the 104 MHz LCD clock (UNVERIFIED).
  */
 &pxa_camera {
 	pinctrl-names = "default";

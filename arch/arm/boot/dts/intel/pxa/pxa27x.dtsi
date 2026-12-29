@@ -164,6 +164,7 @@
 			clocks = <&clks CLK_CAMERA>;
 			clock-names = "ciclk";
 			clock-frequency = <5000000>;
+			#clock-cells = <0>;
 
 			status = "disabled";
 		};
