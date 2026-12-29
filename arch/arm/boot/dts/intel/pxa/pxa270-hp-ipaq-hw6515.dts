@@ -471,9 +471,8 @@
 
 	/*
 	 * WinCE holds D1 high while the camera is open, likely the camera
-	 * module's supply or enable (UNVERIFIED). The sensor driver takes no
-	 * supply yet, so nothing consumes it and it stays off. WinCE also
-	 * sets A0 when powering the camera, see reg_codec.
+	 * module's supply or enable (UNVERIFIED). WinCE also sets A0 when
+	 * powering the camera, see reg_codec.
 	 */
 	reg_camera: regulator-camera {
 		compatible = "regulator-fixed";
@@ -485,9 +484,8 @@
 	/*
 	 * A0 powers the codec; WinCE raises it before it touches the codec and
 	 * drops it in sleep. It also raises it for the camera, which shares
-	 * the I2C bus and whose driver takes no supply yet. Keep it on until
-	 * that driver can hold it, or it goes off under the camera whenever
-	 * the codec does not need it.
+	 * the I2C bus and does not name this supply. Keep it on, or it goes
+	 * off under the camera whenever the codec does not need it.
 	 */
 	reg_codec: regulator-codec {
 		compatible = "regulator-fixed";
@@ -1384,6 +1382,7 @@
 		compatible = "ovti,ov9652";
 		reg = <0x30>;
 		clocks = <&pxa_camera>;
+		avdd-supply = <&reg_camera>;
 		reset-gpios = <&asic3 8 GPIO_ACTIVE_HIGH>;
 		powerdown-gpios = <&asic3 57 GPIO_ACTIVE_HIGH>;
 
