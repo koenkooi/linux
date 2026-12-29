@@ -1159,6 +1159,10 @@ static void pxa_camera_eof_bh_work(struct work_struct *t)
 		"Camera interrupt status 0x%x\n",
 		__raw_readl(pcdev->base + CISR));
 
+	/* A second end of frame can run this with nothing left to fill */
+	if (list_empty(&pcdev->capture))
+		return;
+
 	/* Reset the FIFOs */
 	cifr = __raw_readl(pcdev->base + CIFR) | CIFR_RESET_F;
 	__raw_writel(cifr, pcdev->base + CIFR);
@@ -1363,15 +1367,24 @@ static void pxac_vb2_queue(struct vb2_buffer *vb)
 {
 	struct pxa_buffer *buf = vb2_to_pxa_buffer(vb);
 	struct pxa_camera_dev *pcdev = vb2_get_drv_priv(vb->vb2_queue);
+	unsigned long flags;
 
 	dev_dbg(pcdev_to_dev(pcdev),
 		 "%s(vb=%p) nb_channels=%d size=%lu active=%p\n",
 		__func__, vb, pcdev->channels, vb2_get_plane_payload(vb, 0),
 		pcdev->active);
 
+	spin_lock_irqsave(&pcdev->lock, flags);
+
 	list_add_tail(&buf->queue, &pcdev->capture);
 
 	pxa_dma_add_tail_buf(pcdev, buf);
+
+	/* The last completion stopped the capture; start it again */
+	if (vb2_is_streaming(vb->vb2_queue) && !pcdev->active)
+		pxa_camera_start_capture(pcdev);
+
+	spin_unlock_irqrestore(&pcdev->lock, flags);
 }
 
 /*
