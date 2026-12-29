@@ -274,6 +274,8 @@ struct ov965x {
 	int power;
 
 	u8 apply_frame_fmt;
+	/* the sensor holds the raw register setup */
+	bool raw_loaded;
 };
 
 struct i2c_rv {
@@ -338,6 +340,29 @@ static const struct i2c_rv ov965x_init_regs[] = {
 	{ REG_NULL, 0 }
 };
 
+/*
+ * 1280x1024 Bayer raw, from the "RAW Setting" table of the OmniVision
+ * OV9650/OV9653 software application note. It replaces the YUV setup as a
+ * whole and is written to a freshly reset sensor. The note gives 15 fps.
+ */
+static const struct i2c_rv ov965x_raw_sxga_regs[] = {
+	{ 0x11, 0x81 }, { 0x6b, 0x4a }, { 0x3b, 0x01 }, { 0x6a, 0x83 },
+	{ 0x13, 0xe2 }, { 0x10, 0x00 }, { 0x00, 0x00 }, { 0x01, 0x80 },
+	{ 0x02, 0x80 }, { 0x13, 0xe7 }, { 0x39, 0x50 }, { 0x38, 0x93 },
+	{ 0x37, 0x00 }, { 0x35, 0x81 }, { 0x0e, 0xa0 }, { 0xa8, 0x80 },
+	{ 0x12, 0x05 }, { 0x04, 0x00 }, { 0x0c, 0x00 }, { 0x0d, 0x00 },
+	{ 0x18, 0xbb }, { 0x17, 0x1b }, { 0x32, 0xa4 }, { 0x19, 0x01 },
+	{ 0x1a, 0x81 }, { 0x03, 0x12 }, { 0x1b, 0x00 }, { 0x16, 0x07 },
+	{ 0x33, 0xe2 }, { 0x34, 0xbf }, { 0x41, 0x00 }, { 0x96, 0x04 },
+	{ 0x3d, 0x19 }, { 0x69, 0x40 }, { 0x3a, 0x0d }, { 0x8e, 0x00 },
+	{ 0x3c, 0x73 }, { 0x8f, 0xdf }, { 0x8b, 0x06 }, { 0x8c, 0x20 },
+	{ 0x94, 0x88 }, { 0x95, 0x88 }, { 0x40, 0xc1 }, { 0x29, 0x3f },
+	{ 0x0f, 0x42 }, { 0xa5, 0x80 }, { 0x1e, 0x04 }, { 0xa9, 0xb8 },
+	{ 0xaa, 0x92 }, { 0xab, 0x0a }, { 0x24, 0x68 }, { 0x25, 0x5c },
+	{ 0x26, 0xc3 }, { 0x14, 0x2e },
+	{ REG_NULL, 0 }
+};
+
 #define NUM_FMT_REGS 14
 /*
  * COM7,  COM3,  COM4, HSTART, HSTOP, HREF, VSTART, VSTOP, VREF,
@@ -395,6 +420,8 @@ static const struct ov965x_pixfmt ov965x_formats[] = {
 	{ MEDIA_BUS_FMT_YVYU8_2X8, V4L2_COLORSPACE_JPEG, 0x04},
 	{ MEDIA_BUS_FMT_UYVY8_2X8, V4L2_COLORSPACE_JPEG, 0x0c},
 	{ MEDIA_BUS_FMT_VYUY8_2X8, V4L2_COLORSPACE_JPEG, 0x08},
+	/* SXGA only */
+	{ MEDIA_BUS_FMT_SBGGR8_1X8, V4L2_COLORSPACE_RAW, 0x00},
 };
 
 /*
@@ -539,6 +566,7 @@ static int ov965x_s_power(struct v4l2_subdev *sd, int on)
 		if (!ret && on) {
 			ret = ov965x_write_array(ov965x,
 						 ov965x_init_regs);
+			ov965x->raw_loaded = false;
 			ov965x->apply_frame_fmt = 1;
 			ov965x->ctrls.update = 1;
 		}
@@ -1093,6 +1121,10 @@ static int ov965x_enum_frame_sizes(struct v4l2_subdev *sd,
 
 	fse->code = ov965x_formats[i].code;
 
+	/* Raw output has the first, full size only */
+	if (fse->code == MEDIA_BUS_FMT_SBGGR8_1X8 && fse->index)
+		return -EINVAL;
+
 	fse->min_width  = ov965x_framesizes[fse->index].width;
 	fse->max_width  = fse->min_width;
 	fse->max_height = ov965x_framesizes[fse->index].height;
@@ -1242,7 +1274,13 @@ static int ov965x_set_fmt(struct v4l2_subdev *sd,
 		if (ov965x_formats[index].code == mf->code)
 			break;
 
-	mf->colorspace	= V4L2_COLORSPACE_JPEG;
+	if (ov965x_formats[index].code == MEDIA_BUS_FMT_SBGGR8_1X8) {
+		size = &ov965x_framesizes[0];
+		mf->width = size->width;
+		mf->height = size->height;
+	}
+
+	mf->colorspace	= ov965x_formats[index].colorspace;
 	mf->code	= ov965x_formats[index].code;
 	mf->field	= V4L2_FIELD_NONE;
 
@@ -1289,11 +1327,39 @@ static int ov965x_set_frame_size(struct ov965x *ov965x)
 	return ret;
 }
 
+static int ov965x_reset(struct ov965x *ov965x)
+{
+	int ret = ov965x_write(ov965x, REG_COM7, COM7_RESET);
+
+	fsleep(5000);
+	return ret;
+}
+
 static int __ov965x_set_params(struct ov965x *ov965x)
 {
 	struct ov965x_ctrls *ctrls = &ov965x->ctrls;
 	int ret = 0;
 	u8 reg;
+
+	if (ov965x->format.code == MEDIA_BUS_FMT_SBGGR8_1X8) {
+		ret = ov965x_reset(ov965x);
+		if (!ret)
+			ret = ov965x_write_array(ov965x, ov965x_raw_sxga_regs);
+		ov965x->raw_loaded = true;
+		ov965x->ctrls.update = 1;
+		return ret;
+	}
+	/* Nothing of the raw setup may survive into a YUV stream */
+	if (ov965x->raw_loaded) {
+		ret = ov965x_reset(ov965x);
+		if (!ret)
+			ret = ov965x_write_array(ov965x, ov965x_init_regs);
+		if (ret < 0)
+			return ret;
+		ov965x->raw_loaded = false;
+		ov965x->apply_frame_fmt = 1;
+		ov965x->ctrls.update = 1;
+	}
 
 	if (ov965x->apply_frame_fmt) {
 		reg = DEF_CLKRC + ov965x->fiv->clkrc_div;
