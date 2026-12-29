@@ -1455,9 +1455,9 @@
 	status = "okay";
 };
 
-/* A7 is the D+ pull-up, high to attach. */
+/* A7 is the D+ pull-up, low to attach. */
 &pxa27x_udc {
-	gpios = <&asic3 7 GPIO_ACTIVE_HIGH>;
+	gpios = <&asic3 7 GPIO_ACTIVE_LOW>;
 	usb-phy = <&usb_connector>;
 	status = "okay";
 };
