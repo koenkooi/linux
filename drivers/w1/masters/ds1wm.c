@@ -158,6 +158,8 @@ struct ds1wm_data {
 	 * and poll the status register instead.
 	 */
 	bool		irq_lost;
+	/* Family code of a lone slave that cannot be searched for, or 0 */
+	u8		sole_family;
 };
 
 static inline void ds1wm_write_register(struct ds1wm_data *ds1wm_data, u32 reg, u8 val)
@@ -466,6 +468,30 @@ static u8 ds1wm_reset_bus(void *data)
 	return 0;
 }
 
+/*
+ * Report a slave that does not answer Search ROM, under a ROM ID made of its
+ * family code and a zero serial number. With one slave on the bus the w1 core
+ * addresses it with Skip ROM, so the ID never goes out on the wire.
+ */
+static void ds1wm_search_sole(struct ds1wm_data *ds1wm_data,
+			      struct w1_master *master_dev,
+			      w1_slave_found_callback slave_found)
+{
+	u8 rom[8] = { ds1wm_data->sole_family };
+	__le64 rn;
+	int ret;
+
+	mutex_lock(&master_dev->bus_mutex);
+	ret = ds1wm_reset(ds1wm_data);
+	mutex_unlock(&master_dev->bus_mutex);
+	if (ret)
+		return;
+
+	rom[7] = w1_calc_crc8(rom, 7);
+	memcpy(&rn, rom, sizeof(rn));
+	slave_found(master_dev, le64_to_cpu(rn));
+}
+
 static void ds1wm_search(void *data, struct w1_master *master_dev,
 			 u8 search_type, w1_slave_found_callback slave_found)
 {
@@ -477,6 +503,12 @@ static void ds1wm_search(void *data, struct w1_master *master_dev,
 	u64 r_prime, d;
 	unsigned int slaves_found = 0;
 	unsigned int pass = 0;
+
+	if (ds1wm_data->sole_family) {
+		if (search_type == W1_SEARCH)
+			ds1wm_search_sole(ds1wm_data, master_dev, slave_found);
+		return;
+	}
 
 	dev_dbg(dev, "search begin\n");
 	while (true) {
@@ -581,7 +613,7 @@ static int ds1wm_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct ds1wm_data *ds1wm_data;
 	const struct ds1wm_driver_data *plat = dev_get_platdata(dev);
-	u32 bus_shift, reset_recover_delay;
+	u32 bus_shift, reset_recover_delay, sole_family = 0;
 	struct resource *res;
 	bool active_high;
 	int irq, ret;
@@ -616,6 +648,13 @@ static int ds1wm_probe(struct platform_device *pdev)
 	if (device_property_read_bool(dev, "dallas,active-high"))
 		active_high = true;
 
+	device_property_read_u32(dev, "dallas,sole-slave-family",
+				 &sole_family);
+	if (sole_family > 0xff) {
+		dev_err(dev, "illegal slave family %#x\n", sole_family);
+		return -EINVAL;
+	}
+
 	if (bus_shift > 2) {
 		dev_err(dev, "illegal bus-shift %u\n", bus_shift);
 		return -EINVAL;
@@ -628,6 +667,7 @@ static int ds1wm_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, ds1wm_data);
 	ds1wm_data->pdev = pdev;
 	ds1wm_data->bus_shift = bus_shift;
+	ds1wm_data->sole_family = sole_family;
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!res)
