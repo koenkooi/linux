@@ -54,6 +54,16 @@ properties:
       transaction. 0 is correct for any 1-Wire-spec-compliant slave --
       DS1WM's own reset/presence-detect timing is already exact.
 
+  dallas,sole-slave-family:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 0xff
+    description: >-
+      1-Wire family code of the only slave on the bus, for a slave that
+      does not take part in Search ROM. It is then taken to be present
+      whenever a bus reset is answered, and addressed with Skip ROM.
+      Some third-party handheld battery packs carry such a gauge.
+
   battery:
     $ref: /schemas/power/supply/maxim,ds2760.yaml#
     description: >-
