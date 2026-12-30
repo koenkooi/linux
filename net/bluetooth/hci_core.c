@@ -486,6 +486,15 @@ int hci_dev_open(__u16 dev)
 
 	err = hci_dev_do_open(hdev);
 
+	/* HCI_SETUP is still set if the power on done at registration
+	 * failed. The controller then works, but the management interface
+	 * has never been told that it exists. A user channel owner keeps
+	 * it to itself, so leave the announcement to a later open.
+	 */
+	if (!err && !hci_dev_test_flag(hdev, HCI_USER_CHANNEL) &&
+	    hci_dev_test_and_clear_flag(hdev, HCI_SETUP))
+		mgmt_index_added(hdev);
+
 done:
 	hci_dev_put(hdev);
 	return err;
