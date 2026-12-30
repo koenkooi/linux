@@ -928,6 +928,16 @@ static int asic3_irq_init(struct asic3 *asic)
 	irq_set_chained_handler_and_data(asic->irq, asic3_irq_handler, asic);
 
 	/*
+	 * A status bit left latched by whatever ran before holds the output
+	 * high, and the edge-only parent then never sees an edge again. Clear
+	 * them with the handler already in place, so that anything latching
+	 * from here on does produce one.
+	 */
+	for (bank = 0; bank < ASIC3_NUM_GPIO_BANKS; bank++)
+		asic3_write_register(asic, ASIC3_BANK_TO_BASE(bank) +
+				     ASIC3_GPIO_INT_STATUS, 0);
+
+	/*
 	 * The chained handler dereferences devres-managed memory, the mapping
 	 * and the IRQ domain, so unhook it from a devres action registered
 	 * after them: devres unwinds in reverse order and the handler is gone
