@@ -261,6 +261,8 @@
 /*
  * GLOBAL is set = enabled. The per-source bits are not uniform: UART_0,
  * UART_1 and TIMER are "1: mask, 0: enable", OWM is "0: mask, 1: enable".
+ * UART_0 appears to gate the register reads of the UART too, so it is not a
+ * bit to toggle around an interrupt.
  */
 #define ASIC2_INTMASK_GLOBAL		BIT(0)	/* must be set or nothing dispatches */
 #define ASIC2_INTMASK_UART_0		BIT(4)	/* 1: mask, 0: enable */

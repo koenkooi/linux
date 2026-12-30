@@ -34,8 +34,9 @@
  *
  * The bring-up of the block is split between the drivers that already
  * hold the relevant resource: this driver does the reset pulse and the
- * clocks, the ASIC2 core driver does the GPIO2/KPIO writes and the
- * per-source interrupt mask bits.
+ * clocks, the ASIC2 core driver does the GPIO2/KPIO writes and keeps the
+ * block's INTR gate open for as long as this device exists. The registers
+ * do not appear to answer reads while that gate is shut.
  */
 
 #include <linux/clk.h>

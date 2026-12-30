@@ -297,6 +297,9 @@ struct asic2 {
 	u32 kpio_storm_masked;
 	u32 gpio2_storm_masked;
 
+	/* The UART0 cell exists and holds the INTR gate of UART0 open */
+	bool uart0_gate_open;
+
 	struct irq_domain *domain;
 	struct gpio_chip gc;
 
@@ -567,30 +570,11 @@ static void asic2_irq_ack(struct irq_data *d)
 	asic2_write(asic, m->block_base + ASIC2_REG_INT_CLEAR, m->mask);
 }
 
-/*
- * UART0 and UART1 are the only two hwirqs that are also gated at the
- * chip-wide INTR block (ASIC2_INTR_MASK_AND_FLAG), besides the
- * InterruptEnable register of their own block. The polarity there is
- * inverted, 1 masks and 0 enables, and probe leaves both masked by default.
- */
-static u32 asic2_irq_intr_mask_bit(irq_hw_number_t hwirq)
-{
-	switch (hwirq) {
-	case ASIC2_IRQ_UART_0:
-		return ASIC2_INTMASK_UART_0;
-	case ASIC2_IRQ_UART_1:
-		return ASIC2_INTMASK_UART_1;
-	default:
-		return 0;
-	}
-}
-
 static void asic2_irq_mask(struct irq_data *d)
 {
 	struct asic2 *asic = irq_data_get_irq_chip_data(d);
 	irq_hw_number_t hwirq = irqd_to_hwirq(d);
 	const struct asic2_irq_map *m = &asic2_irq_map[hwirq];
-	u32 intr_bit = asic2_irq_intr_mask_bit(hwirq);
 	unsigned long flags;
 
 	if (m->block_base == ASIC2_KPIO_BASE) {
@@ -603,10 +587,6 @@ static void asic2_irq_mask(struct irq_data *d)
 	} else {
 		asic2_rmw(asic, m->block_base + ASIC2_REG_INT_ENABLE, m->mask, 0);
 	}
-
-	if (intr_bit)
-		asic2_rmw(asic, ASIC2_INTR_BASE + ASIC2_INTR_MASK_AND_FLAG,
-			  intr_bit, intr_bit);
 }
 
 static void asic2_irq_unmask(struct irq_data *d)
@@ -614,7 +594,6 @@ static void asic2_irq_unmask(struct irq_data *d)
 	struct asic2 *asic = irq_data_get_irq_chip_data(d);
 	irq_hw_number_t hwirq = irqd_to_hwirq(d);
 	const struct asic2_irq_map *m = &asic2_irq_map[hwirq];
-	u32 intr_bit = asic2_irq_intr_mask_bit(hwirq);
 	unsigned long flags;
 
 	/*
@@ -641,10 +620,6 @@ static void asic2_irq_unmask(struct irq_data *d)
 
 		asic2_rmw(asic, m->block_base + ASIC2_REG_INT_ENABLE, m->mask, m->mask);
 	}
-
-	if (intr_bit)
-		asic2_rmw(asic, ASIC2_INTR_BASE + ASIC2_INTR_MASK_AND_FLAG,
-			  intr_bit, 0);
 }
 
 /*
@@ -1994,12 +1969,17 @@ static int asic2_add_asic1_cells(struct asic2 *asic, struct resource *mem)
  * domain, so asic->domain is passed to devm_mfd_add_devices().
  *
  * The bring-up that the vendor software does in one function is split
- * three ways. This function does the GPIO2 and KPIO writes, because only
+ * in two. This function does the INTR, GPIO2 and KPIO writes, because only
  * this driver holds the lock that every other consumer of those registers
  * serializes through. The 8250 glue driver does the UART reset pulse and
- * owns its two named clocks. asic2_irq_mask() and asic2_irq_unmask() do
- * the per-source bit of the INTR block, since only this irq_chip owns that
- * register.
+ * owns its two named clocks.
+ *
+ * Bit 4 of INTR MaskAndFlag is opened here and stays open for as long as the
+ * cell exists. It is not only an interrupt mask: boot logs of an h3870
+ * indicate that with it set the UART does not answer register reads, which
+ * return whatever was last on the bus. It must be open before the first
+ * access of the cell and must not be toggled per interrupt. The interrupt is
+ * masked and unmasked through KPIO's InterruptEnable only.
  *
  * GPIO2 bit 15 is driven to a high output, which is normal operation as
  * low wakes and resets the radio. GPIO2 bit 4 (ASIC2_GPIO2_BT_RST) is
@@ -2023,10 +2003,26 @@ static const struct mfd_cell asic2_uart0_cell = {
 	.num_resources	= ARRAY_SIZE(asic2_uart0_resources),
 };
 
+static void asic2_uart0_gate_open(struct asic2 *asic)
+{
+	asic2_rmw(asic, ASIC2_INTR_BASE + ASIC2_INTR_MASK_AND_FLAG,
+		  ASIC2_INTMASK_UART_0, 0);
+}
+
+static void asic2_uart0_gate_close(void *data)
+{
+	struct asic2 *asic = data;
+
+	asic->uart0_gate_open = false;
+	asic2_rmw(asic, ASIC2_INTR_BASE + ASIC2_INTR_MASK_AND_FLAG,
+		  ASIC2_INTMASK_UART_0, ASIC2_INTMASK_UART_0);
+}
+
 static int asic2_add_uart_cell(struct asic2 *asic, struct resource *mem)
 {
 	struct device_node *np;
 	bool present;
+	int ret;
 
 	np = of_get_compatible_child(asic->dev->of_node,
 				     asic2_uart0_cell.of_compatible);
@@ -2037,6 +2033,13 @@ static int asic2_add_uart_cell(struct asic2 *asic, struct resource *mem)
 	of_node_put(np);
 	if (!present)
 		return 0;
+
+	asic2_uart0_gate_open(asic);
+	asic->uart0_gate_open = true;
+	/* Registered before the cell, so that devres closes it after the cell */
+	ret = devm_add_action_or_reset(asic->dev, asic2_uart0_gate_close, asic);
+	if (ret)
+		return ret;
 
 	/* Level before direction, as in asic2_gpio_direction_output() */
 	asic2_rmw(asic, ASIC2_GPIO_BASE + ASIC2_REG_DATA,
@@ -2087,7 +2090,25 @@ static int asic2_resume(struct device *dev)
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(asic2_pm_ops, NULL, asic2_resume);
+/*
+ * Nothing else opens the UART0 gate again, and it has to be open before
+ * device interrupts are back on: the UART does not appear to answer register
+ * reads with it closed, so its handler could not clear the interrupt.
+ */
+static int asic2_resume_noirq(struct device *dev)
+{
+	struct asic2 *asic = dev_get_drvdata(dev);
+
+	if (asic->uart0_gate_open)
+		asic2_uart0_gate_open(asic);
+
+	return 0;
+}
+
+static const struct dev_pm_ops asic2_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(NULL, asic2_resume)
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(NULL, asic2_resume_noirq)
+};
 
 /* ---------------------------------------------------------------------
  * Probe/lifecycle
@@ -2170,9 +2191,8 @@ static int asic2_probe(struct platform_device *pdev)
 	 * to clear it from. The UART and timer sources are masked rather than
 	 * left as the bootloader left them: no cell claims them, so nothing
 	 * could dispatch or acknowledge them if they asserted the line. The
-	 * UART0 source is unmasked again by asic2_irq_unmask() when the
-	 * "asic2-uart0" cell, which is added only for a board with a "serial"
-	 * child, requests its interrupt.
+	 * UART0 source is opened again by asic2_add_uart_cell(), for a board
+	 * with a "serial" child.
 	 */
 	asic2_rmw(asic, ASIC2_INTR_BASE + ASIC2_INTR_MASK_AND_FLAG,
 		  ASIC2_INTMASK_GLOBAL | ASIC2_INTMASK_OWM |
