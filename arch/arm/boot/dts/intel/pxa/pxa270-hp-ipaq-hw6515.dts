@@ -1282,6 +1282,11 @@
 		 * libinput rejects a device with such an axis.
 		 */
 		touchscreen-max-pressure = <8000>;
+		/*
+		 * The first conversions after a channel change are far off
+		 * on this panel and take milliseconds of samples to settle.
+		 */
+		ti,settle-delay-usec = /bits/ 16 <500>;
 	};
 };
 
