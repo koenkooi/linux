@@ -215,6 +215,13 @@
 			dallas,active-high;
 
 			/*
+			 * A third-party battery pack has been seen whose gauge
+			 * reads fine with Skip ROM but does not take part in
+			 * Search ROM. 0x30 is the DS2760.
+			 */
+			dallas,sole-slave-family = <0x30>;
+
+			/*
 			 * hw6515-ac first: the gauge takes a charge status
 			 * from the first supplier that has one.
 			 */
