@@ -247,7 +247,8 @@ static int ds1wm_poll_int(struct ds1wm_data *ds1wm_data,
 		goto out;
 	}
 
-	ret = read_poll_timeout(ds1wm_read_register, *intr, *intr & mask, 100,
+	ret = read_poll_timeout(ds1wm_read_register, *intr,
+				(*intr & mask) == mask, 100,
 				jiffies_to_usecs(DS1WM_TIMEOUT), false,
 				ds1wm_data, DS1WM_INT);
 out:
@@ -328,7 +329,12 @@ static int ds1wm_write(struct ds1wm_data *ds1wm_data, u8 data)
 	ds1wm_data->write_complete = NULL;
 	if (!timeleft) {
 		u8 intr = 0;
-		int ret = ds1wm_poll_int(ds1wm_data, &write_done, DS1WM_INT_TSRE, &intr);
+		/*
+		 * The shift register still reads empty until the byte has
+		 * moved there from the transmit buffer, so want both empty.
+		 */
+		int ret = ds1wm_poll_int(ds1wm_data, &write_done,
+					 DS1WM_INT_TBE | DS1WM_INT_TSRE, &intr);
 
 		if (ret < 0) {
 			dev_err(&ds1wm_data->pdev->dev,
