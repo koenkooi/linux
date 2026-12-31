@@ -1238,7 +1238,7 @@ static const struct tmio_mmc_data asic3_sd_cell_data = {
 	 * SD_CTRL reports the slot in the "_A" status bits only.
 	 */
 	.flags		= TMIO_MMC_CD_IN_ALT_BITS | TMIO_MMC_EDGE_IRQ_PARENT |
-			  TMIO_MMC_NO_AUTO_CMD12_ON_ERROR,
+			  TMIO_MMC_NO_AUTO_CMD12_ON_ERROR | TMIO_MMC_SDIO_IRQ,
 	/*
 	 * The read engine of the vendor SD driver clamps every CMD18 chunk
 	 * to 128 blocks, which also bounds the longest run of hard-IRQ PIO
