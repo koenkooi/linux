@@ -40,6 +40,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/hrtimer.h>
 #include <linux/err.h>
 #include <linux/io.h>
 #include <linux/mfd/asic2.h>
@@ -48,6 +49,7 @@
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/serial_8250.h>
+#include <linux/serial_reg.h>
 
 #include "8250.h"
 
@@ -55,12 +57,83 @@
 
 struct asic2_uart_priv {
 	struct uart_8250_port *uport;
+	/*
+	 * The port's interrupt comes through ASIC2's INTR block, which runs
+	 * on a time base derived from 32.768 kHz: measured on an h3870, it
+	 * arrives about 4 ms late at the fastest prescaler setting, while the
+	 * receive FIFO fills in 0.7 ms at 230400 baud. This timer drains the
+	 * FIFO in between.
+	 */
+	struct hrtimer poll;
+	ktime_t poll_interval;
 };
 
 static void asic2_uart_reset_pulse(void __iomem *base)
 {
 	writel_relaxed(1, base + ASIC2_UART_RESET);
 	writel_relaxed(0, base + ASIC2_UART_RESET);
+}
+
+/* The longest the FIFO can be left alone before the interrupt is too late */
+#define ASIC2_UART_IRQ_LATENCY_NS	(4 * NSEC_PER_MSEC)
+#define ASIC2_UART_FIFO_SIZE		16
+
+static enum hrtimer_restart asic2_uart_poll(struct hrtimer *timer)
+{
+	struct asic2_uart_priv *priv = container_of(timer,
+						    struct asic2_uart_priv,
+						    poll);
+	struct uart_port *port = &priv->uport->port;
+
+	/* Receive data below the trigger level does not show in IIR */
+	serial8250_handle_irq(port, UART_IIR_RDI);
+	hrtimer_forward_now(timer, priv->poll_interval);
+
+	return HRTIMER_RESTART;
+}
+
+static int asic2_uart_startup(struct uart_port *port)
+{
+	struct asic2_uart_priv *priv = port->private_data;
+	int ret = serial8250_do_startup(port);
+
+	if (!ret && priv->poll_interval)
+		hrtimer_start(&priv->poll, priv->poll_interval,
+			      HRTIMER_MODE_REL_SOFT);
+
+	return ret;
+}
+
+static void asic2_uart_shutdown(struct uart_port *port)
+{
+	struct asic2_uart_priv *priv = port->private_data;
+
+	hrtimer_cancel(&priv->poll);
+	serial8250_do_shutdown(port);
+}
+
+static void asic2_uart_set_termios(struct uart_port *port,
+				   struct ktermios *termios,
+				   const struct ktermios *old)
+{
+	struct asic2_uart_priv *priv = port->private_data;
+	unsigned int baud;
+	u64 byte_ns;
+
+	serial8250_do_set_termios(port, termios, old);
+
+	baud = tty_termios_baud_rate(termios);
+	byte_ns = baud ? div_u64(10ULL * NSEC_PER_SEC, baud) : 0;
+
+	hrtimer_cancel(&priv->poll);
+	/* Poll only at rates where the interrupt alone would overrun */
+	if (byte_ns && byte_ns * ASIC2_UART_FIFO_SIZE < ASIC2_UART_IRQ_LATENCY_NS * 2) {
+		priv->poll_interval = ns_to_ktime(byte_ns * ASIC2_UART_FIFO_SIZE / 2);
+		hrtimer_start(&priv->poll, priv->poll_interval,
+			      HRTIMER_MODE_REL_SOFT);
+	} else {
+		priv->poll_interval = 0;
+	}
 }
 
 static int asic2_uart_probe(struct platform_device *pdev)
@@ -105,6 +178,13 @@ static int asic2_uart_probe(struct platform_device *pdev)
 
 	asic2_uart_reset_pulse(base);
 
+	hrtimer_setup(&priv->poll, asic2_uart_poll, CLOCK_MONOTONIC,
+		      HRTIMER_MODE_REL_SOFT);
+
+	uart.port.private_data	= priv;
+	uart.port.startup	= asic2_uart_startup;
+	uart.port.shutdown	= asic2_uart_shutdown;
+	uart.port.set_termios	= asic2_uart_set_termios;
 	uart.port.dev		= dev;
 	uart.port.mapbase	= mem->start;
 	uart.port.membase	= base;
