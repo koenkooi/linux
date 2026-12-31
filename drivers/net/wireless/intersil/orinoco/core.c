@@ -2381,6 +2381,9 @@ int orinoco_if_add(struct orinoco_private *priv,
 	netif_carrier_off(dev);
 
 	eth_hw_addr_set(dev, wiphy->perm_addr);
+	/* Lets userspace replace it with a stable one */
+	if (priv->random_mac)
+		dev->addr_assign_type = NET_ADDR_RANDOM;
 
 	dev->base_addr = base_addr;
 	dev->irq = irq;

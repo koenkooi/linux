@@ -200,6 +200,8 @@ struct orinoco_private {
 	unsigned int fw_no_pda:1;
 	/* SRAM width found in genesis mode, for the built-in records */
 	unsigned int fw_ram16:1;
+	/* The MAC address was made up by the driver */
+	unsigned int random_mac:1;
 	/* The current connection is WPA2-PSK with host-side CCMP (Prism): the
 	 * firmware sends and receives the cipher untouched (HOSTENCRYPT/
 	 * HOSTDECRYPT), EAPOL goes in the clear, the RSN element rides in

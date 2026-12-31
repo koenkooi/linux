@@ -407,6 +407,7 @@ int orinoco_hw_read_card_settings(struct orinoco_private *priv, u8 *dev_addr)
 	/* A card run without a PDA has no address of its own */
 	if (priv->fw_no_pda && !is_valid_ether_addr(dev_addr)) {
 		eth_random_addr(dev_addr);
+		priv->random_mac = 1;
 		dev_warn(dev, "no MAC address on this card, using a random one\n");
 	}
 
