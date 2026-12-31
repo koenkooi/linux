@@ -26,6 +26,12 @@
 #include <linux/skbuff.h>
 #include <linux/bitrev.h>
 #include <linux/crc-ccitt.h>
+#include <linux/completion.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
+#include <linux/mod_devicetable.h>
+#include <linux/property.h>
+#include <linux/serdev.h>
 #include <linux/unaligned.h>
 
 #include <net/bluetooth/bluetooth.h>
@@ -40,6 +46,14 @@ static bool hciextn = true;
 
 #define BCSP_ACK_PKT	0x05
 #define BCSP_LE_PKT	0x06
+
+/* Link establishment, run by the driver for a controller it powers itself */
+enum bcsp_link_state {
+	BCSP_LINK_OFF,
+	BCSP_LINK_SHY,		/* sending sync, no answer yet */
+	BCSP_LINK_CURIOUS,	/* sending conf */
+	BCSP_LINK_UP,
+};
 
 struct bcsp_struct {
 	struct sk_buff_head unack;	/* Unack'ed packets queue */
@@ -72,6 +86,9 @@ struct bcsp_struct {
 
 	/* Reliable packet sequence number - used to assign seq to each rel pkt. */
 	u8	msgq_txseq;
+
+	enum bcsp_link_state link_state;
+	struct completion link_up;
 };
 
 /* ---- BCSP CRC calculation ---- */
@@ -370,38 +387,71 @@ static void bcsp_pkt_cull(struct bcsp_struct *bcsp)
 		BT_ERR("Removed only %u out of %u pkts", i, pkts_to_be_removed);
 }
 
-/* Handle BCSP link-establishment packets. When we
- * detect a "sync" packet, symptom that the BT module has reset,
- * we do nothing :) (yet)
+static const u8 bcsp_le_sync[4] = { 0xda, 0xdc, 0xed, 0xed };
+static const u8 bcsp_le_sync_rsp[4] = { 0xac, 0xaf, 0xef, 0xee };
+static const u8 bcsp_le_conf[4] = { 0xad, 0xef, 0xac, 0xed };
+static const u8 bcsp_le_conf_rsp[4] = { 0xde, 0xad, 0xd0, 0xd0 };
+
+static void bcsp_le_send(struct hci_uart *hu, const u8 *msg)
+{
+	struct bcsp_struct *bcsp = hu->priv;
+	struct sk_buff *nskb = alloc_skb(4, GFP_ATOMIC);
+
+	if (!nskb)
+		return;
+	skb_put_data(nskb, msg, 4);
+	hci_skb_pkt_type(nskb) = BCSP_LE_PKT;
+
+	skb_queue_head(&bcsp->unrel, nskb);
+	hci_uart_tx_wakeup(hu);
+}
+
+/* Handle BCSP link-establishment packets. A controller attached from
+ * userspace had its link set up by the program that attached it; only
+ * "conf" is answered then. For a controller bound through serdev the
+ * whole exchange happens here.
  */
 static void bcsp_handle_le_pkt(struct hci_uart *hu)
 {
 	struct bcsp_struct *bcsp = hu->priv;
-	u8 conf_pkt[4]     = { 0xad, 0xef, 0xac, 0xed };
-	u8 conf_rsp_pkt[4] = { 0xde, 0xad, 0xd0, 0xd0 };
-	u8 sync_pkt[4]     = { 0xda, 0xdc, 0xed, 0xed };
+	enum bcsp_link_state state = READ_ONCE(bcsp->link_state);
+	const u8 *msg;
 
-	/* spot "conf" pkts and reply with a "conf rsp" pkt */
-	if (bcsp->rx_skb->len < 8)
+	if (bcsp->rx_skb->len < 8 || bcsp->rx_skb->data[1] >> 4 != 4 ||
+	    bcsp->rx_skb->data[2] != 0)
+		return;
+	msg = &bcsp->rx_skb->data[4];
+
+	if (hu->serdev && state == BCSP_LINK_OFF)
 		return;
 
-	if (bcsp->rx_skb->data[1] >> 4 == 4 && bcsp->rx_skb->data[2] == 0 &&
-	    !memcmp(&bcsp->rx_skb->data[4], conf_pkt, 4)) {
-		struct sk_buff *nskb = alloc_skb(4, GFP_ATOMIC);
-
+	if (!memcmp(msg, bcsp_le_conf, 4)) {
 		BT_DBG("Found a LE conf pkt");
-		if (!nskb)
-			return;
-		skb_put_data(nskb, conf_rsp_pkt, 4);
-		hci_skb_pkt_type(nskb) = BCSP_LE_PKT;
-
-		skb_queue_head(&bcsp->unrel, nskb);
-		hci_uart_tx_wakeup(hu);
-	}
-	/* Spot "sync" pkts. If we find one...disaster! */
-	else if (bcsp->rx_skb->data[1] >> 4 == 4 && bcsp->rx_skb->data[2] == 0 &&
-		 !memcmp(&bcsp->rx_skb->data[4], sync_pkt, 4)) {
-		BT_ERR("Found a LE sync pkt, card has reset");
+		if (state != BCSP_LINK_SHY)
+			bcsp_le_send(hu, bcsp_le_conf_rsp);
+	} else if (!memcmp(msg, bcsp_le_sync, 4)) {
+		if (!hu->serdev) {
+			BT_ERR("Found a LE sync pkt, card has reset");
+		} else if (state == BCSP_LINK_UP) {
+			/* The core closes and reopens the device, which
+			 * sets the link up again.
+			 */
+			WRITE_ONCE(bcsp->link_state, BCSP_LINK_OFF);
+			bt_dev_err(hu->hdev, "controller has reset");
+			hci_reset_dev(hu->hdev);
+		} else {
+			bcsp_le_send(hu, bcsp_le_sync_rsp);
+		}
+	} else if (!memcmp(msg, bcsp_le_sync_rsp, 4)) {
+		if (hu->serdev && state == BCSP_LINK_SHY) {
+			WRITE_ONCE(bcsp->link_state, BCSP_LINK_CURIOUS);
+			bcsp_le_send(hu, bcsp_le_conf);
+		}
+	} else if (!memcmp(msg, bcsp_le_conf_rsp, 4)) {
+		if (hu->serdev && state == BCSP_LINK_CURIOUS) {
+			WRITE_ONCE(bcsp->link_state, BCSP_LINK_UP);
+			complete(&bcsp->link_up);
+		}
 	}
 }
 
@@ -713,6 +763,7 @@ static int bcsp_open(struct hci_uart *hu)
 	skb_queue_head_init(&bcsp->unrel);
 
 	timer_setup(&bcsp->tbcsp, bcsp_timed_event, 0);
+	init_completion(&bcsp->link_up);
 
 	bcsp->rx_state = BCSP_W4_PKT_DELIMITER;
 
@@ -745,24 +796,171 @@ static int bcsp_close(struct hci_uart *hu)
 	return 0;
 }
 
+#ifdef CONFIG_BT_HCIUART_SERDEV
+/* How long the supply stays off, and how long to try for a link */
+#define BCSP_POWER_OFF_MS	2000
+#define BCSP_LE_PERIOD_MS	250
+#define BCSP_LE_TRIES		20
+
+struct bcsp_serdev {
+	struct hci_uart hu;	/* must be first, hci_serdev uses drvdata */
+	struct gpio_desc *enable;
+	u32 speed;
+};
+
+static void bcsp_serdev_power_off(struct bcsp_serdev *bdev)
+{
+	struct bcsp_struct *bcsp = bdev->hu.priv;
+
+	WRITE_ONCE(bcsp->link_state, BCSP_LINK_OFF);
+	gpiod_set_value_cansleep(bdev->enable, 0);
+}
+
+/* A CSR controller keeps its link state until it loses power, and then
+ * ignores a host that starts over, so every setup begins with a power cycle.
+ */
+static int bcsp_serdev_setup(struct hci_uart *hu)
+{
+	struct bcsp_serdev *bdev = container_of(hu, struct bcsp_serdev, hu);
+	struct bcsp_struct *bcsp = hu->priv;
+	unsigned int i;
+	int err;
+
+	bcsp_serdev_power_off(bdev);
+	msleep(BCSP_POWER_OFF_MS);
+
+	timer_delete_sync(&bcsp->tbcsp);
+	skb_queue_purge(&bcsp->unack);
+	skb_queue_purge(&bcsp->rel);
+	skb_queue_purge(&bcsp->unrel);
+	bcsp->msgq_txseq = 0;
+	bcsp->rxseq_txack = 0;
+	bcsp->rxack = 0;
+	bcsp->txack_req = 0;
+
+	serdev_device_set_flow_control(hu->serdev, false);
+	serdev_device_set_baudrate(hu->serdev, bdev->speed);
+	err = serdev_device_set_parity(hu->serdev, SERDEV_PARITY_EVEN);
+	if (err)
+		return err;
+
+	reinit_completion(&bcsp->link_up);
+	WRITE_ONCE(bcsp->link_state, BCSP_LINK_SHY);
+	gpiod_set_value_cansleep(bdev->enable, 1);
+
+	for (i = 0; i < BCSP_LE_TRIES; i++) {
+		bcsp_le_send(hu, READ_ONCE(bcsp->link_state) == BCSP_LINK_SHY ?
+				 bcsp_le_sync : bcsp_le_conf);
+		if (wait_for_completion_timeout(&bcsp->link_up,
+						msecs_to_jiffies(BCSP_LE_PERIOD_MS)))
+			return 0;
+	}
+
+	bt_dev_err(hu->hdev, "no BCSP link with the controller");
+	bcsp_serdev_power_off(bdev);
+	return -ETIMEDOUT;
+}
+
+static int bcsp_setup(struct hci_uart *hu)
+{
+	return hu->serdev ? bcsp_serdev_setup(hu) : 0;
+}
+
+static int bcsp_serdev_shutdown(struct hci_dev *hdev)
+{
+	struct hci_uart *hu = hci_get_drvdata(hdev);
+
+	bcsp_serdev_power_off(container_of(hu, struct bcsp_serdev, hu));
+	return 0;
+}
+#endif
+
 static const struct hci_uart_proto bcsp = {
 	.id		= HCI_UART_BCSP,
 	.name		= "BCSP",
+	.manufacturer	= 10,	/* Cambridge Silicon Radio */
 	.open		= bcsp_open,
 	.close		= bcsp_close,
 	.enqueue	= bcsp_enqueue,
 	.dequeue	= bcsp_dequeue,
 	.recv		= bcsp_recv,
-	.flush		= bcsp_flush
+	.flush		= bcsp_flush,
+#ifdef CONFIG_BT_HCIUART_SERDEV
+	.setup		= bcsp_setup,
+#endif
 };
+
+#ifdef CONFIG_BT_HCIUART_SERDEV
+static int bcsp_serdev_probe(struct serdev_device *serdev)
+{
+	struct device *dev = &serdev->dev;
+	struct bcsp_serdev *bdev;
+	int err;
+
+	bdev = devm_kzalloc_obj(dev, *bdev);
+	if (!bdev)
+		return -ENOMEM;
+
+	bdev->hu.serdev = serdev;
+	serdev_device_set_drvdata(serdev, &bdev->hu);
+
+	/* Off until setup, so that nothing arrives before there is an hdev */
+	bdev->enable = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
+	if (IS_ERR(bdev->enable))
+		return dev_err_probe(dev, PTR_ERR(bdev->enable),
+				     "no enable GPIO\n");
+
+	bdev->speed = 115200;
+	device_property_read_u32(dev, "max-speed", &bdev->speed);
+
+	err = hci_uart_register_device(&bdev->hu, &bcsp);
+	if (err)
+		return err;
+
+	hci_set_quirk(bdev->hu.hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
+	bdev->hu.hdev->shutdown = bcsp_serdev_shutdown;
+
+	return 0;
+}
+
+static void bcsp_serdev_remove(struct serdev_device *serdev)
+{
+	struct hci_uart *hu = serdev_device_get_drvdata(serdev);
+	struct bcsp_serdev *bdev = container_of(hu, struct bcsp_serdev, hu);
+
+	hci_uart_unregister_device(hu);
+	gpiod_set_value_cansleep(bdev->enable, 0);
+}
+
+static const struct of_device_id bcsp_of_match[] = {
+	{ .compatible = "csr,bluecore" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, bcsp_of_match);
+
+static struct serdev_device_driver bcsp_serdev_driver = {
+	.probe = bcsp_serdev_probe,
+	.remove = bcsp_serdev_remove,
+	.driver = {
+		.name = "hci_uart_bcsp",
+		.of_match_table = bcsp_of_match,
+	},
+};
+#endif
 
 int __init bcsp_init(void)
 {
+#ifdef CONFIG_BT_HCIUART_SERDEV
+	serdev_device_driver_register(&bcsp_serdev_driver);
+#endif
 	return hci_uart_register_proto(&bcsp);
 }
 
 int __exit bcsp_deinit(void)
 {
+#ifdef CONFIG_BT_HCIUART_SERDEV
+	serdev_device_driver_unregister(&bcsp_serdev_driver);
+#endif
 	return hci_uart_unregister_proto(&bcsp);
 }
 
