@@ -820,12 +820,23 @@ irqreturn_t tmio_mmc_irq(int irq, void *devid)
 	if (host->pdata->flags & TMIO_MMC_EDGE_IRQ_PARENT) {
 		bool handled = false;
 		int budget = 32;
+		bool sdio;
 
 		do {
+			/*
+			 * SDIO has its own status register behind the same
+			 * pin, so look at it on every pass.
+			 */
+			sdio = __tmio_mmc_sdio_irq(host);
+			handled |= sdio;
+
 			status = sd_ctrl_read16_and_16_as_32(host, CTL_STATUS);
 			ireg = status & TMIO_MASK_IRQ & ~host->sdcard_irq_mask;
-			if (!ireg)
+			if (!ireg) {
+				if (sdio)
+					continue;
 				break;
+			}
 
 			/*
 			 * Write 0 only to non-dispatchable status bits. Ones
@@ -844,8 +855,7 @@ irqreturn_t tmio_mmc_irq(int irq, void *devid)
 				tmio_mmc_disable_mmc_irqs(host, TMIO_MASK_CMD);
 
 			if (!__tmio_mmc_card_detect_irq(host, ireg, status) &&
-			    !__tmio_mmc_sdcard_irq(host, ireg, status) &&
-			    !__tmio_mmc_sdio_irq(host))
+			    !__tmio_mmc_sdcard_irq(host, ireg, status))
 				break;
 
 			handled = true;
