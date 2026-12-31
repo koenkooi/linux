@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/bluetooth/csr,bluecore.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: CSR BlueCore Bluetooth controller on a UART, using BCSP
+
+maintainers:
+  - Koen Kooi <koen@dominion.thruhere.net>
+
+description:
+  Cambridge Silicon Radio BlueCore controller whose host transport is a UART
+  running BCSP with even parity. The controller keeps the state of its BCSP
+  link until it loses power, so the host needs to be able to switch it off.
+
+properties:
+  compatible:
+    const: csr,bluecore
+
+  enable-gpios:
+    maxItems: 1
+    description: Switches the supply of the controller, asserted for on.
+
+  max-speed:
+    description:
+      The baud rate the controller is configured for. BCSP does not
+      negotiate it.
+    default: 115200
+
+required:
+  - compatible
+  - enable-gpios
+
+allOf:
+  - $ref: /schemas/serial/serial-peripheral-props.yaml#
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    serial {
+        bluetooth {
+            compatible = "csr,bluecore";
+            enable-gpios = <&gpio 11 GPIO_ACTIVE_HIGH>;
+            max-speed = <230400>;
+        };
+    };

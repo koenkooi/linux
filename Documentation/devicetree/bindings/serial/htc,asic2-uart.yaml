@@ -13,8 +13,8 @@ description: >-
   ASIC2 is a companion ASIC found on the HP/Compaq iPAQ h38xx/h39xx family
   (see htc,asic2.yaml). Its UART0 and UART1 blocks are a pair of
   16550A-compatible register windows with a 4-byte stride. UART0 is the
-  Bluetooth transport of the h3870/h3875, a CSR BlueCore radio attached
-  from userspace with hciattach, so no child node is described for it.
+  Bluetooth transport of the h3870/h3875, a CSR BlueCore radio described
+  by a "bluetooth" child (see net/bluetooth/csr,bluecore.yaml).
 
   This node is always a child of an htc,asic2 node and has no reg of its
   own. The parent driver hands the cell its register sub-window and its
@@ -61,6 +61,7 @@ unevaluatedProperties: false
 examples:
   - |
     #include <dt-bindings/clock/htc,asic2.h>
+    #include <dt-bindings/gpio/gpio.h>
     #include <dt-bindings/interrupt-controller/irq.h>
 
     asic2: companion-chip@49000000 {
@@ -77,6 +78,12 @@ examples:
             clock-frequency = <3686400>;
             clocks = <&asic2 ASIC2_CLK_SLOW_UART_0>, <&asic2 ASIC2_CLK_EX1>;
             clock-names = "sel", "ex1";
+
+            bluetooth {
+                compatible = "csr,bluecore";
+                enable-gpios = <&asic1 11 GPIO_ACTIVE_HIGH>;
+                max-speed = <230400>;
+            };
         };
     };
 
