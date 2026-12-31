@@ -14,13 +14,10 @@
  *
  *  Hamming ecc when reading oob only
  *
- *  According to the M-Sys documentation, this device is also available in a
- *  "dual-die" configuration having a 256MB capacity, but no mechanism for
- *  detecting this variant is documented.  Currently this driver assumes 128MB
- *  capacity.
- *
- *  Support for multiple cascaded devices ("floors").  Not sure which gadgets
- *  contain multiple G4s in a cascaded configuration, if any.
+ *  The device also comes in a "dual-die" 256MB configuration, and can be
+ *  cascaded.  Each die or cascaded chip is a "floor", selected through
+ *  DEVICESELECT and presented here as one more NAND target.  Floors are
+ *  counted by reading the ID registers of each, as TrueFFS does.
  *
  */
 
@@ -81,6 +78,8 @@ MODULE_PARM_DESC(ignore_badblocks, "no badblock checking performed");
 #define DOCG4_PAGES_PER_BLOCK  0x200
 #define DOCG4_BLOCK_SIZE       (DOCG4_PAGES_PER_BLOCK * DOCG4_PAGE_SIZE)
 #define DOCG4_NUMBLOCKS        (DOCG4_CHIP_SIZE / DOCG4_BLOCK_SIZE)
+/* stacked dies, "floors", that DEVICESELECT can address */
+#define DOCG4_MAX_FLOORS       4
 
 struct docg4_priv {
 	struct nand_controller base;
@@ -98,8 +97,8 @@ struct docg4_priv {
 	uint8_t oob_buf[16];
 	uint8_t ecc_buf[7];
 	bool windows_layout;
-	DECLARE_BITMAP(factory_bad, DOCG4_NUMBLOCKS);
-	u8 linux_bbt[DOCG4_NUMBLOCKS / 4];
+	DECLARE_BITMAP(factory_bad, DOCG4_MAX_FLOORS * DOCG4_NUMBLOCKS);
+	u8 linux_bbt[DOCG4_MAX_FLOORS * DOCG4_NUMBLOCKS / 4];
 	int oob_page;
 	struct bch_control *bch;
 };
@@ -365,24 +364,23 @@ static int docg4_wait(struct nand_chip *nand)
 	return status;
 }
 
+static void docg4_select_floor(void __iomem *docptr, unsigned int floor)
+{
+	/* TrueFFS writes the floor number to both bytes */
+	writew(floor * 0x0101, docptr + DOC_DEVICESELECT);
+	write_nop(docptr);
+}
+
 static void docg4_select_chip(struct nand_chip *nand, int chip)
 {
-	/*
-	 * Select among multiple cascaded chips ("floors").  Multiple floors are
-	 * not yet supported, so the only valid non-negative value is 0.
-	 */
 	struct docg4_priv *doc = nand_get_controller_data(nand);
-	void __iomem *docptr = doc->virtadr;
 
 	dev_dbg(doc->dev, "%s: chip %d\n", __func__, chip);
 
 	if (chip < 0)
 		return;		/* deselected */
 
-	if (chip > 0)
-		dev_warn(doc->dev, "multiple floors currently unsupported\n");
-
-	writew(0, docptr + DOC_DEVICESELECT);
+	docg4_select_floor(doc->virtadr, chip);
 }
 
 static void reset(struct mtd_info *mtd)
@@ -1088,58 +1086,69 @@ static int read_factory_bbt(struct mtd_info *mtd)
 	struct nand_chip *nand = mtd_to_nand(mtd);
 	struct docg4_priv *doc = nand_get_controller_data(nand);
 	uint8_t *buf;
-	int i, block;
-	__u32 eccfailed_stats = mtd->ecc_stats.failed;
+	int i, block, floor;
+	__u32 eccfailed_stats;
 
 	buf = kzalloc(DOCG4_PAGE_SIZE, GFP_KERNEL);
 	if (buf == NULL)
 		return -ENOMEM;
 
-	docg4_read_page(nand, buf, 0, DOCG4_FACTORY_BBT_PAGE);
-
-	/*
-	 * If no memory-based bbt was created, exit.  This will happen if module
-	 * parameter ignore_badblocks is set.  Then why even call this function?
-	 * For an unknown reason, block erase always fails if it's the first
-	 * operation after device power-up.  The above read ensures it never is.
-	 * Ugly, I know.
-	 */
-	if (nand->bbt == NULL)  /* no memory-based bbt */
-		goto exit;
-
-	if (mtd->ecc_stats.failed > eccfailed_stats) {
-		/*
-		 * Whoops, an ecc failure ocurred reading the factory bbt.
-		 * It is stored redundantly, so we get another chance.
-		 */
+	for (floor = 0; floor < nanddev_ntargets(&nand->base); floor++) {
+		docg4_select_floor(doc->virtadr, floor);
 		eccfailed_stats = mtd->ecc_stats.failed;
-		docg4_read_page(nand, buf, 0, DOCG4_REDUNDANT_BBT_PAGE);
-		if (mtd->ecc_stats.failed > eccfailed_stats) {
-			dev_warn(doc->dev,
-				 "The factory bbt could not be read!\n");
-			goto exit;
-		}
-	}
+		docg4_read_page(nand, buf, 0, DOCG4_FACTORY_BBT_PAGE);
 
-	/*
-	 * Parse factory bbt and update memory-based bbt.  Factory bbt format is
-	 * simple: one bit per block, block numbers increase left to right (msb
-	 * to lsb).  Bit clear means bad block.
-	 */
-	for (i = block = 0; block < DOCG4_NUMBLOCKS; block += 8, i++) {
-		int bitnum;
-		unsigned long bits = ~buf[i];
-		for_each_set_bit(bitnum, &bits, 8) {
-			int badblock = block + 7 - bitnum;
-			set_bit(badblock, doc->factory_bad);
-			nand->bbt[badblock / 4] |=
-				0x03 << ((badblock % 4) * 2);
-			mtd->ecc_stats.badblocks++;
-			dev_notice(doc->dev, "factory-marked bad block: %d\n",
-				   badblock);
+		/*
+		 * If no memory-based bbt was created, skip the parsing.  This
+		 * will happen if module parameter ignore_badblocks is set.
+		 * For an unknown reason, block erase always fails if it's the
+		 * first operation after device power-up.  The above read
+		 * ensures it never is.  Ugly, I know.
+		 */
+		if (!nand->bbt)
+			continue;
+
+		if (mtd->ecc_stats.failed > eccfailed_stats) {
+			/*
+			 * Whoops, an ecc failure ocurred reading the factory
+			 * bbt.  It is stored redundantly, so we get another
+			 * chance.
+			 */
+			eccfailed_stats = mtd->ecc_stats.failed;
+			docg4_read_page(nand, buf, 0, DOCG4_REDUNDANT_BBT_PAGE);
+			if (mtd->ecc_stats.failed > eccfailed_stats) {
+				dev_warn(doc->dev,
+					 "The factory bbt of floor %d could not be read!\n",
+					 floor);
+				continue;
+			}
+		}
+
+		/*
+		 * Parse factory bbt and update memory-based bbt.  Factory bbt
+		 * format is simple: one bit per block, the least significant
+		 * bit of a byte for the lowest block, as TrueFFS reads it.  Bit
+		 * clear means bad block.
+		 */
+		for (i = block = 0; block < DOCG4_NUMBLOCKS; block += 8, i++) {
+			int bitnum;
+			unsigned long bits = (u8)~buf[i];
+
+			for_each_set_bit(bitnum, &bits, 8) {
+				int badblock = floor * DOCG4_NUMBLOCKS +
+					       block + bitnum;
+
+				set_bit(badblock, doc->factory_bad);
+				nand->bbt[badblock / 4] |=
+					0x03 << ((badblock % 4) * 2);
+				mtd->ecc_stats.badblocks++;
+				dev_notice(doc->dev,
+					   "factory-marked bad block: %d\n",
+					   badblock);
+			}
 		}
 	}
- exit:
+	docg4_select_floor(doc->virtadr, 0);
 	kfree(buf);
 	return 0;
 }
@@ -1325,6 +1334,33 @@ static int read_id_reg(struct docg4_priv *doc)
 	return -ENODEV;
 }
 
+/* Floors answer the ID check in turn; the first that does not ends the stack. */
+static unsigned int docg4_count_floors(struct docg4_priv *doc)
+{
+	void __iomem *docptr = doc->virtadr;
+	unsigned int floor;
+	u16 id1, id2;
+
+	for (floor = 1; floor < DOCG4_MAX_FLOORS; floor++) {
+		docg4_select_floor(docptr, floor);
+		writew(DOC_ASICMODE_NORMAL | DOC_ASICMODE_MDWREN,
+		       docptr + DOC_ASICMODE);
+		writew(~(DOC_ASICMODE_NORMAL | DOC_ASICMODE_MDWREN),
+		       docptr + DOC_ASICMODECONFIRM);
+		write_nop(docptr);
+
+		readw(docptr + DOC_CHIPID);
+		id1 = readw(docptr + DOCG4_MYSTERY_REG);
+		readw(docptr + DOC_CHIPID_INV);
+		id2 = readw(docptr + DOCG4_MYSTERY_REG);
+		if (id1 != DOCG4_IDREG1_VALUE || id2 != DOCG4_IDREG2_VALUE)
+			break;
+	}
+	docg4_select_floor(docptr, 0);
+
+	return floor;
+}
+
 static struct nand_flash_dev docg4_flash_ids[] = {
 	{
 		.name = "DiskOnChip G4",
@@ -1387,6 +1423,7 @@ static int probe_docg4(struct platform_device *pdev)
 	struct docg4_priv *doc;
 	struct nand_chip *nand;
 	struct mtd_info *mtd;
+	unsigned int floors;
 	int retval;
 
 	doc = devm_kzalloc(dev, sizeof(*doc), GFP_KERNEL);
@@ -1422,7 +1459,11 @@ static int probe_docg4(struct platform_device *pdev)
 	if (retval)
 		return retval;
 
-	retval = nand_scan_with_ids(nand, 1, docg4_flash_ids);
+	floors = docg4_count_floors(doc);
+	if (floors > 1)
+		dev_info(doc->dev, "%u floors\n", floors);
+
+	retval = nand_scan_with_ids(nand, floors, docg4_flash_ids);
 	if (retval)
 		return retval;
 
@@ -1464,6 +1505,7 @@ static ssize_t layout_store(struct device *dev, struct device_attribute *attr,
 	struct nand_chip *nand = &doc->nand;
 	struct mtd_info *mtd = nand_to_mtd(nand);
 	bool windows;
+	unsigned int nblocks = mtd->size >> DOCG4_ERASE_SHIFT;
 	int block, ret = count;
 
 	if (sysfs_streq(buf, "windows"))
@@ -1478,14 +1520,14 @@ static ssize_t layout_store(struct device *dev, struct device_attribute *attr,
 	if (kref_read(&mtd->refcnt) > 1) {
 		ret = -EBUSY;
 	} else if (windows && !doc->windows_layout) {
-		memcpy(doc->linux_bbt, nand->bbt, sizeof(doc->linux_bbt));
-		memset(nand->bbt, 0, sizeof(doc->linux_bbt));
-		for_each_set_bit(block, doc->factory_bad, DOCG4_NUMBLOCKS)
+		memcpy(doc->linux_bbt, nand->bbt, nblocks / 4);
+		memset(nand->bbt, 0, nblocks / 4);
+		for_each_set_bit(block, doc->factory_bad, nblocks)
 			nand->bbt[block / 4] |= 0x03 << ((block % 4) * 2);
 		mtd->flags &= ~MTD_WRITEABLE;
 		doc->windows_layout = true;
 	} else if (!windows && doc->windows_layout) {
-		memcpy(nand->bbt, doc->linux_bbt, sizeof(doc->linux_bbt));
+		memcpy(nand->bbt, doc->linux_bbt, nblocks / 4);
 		mtd->flags |= MTD_WRITEABLE;
 		doc->windows_layout = false;
 	}
