@@ -337,7 +337,17 @@ static void hx2755_pcmcia_socket_init(struct soc_pcmcia_socket *skt)
 
 static int hx2755_pcmcia_set_timing(struct soc_pcmcia_socket *skt)
 {
-	return pxa2xx_pcmcia_set_timing_min(skt, &hx2755_wince_timing[skt->nr],
+	struct pxa2xx_mcxx_timing floor = hx2755_wince_timing[skt->nr];
+
+	/*
+	 * A card driver that negotiated its I/O speed, as pata_pcmcia does
+	 * for a CF card's PIO mode, gets that speed. The floor would hold it
+	 * to less than half the transfer rate.
+	 */
+	if (soc_pcmcia_io_negotiated(skt))
+		floor.mcio = 0;
+
+	return pxa2xx_pcmcia_set_timing_min(skt, &floor,
 					    HX2755_WINCE_MEMCLK_HZ);
 }
 
