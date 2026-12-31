@@ -1127,7 +1127,12 @@ static int prism_fw_prepare_image(struct orinoco_private *priv,
 		if (!pda)
 			return -ENOMEM;
 
-		err = prism_fw_get_pda(priv, pda);
+		if (priv->fw_no_pda) {
+			prism_fw_builtin_pda(pda, priv->fw_ram16);
+			err = 0;
+		} else {
+			err = prism_fw_get_pda(priv, pda);
+		}
 		if (err) {
 			dev_err(dev,
 				"prism_download: image declares %u PDA-plug record(s) and no valid PDA could be read off this card -- refusing to risk a mis-personalized download\n",
@@ -1446,9 +1451,11 @@ static int prism_fw_boot_primary(struct orinoco_private *priv,
 		return -ENOMEM;
 
 	*touched = true;
+	priv->fw_no_pda = 0;
 	err = prism_fw_genesis_enter(priv, &ram16);
 	if (err)
 		goto out;
+	priv->fw_ram16 = ram16;
 
 	prism_fw_builtin_pda(pda, ram16);
 	prism_fw_apply_plugs(dev, img, pda);
@@ -1471,6 +1478,16 @@ static int prism_fw_boot_primary(struct orinoco_private *priv,
 
 	pda->builtin = false;
 	err = prism_fw_get_pda(priv, pda);
+	if (err && priv->ram_only) {
+		/* The vendor driver patches only the records it finds, and
+		 * so runs such a card on the image defaults. The Primary
+		 * started above already has all it is going to get.
+		 */
+		dev_warn(dev, "prism_download: no PDA on this card, using the firmware's default calibration\n");
+		priv->fw_no_pda = 1;
+		err = 0;
+		goto out;
+	}
 	if (err)
 		goto out;
 	prism_fw_apply_plugs(dev, img, pda);
