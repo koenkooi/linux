@@ -40,6 +40,11 @@
 #include <linux/bch.h>
 #include <linux/bitrev.h>
 #include <linux/jiffies.h>
+#include <linux/kref.h>
+#include <linux/mutex.h>
+#include <linux/sysfs.h>
+
+#include "../../mtdcore.h"
 
 /*
  * In "reliable mode" consecutive 2k pages are used in parallel (in some
@@ -70,6 +75,13 @@ static bool ignore_badblocks;
 module_param(ignore_badblocks, bool, 0);
 MODULE_PARM_DESC(ignore_badblocks, "no badblock checking performed");
 
+/* the part of the anatomy the private data needs */
+#define DOCG4_CHIP_SIZE        0x8000000
+#define DOCG4_PAGE_SIZE        0x200
+#define DOCG4_PAGES_PER_BLOCK  0x200
+#define DOCG4_BLOCK_SIZE       (DOCG4_PAGES_PER_BLOCK * DOCG4_PAGE_SIZE)
+#define DOCG4_NUMBLOCKS        (DOCG4_CHIP_SIZE / DOCG4_BLOCK_SIZE)
+
 struct docg4_priv {
 	struct nand_controller base;
 	struct nand_chip nand;
@@ -85,6 +97,9 @@ struct docg4_priv {
 	int erase_page;
 	uint8_t oob_buf[16];
 	uint8_t ecc_buf[7];
+	bool windows_layout;
+	DECLARE_BITMAP(factory_bad, DOCG4_NUMBLOCKS);
+	u8 linux_bbt[DOCG4_NUMBLOCKS / 4];
 	int oob_page;
 	struct bch_control *bch;
 };
@@ -185,11 +200,6 @@ struct docg4_priv {
 #define DOCG4_READ_ERROR           0x02 /* bit 1 indicates read error */
 
 /* anatomy of the device */
-#define DOCG4_CHIP_SIZE        0x8000000
-#define DOCG4_PAGE_SIZE        0x200
-#define DOCG4_PAGES_PER_BLOCK  0x200
-#define DOCG4_BLOCK_SIZE       (DOCG4_PAGES_PER_BLOCK * DOCG4_PAGE_SIZE)
-#define DOCG4_NUMBLOCKS        (DOCG4_CHIP_SIZE / DOCG4_BLOCK_SIZE)
 #define DOCG4_OOB_SIZE         0x10
 #define DOCG4_CHIP_SHIFT       27    /* log_2(DOCG4_CHIP_SIZE) */
 #define DOCG4_PAGE_SHIFT       9     /* log_2(DOCG4_PAGE_SIZE) */
@@ -431,8 +441,11 @@ static int correct_data(struct mtd_info *mtd, uint8_t *buf, int page)
 	if (!memcmp(doc->ecc_buf, blank_read_hwecc, 7))
 		return 0;	/* yes */
 
-	/* skip additional check of "written flag" if ignore_badblocks */
-	if (ignore_badblocks == false) {
+	/*
+	 * The "written flag" is this driver's convention, so skip the check
+	 * for data another system wrote, and if ignore_badblocks.
+	 */
+	if (!ignore_badblocks && !doc->windows_layout) {
 
 		/*
 		 * If the hw ecc bytes are not those of a blank page, there's
@@ -1118,6 +1131,7 @@ static int read_factory_bbt(struct mtd_info *mtd)
 		unsigned long bits = ~buf[i];
 		for_each_set_bit(bitnum, &bits, 8) {
 			int badblock = block + 7 - bitnum;
+			set_bit(badblock, doc->factory_bad);
 			nand->bbt[badblock / 4] |=
 				0x03 << ((badblock % 4) * 2);
 			mtd->ecc_stats.badblocks++;
@@ -1428,6 +1442,79 @@ cleanup_nand:
 	return retval;
 }
 
+static ssize_t layout_show(struct device *dev, struct device_attribute *attr,
+			   char *buf)
+{
+	struct docg4_priv *doc = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%s\n",
+			  doc->windows_layout ? "windows" : "linux");
+}
+
+/*
+ * Windows and PalmOS manage the chip with TrueFFS, which keeps its own data
+ * where this driver looks for bad block marks and for the "written flag".
+ * In the windows layout only the factory table marks blocks bad, and the
+ * chip is read-only since nothing here can write what TrueFFS would read.
+ */
+static ssize_t layout_store(struct device *dev, struct device_attribute *attr,
+			    const char *buf, size_t count)
+{
+	struct docg4_priv *doc = dev_get_drvdata(dev);
+	struct nand_chip *nand = &doc->nand;
+	struct mtd_info *mtd = nand_to_mtd(nand);
+	bool windows;
+	int block, ret = count;
+
+	if (sysfs_streq(buf, "windows"))
+		windows = true;
+	else if (sysfs_streq(buf, "linux"))
+		windows = false;
+	else
+		return -EINVAL;
+
+	/* Keeps the device from being opened while the table changes. */
+	mutex_lock(&mtd_table_mutex);
+	if (kref_read(&mtd->refcnt) > 1) {
+		ret = -EBUSY;
+	} else if (windows && !doc->windows_layout) {
+		memcpy(doc->linux_bbt, nand->bbt, sizeof(doc->linux_bbt));
+		memset(nand->bbt, 0, sizeof(doc->linux_bbt));
+		for_each_set_bit(block, doc->factory_bad, DOCG4_NUMBLOCKS)
+			nand->bbt[block / 4] |= 0x03 << ((block % 4) * 2);
+		mtd->flags &= ~MTD_WRITEABLE;
+		doc->windows_layout = true;
+	} else if (!windows && doc->windows_layout) {
+		memcpy(nand->bbt, doc->linux_bbt, sizeof(doc->linux_bbt));
+		mtd->flags |= MTD_WRITEABLE;
+		doc->windows_layout = false;
+	}
+	mutex_unlock(&mtd_table_mutex);
+
+	return ret;
+}
+static DEVICE_ATTR_RW(layout);
+
+static struct attribute *docg4_attrs[] = {
+	&dev_attr_layout.attr,
+	NULL
+};
+
+static umode_t docg4_attr_visible(struct kobject *kobj, struct attribute *attr,
+				  int n)
+{
+	struct docg4_priv *doc = dev_get_drvdata(kobj_to_dev(kobj));
+
+	/* ignore_badblocks leaves no table to switch */
+	return doc->nand.bbt ? attr->mode : 0;
+}
+
+static const struct attribute_group docg4_group = {
+	.attrs = docg4_attrs,
+	.is_visible = docg4_attr_visible,
+};
+__ATTRIBUTE_GROUPS(docg4);
+
 static void cleanup_docg4(struct platform_device *pdev)
 {
 	struct docg4_priv *doc = platform_get_drvdata(pdev);
@@ -1447,6 +1534,7 @@ static struct platform_driver docg4_driver = {
 	.driver		= {
 		.name	= "docg4",
 		.of_match_table = docg4_of_match,
+		.dev_groups = docg4_groups,
 	},
 	.probe		= probe_docg4,
 	.suspend	= docg4_suspend,

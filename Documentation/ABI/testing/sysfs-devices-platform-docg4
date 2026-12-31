@@ -1,0 +1,17 @@
+What:		/sys/bus/platform/devices/*/layout
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	linux-mtd@lists.infradead.org
+Description:
+		Only for DiskOnChip G4 devices driven by docg4. Selects how
+		the data on the chip is interpreted:
+
+		- linux: blocks are bad if the factory table or their out of
+		  band marker says so. This is the default.
+		- windows: for a chip managed by TrueFFS (Windows CE, PalmOS),
+		  which uses the out of band area differently. Only the factory
+		  table marks blocks bad, and the device is read-only.
+
+		Writing fails with EBUSY while the MTD device is open or
+		mounted. The attribute is absent if the module parameter
+		ignore_badblocks is set.
